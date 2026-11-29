@@ -483,19 +483,25 @@ struct SessionMCPSurfaceTests {
     private func requestsRestart(_ action: String) -> Bool {
         let code = compact(action)
         let draftAndAuthorization = ",draft:draft,authorization:.request)"
-        return code == "save(target:target" + draftAndAuthorization
-            || code == "save(target:workspace.sessionMCPSaveTarget(forRequest:target)" + draftAndAuthorization
+        return code == "save(target:workspace.sessionMCPSaveTarget(forRequest:target)" + draftAndAuthorization
             || code == "letrequestTarget=workspace.sessionMCPSaveTarget(forRequest:target)save(target:requestTarget" + draftAndAuthorization
     }
 
     /// C1/C5/V2 review finding 6 characterization, green by design.
-    /// Submit confirmed authorization from visible Save, make warning
-    /// Cancel save or discard the draft, or confirm against mutable
+    /// Submit the original target or confirmed authorization from visible Save,
+    /// make warning Cancel save or discard the draft, or confirm against mutable
     /// editor state instead of the target and draft shown in the warning.
     @Test func editorRoutesVisibleSaveAndConfirmationThroughSeparateAuthorizations() throws {
-        let positive = "save(target: target, draft: draft, authorization: .request)"
-        let bypass = "save(target: target, draft: draft, authorization: .confirmed(hideWarning: hideRestartWarning))"
+        let positive = """
+        let requestTarget = workspace.sessionMCPSaveTarget(forRequest: target)
+        save(target: requestTarget, draft: draft, authorization: .request)
+        """
+        let inlineRefresh = "save(target: workspace.sessionMCPSaveTarget(forRequest: target), draft: draft, authorization: .request)"
+        let unrefreshed = "save(target: target, draft: draft, authorization: .request)"
+        let bypass = positive.replacingOccurrences(of: ".request)", with: ".confirmed(hideWarning: hideRestartWarning))")
         try #require(requestsRestart(positive))
+        try #require(requestsRestart(inlineRefresh))
+        try #require(!requestsRestart(unrefreshed))
         try #require(!requestsRestart(bypass))
         try #require(!requestsRestart(""))
 
