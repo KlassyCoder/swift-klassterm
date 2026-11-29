@@ -120,10 +120,11 @@ struct MCPServerUnassignedTests {
         #expect(r.store.updateCount == 4)
     }
 
-    // MARK: - U3: an unassigned server reaches no spawn
+    // MARK: - U3: inherited selection excludes unassigned servers
 
-    /// U3 pure half, SP3 (replaced). **Characterization**: green before
-    /// implementation; pre-registered falsifier SP3' proves it load-bearing.
+    /// U3 pure half, SP3 (replaced). **Characterization** of inherited scope
+    /// resolution, green before implementation. Pre-registered falsifier SP3'
+    /// proves it load-bearing.
     /// Production edit that makes this fail: let `scopeRank` treat an empty
     /// set as matching (`ids.isEmpty || ids.contains(projectID)`), or treat
     /// it as global. The assigned twin proves X would otherwise win.
@@ -179,9 +180,9 @@ struct MCPServerUnassignedTests {
         return request.arguments.contains { $0.hasPrefix("mcp_servers.x=") }
     }
 
-    /// U3 workspace half. After the modal unchecks X's only project, a new
-    /// pane in that project, and a pane with no project, start without X in
-    /// either CLI; before the uncheck the same project's pane had it.
+    /// U3 workspace half. After the modal unchecks X's only project, new
+    /// panes using inherited selection start without X in either CLI, with
+    /// or without a project. Before the uncheck, the project's pane had X.
     /// Production edit that makes this fail: the SP3' `scopeRank` edit, or
     /// a verb that writes the store but leaves the registry's in-memory
     /// record assigned.
@@ -281,7 +282,7 @@ struct MCPServerUnassignedTests {
         return helper
     }
 
-    private static let emptyCaption = #"Text("No projects selected. The server is saved but applies to no pane until you check a project.")"#
+    private static let emptyCaption = #"Text("No projects selected. Enabled servers can still be attached to individual sessions.")"#
 
     private static func explainsEmptySelection(_ helper: String) -> Bool {
         guard let branch = M.bracedBody(after: "if model.isAssignedToNoProject", in: helper)?.body else { return false }
@@ -290,15 +291,15 @@ struct MCPServerUnassignedTests {
 
     /// U6 (rendering only; no behavioural test can see a SwiftUI body).
     /// The caption sits inside an `if model.isAssignedToNoProject` branch
-    /// of the checkbox helper. The matcher's own fixtures prove it rejects
-    /// a caption outside the branch and an empty helper. Production edit
-    /// that makes this fail: drop the caption, change its text, or render
-    /// it unconditionally.
+    /// of the checkbox helper. Restore the claim that the server applies to
+    /// no pane, drop the caption, or render it unconditionally to fail this test.
     @Test func theEditorExplainsAnEmptyProjectSelection() throws {
         let inside = "ForEach(choices) { Toggle(\"A\") } if model.isAssignedToNoProject { \(Self.emptyCaption).font(.caption) }"
         let outside = "ForEach(choices) { Toggle(\"A\") } if model.isAssignedToNoProject { Text(\"x\") } \(Self.emptyCaption)"
+        let obsolete = #"ForEach(choices) { Toggle("A") } if model.isAssignedToNoProject { Text("No projects selected. The server is saved but applies to no pane until you check a project.") }"#
         try #require(Self.explainsEmptySelection(inside))
         try #require(!Self.explainsEmptySelection(outside))
+        try #require(!Self.explainsEmptySelection(obsolete))
         try #require(!Self.explainsEmptySelection(""))
         let helper = try Self.checkboxHelper()
         #expect(Self.explainsEmptySelection(helper))
