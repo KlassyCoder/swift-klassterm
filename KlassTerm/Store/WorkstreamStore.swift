@@ -15,6 +15,19 @@ struct WorkstreamStoreSnapshot: Equatable, Sendable {
     var defaultProjectIDs: [WorkstreamID: UUID] = [:]
 }
 
+nonisolated enum PaneMCPSelection: Equatable, Sendable {
+    case inherited
+    case explicit(Set<UUID>)
+}
+
+nonisolated enum PaneMCPSelectionStoreError: Error, Equatable {
+    case stale
+    case unsupportedPane
+    case invalidSelection
+    case selectionTooLarge
+    case stubNotImplemented
+}
+
 /// The persistence seam `WorkstreamRegistry` talks to - never GRDB directly.
 /// Mirrors `ProjectRegistryStore`'s role for workstreams/panes. Every method
 /// signature is GRDB-free (only app-defined types and `Foundation` values),
@@ -50,7 +63,9 @@ protocol WorkstreamStore {
     /// `pane.workstreamId`) and OVERWRITES whatever `pane.ordinal` the caller
     /// passed in. The returned authoritative snapshot contains the committed
     /// ordinal and is constructed before the transaction can commit.
-    func insertPane(_ pane: PaneRecord) throws -> WorkstreamStoreSnapshot
+    func insertPane(_ pane: PaneRecord, mcpSelection: PaneMCPSelection) throws -> WorkstreamStoreSnapshot
+    func readMCPSelection(paneID: PaneID) throws -> PaneMCPSelection
+    func replaceMCPSelection(paneID: PaneID, expected: PaneMCPSelection, selection: PaneMCPSelection) throws
     /// The child row and authoritative snapshot join the same transaction.
     func insertAPIChatPane(pane: PaneRecord, chat: APIChatPaneRecord) throws -> WorkstreamStoreSnapshot
     /// Deletes the pane row and densely renumbers the SURVIVING panes in the
@@ -93,6 +108,12 @@ protocol WorkstreamStore {
     /// cosmetic (selection just doesn't survive a relaunch) and is folded
     /// into the ordinary `lastSaveError` banner instead.
     func setSelectedPane(id: PaneID?) throws
+}
+
+extension WorkstreamStore {
+    func insertPane(_ pane: PaneRecord) throws -> WorkstreamStoreSnapshot {
+        try insertPane(pane, mcpSelection: .inherited)
+    }
 }
 
 /// The one production conformer, wrapping a `DatabaseQueue` already opened
@@ -180,8 +201,9 @@ struct GRDBWorkstreamStore: WorkstreamStore {
         }
     }
 
-    func insertPane(_ pane: PaneRecord) throws -> WorkstreamStoreSnapshot {
-        try queue.write { db in
+    func insertPane(_ pane: PaneRecord, mcpSelection: PaneMCPSelection) throws -> WorkstreamStoreSnapshot {
+        guard mcpSelection == .inherited else { throw PaneMCPSelectionStoreError.stubNotImplemented }
+        return try queue.write { db in
             let count = try PaneRecord.filter(Column("workstreamId") == pane.workstreamId).fetchCount(db)
             var pane = pane
             pane.ordinal = count
@@ -196,6 +218,14 @@ struct GRDBWorkstreamStore: WorkstreamStore {
                 throw WorkstreamStoreInsertError.snapshot(error)
             }
         }
+    }
+
+    func readMCPSelection(paneID: PaneID) throws -> PaneMCPSelection {
+        .inherited
+    }
+
+    func replaceMCPSelection(paneID: PaneID, expected: PaneMCPSelection, selection: PaneMCPSelection) throws {
+        throw PaneMCPSelectionStoreError.stubNotImplemented
     }
 
     func insertAPIChatPane(pane: PaneRecord, chat: APIChatPaneRecord) throws -> WorkstreamStoreSnapshot {

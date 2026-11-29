@@ -154,7 +154,8 @@ final class FakeWorkstreamStore: WorkstreamStore {
         defaultProjectIDs[workstreamID] = projectID
     }
 
-    func insertPane(_ pane: PaneRecord) throws -> WorkstreamStoreSnapshot {
+    func insertPane(_ pane: PaneRecord, mcpSelection: PaneMCPSelection) throws -> WorkstreamStoreSnapshot {
+        guard mcpSelection == .inherited else { throw PaneMCPSelectionStoreError.stubNotImplemented }
         if let insertPaneError { throw insertPaneError }
         let panesBefore = panes
         var pane = pane
@@ -166,6 +167,14 @@ final class FakeWorkstreamStore: WorkstreamStore {
             panes = panesBefore
             throw WorkstreamStoreInsertError.snapshot(error)
         }
+    }
+
+    func readMCPSelection(paneID: PaneID) throws -> PaneMCPSelection {
+        .inherited
+    }
+
+    func replaceMCPSelection(paneID: PaneID, expected: PaneMCPSelection, selection: PaneMCPSelection) throws {
+        throw PaneMCPSelectionStoreError.stubNotImplemented
     }
 
     func insertAPIChatPane(pane: PaneRecord, chat: APIChatPaneRecord) throws -> WorkstreamStoreSnapshot {

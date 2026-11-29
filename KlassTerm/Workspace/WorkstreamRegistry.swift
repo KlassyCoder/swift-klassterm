@@ -183,14 +183,14 @@ final class WorkstreamRegistry {
     }
 
     @discardableResult
-    func insertPane(_ pane: PaneRecord) -> Bool {
+    func insertPane(_ pane: PaneRecord, mcpSelection: PaneMCPSelection = .inherited) -> Bool {
         guard !isReadOnly else {
             lastSaveError = "could not save pane: the workstream database is read-only"
             Log.store.error("WorkstreamRegistry: insertPane refused, database is read-only")
             return false
         }
         do {
-            let snapshot = try store.insertPane(pane)
+            let snapshot = try store.insertPane(pane, mcpSelection: mcpSelection)
             apply(snapshot)
             loadFailure = nil
             return true
@@ -203,6 +203,14 @@ final class WorkstreamRegistry {
             Log.store.error("WorkstreamRegistry: insertPane failed: \(String(describing: error), privacy: .public)")
             return false
         }
+    }
+
+    func readMCPSelection(paneID: PaneID) throws -> PaneMCPSelection {
+        try store.readMCPSelection(paneID: paneID)
+    }
+
+    func replaceMCPSelection(paneID: PaneID, expected: PaneMCPSelection, selection: PaneMCPSelection) throws {
+        throw PaneMCPSelectionStoreError.stubNotImplemented
     }
 
     private func failClosed(after error: Error) {
