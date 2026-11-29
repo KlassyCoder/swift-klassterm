@@ -266,14 +266,23 @@ final class WorkstreamRailDragAdapter: NSObject, NSDraggingSource {
 
     fileprivate func drawPreview(in view: NSView) {
         guard let clip, let target = controller.preview,
-              let frame = geometry(at: nil)?.headers[target.id] else { return }
-        let topDownY = target.position == .before ? frame.minY : frame.maxY
-        let edge = clip.isFlipped ? topDownY : -topDownY
-        let line = CGRect(x: frame.minX, y: edge - 1, width: frame.width, height: 2)
-        let visibleLine = line.intersection(clip.bounds)
-        guard !visibleLine.isEmpty else { return }
+              let geometry = geometry(at: nil),
+              let visibleLine = Self.previewLine(for: target, in: geometry) else { return }
+        // The vertical reflection also converts the top-down rectangle back to clip coordinates.
+        let clipLine = topDown(visibleLine, in: clip)
         NSColor.controlAccentColor.setFill()
-        NSBezierPath(rect: view.convert(visibleLine, from: clip)).fill()
+        NSBezierPath(rect: view.convert(clipLine, from: clip)).fill()
+    }
+
+    static func previewLine(
+        for target: WorkstreamDropTarget,
+        in geometry: WorkstreamRailDragController.Geometry
+    ) -> CGRect? {
+        guard let frame = geometry.headers[target.id] else { return nil }
+        let edge = target.position == .before ? frame.minY : frame.maxY
+        let line = CGRect(x: frame.minX, y: edge - 1, width: frame.width, height: 2)
+        let visibleLine = line.intersection(geometry.viewport)
+        return visibleLine.isEmpty ? nil : visibleLine
     }
 }
 

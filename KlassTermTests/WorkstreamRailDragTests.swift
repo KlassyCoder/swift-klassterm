@@ -310,6 +310,94 @@ struct WorkstreamRailDragTests {
         #expect(rail.moves.committed == [.init(source: rail.source, target: target)])
     }
 
+    /// D4. Intersecting the unadjusted before line with the viewport loses the
+    /// preview at the top edge while the clipped header still accepts the drop.
+    @Test func topClippedBeforeTargetHasVisibleInsertionLine() throws {
+        let rail = try Rail(origin: 100, height: 100)
+        rail.clip.headers = [
+            rail.source: header(y: 155, height: 20),
+            rail.anchor: header(y: 90, height: 30)
+        ]
+        try #require(rail.begin())
+        try #require(rail.hover(atY: 1))
+        let geometry = rail.clip.geometry(at: nil)
+        let anchorFrame = try #require(geometry.headers[rail.anchor])
+        let sourceFrame = try #require(geometry.headers[rail.source])
+        try #require(geometry.viewport == CGRect(x: 20, y: 100, width: 200, height: 100))
+        try #require(geometry.pointer == CGPoint(x: 100, y: 101))
+        try #require(geometry.viewport.contains(geometry.pointer))
+        try #require(anchorFrame.contains(geometry.pointer))
+        try #require(!sourceFrame.contains(geometry.pointer))
+        try #require(anchorFrame.minY < geometry.viewport.minY)
+        try #require(geometry.pointer.y < anchorFrame.midY)
+        let target = try #require(rail.controller.preview)
+        try #require(target == WorkstreamDropTarget(id: rail.anchor, position: .before))
+
+        let line = WorkstreamRailDragAdapter.previewLine(for: target, in: geometry)
+        let expectedLine = CGRect(x: 20, y: 100, width: 200, height: 2)
+        #expect(line == expectedLine)
+        #expect(rail.drop(atY: 1))
+        #expect(rail.moves.committed == [Move(source: rail.source, target: target)])
+    }
+
+    /// D4. Intersecting the unadjusted after line with the viewport loses the
+    /// preview at the bottom edge while the clipped header still accepts the drop.
+    @Test func bottomClippedAfterTargetHasVisibleInsertionLine() throws {
+        let rail = try Rail(origin: 100, height: 100)
+        rail.clip.headers = [
+            rail.source: header(y: 155, height: 20),
+            rail.anchor: header(y: 180, height: 30)
+        ]
+        try #require(rail.begin())
+        try #require(rail.hover(atY: 99))
+        let geometry = rail.clip.geometry(at: nil)
+        let anchorFrame = try #require(geometry.headers[rail.anchor])
+        let sourceFrame = try #require(geometry.headers[rail.source])
+        try #require(geometry.viewport == CGRect(x: 20, y: 100, width: 200, height: 100))
+        try #require(geometry.pointer == CGPoint(x: 100, y: 199))
+        try #require(geometry.viewport.contains(geometry.pointer))
+        try #require(anchorFrame.contains(geometry.pointer))
+        try #require(!sourceFrame.contains(geometry.pointer))
+        try #require(anchorFrame.maxY > geometry.viewport.maxY)
+        try #require(geometry.pointer.y > anchorFrame.midY)
+        let target = try #require(rail.controller.preview)
+        try #require(target == WorkstreamDropTarget(id: rail.anchor, position: .after))
+
+        let line = WorkstreamRailDragAdapter.previewLine(for: target, in: geometry)
+        let expectedLine = CGRect(x: 20, y: 198, width: 200, height: 2)
+        #expect(line == expectedLine)
+        #expect(rail.drop(atY: 99))
+        #expect(rail.moves.committed == [Move(source: rail.source, target: target)])
+    }
+
+    /// D4 characterization. Snapping a fully visible line to the viewport edge
+    /// or drawing for an anchor that disappeared fails these controls.
+    @Test func previewLineCentersOnVisibleBeforeEdgeAndClearsForMissingHeader() throws {
+        let rail = try Rail(origin: 100, height: 100)
+        rail.clip.headers = [
+            rail.source: header(y: 155, height: 20),
+            rail.anchor: CGRect(x: 20, y: 130, width: 200, height: 20)
+        ]
+        try #require(rail.begin())
+        try #require(rail.hover(atY: 35))
+        let geometry = rail.clip.geometry(at: nil)
+        let anchorFrame = try #require(geometry.headers[rail.anchor])
+        try #require(geometry.viewport.contains(anchorFrame))
+        try #require(anchorFrame.contains(geometry.pointer))
+        try #require(geometry.pointer.y < anchorFrame.midY)
+        let target = try #require(rail.controller.preview)
+        try #require(target == WorkstreamDropTarget(id: rail.anchor, position: .before))
+
+        let line = WorkstreamRailDragAdapter.previewLine(for: target, in: geometry)
+        let expectedLine = CGRect(x: 20, y: 129, width: 200, height: 2)
+        #expect(line == expectedLine)
+
+        rail.clip.headers.removeValue(forKey: rail.anchor)
+        let missingGeometry = rail.clip.geometry(at: nil)
+        try #require(missingGeometry.headers[target.id] == nil)
+        #expect(WorkstreamRailDragAdapter.previewLine(for: target, in: missingGeometry) == nil)
+    }
+
     private func header(y: CGFloat, height: CGFloat) -> CGRect {
         CGRect(x: 0, y: y, width: 230, height: height)
     }
