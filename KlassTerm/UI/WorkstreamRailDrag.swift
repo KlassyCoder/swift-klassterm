@@ -255,11 +255,19 @@ final class WorkstreamRailDragAdapter: NSObject, NSDraggingSource {
         guard !destination.isHiddenOrHasHiddenAncestor else { return .null }
         let visibleRect = destination.visibleRect
         guard !visibleRect.isEmpty else { return .null }
-        return Self.reachableViewport(clipBounds: clip.bounds, destinationBounds: clip.convert(visibleRect, from: destination))
+        return Self.reachableViewport(
+            clipBounds: clip.bounds,
+            destinationBounds: clip.convert(destination.bounds, from: destination),
+            destinationVisibleBounds: clip.convert(visibleRect, from: destination)
+        )
     }
 
-    static func reachableViewport(clipBounds: CGRect, destinationBounds: CGRect) -> CGRect {
-        clipBounds.intersection(destinationBounds)
+    static func reachableViewport(
+        clipBounds: CGRect,
+        destinationBounds: CGRect,
+        destinationVisibleBounds: CGRect
+    ) -> CGRect {
+        clipBounds.intersection(destinationVisibleBounds)
     }
 
     private func topDown(_ rect: CGRect, in clip: NSClipView) -> CGRect {

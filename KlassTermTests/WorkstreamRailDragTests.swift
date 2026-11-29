@@ -65,7 +65,11 @@ struct WorkstreamRailDragTests {
         try #require(clipBounds == CGRect(x: 20, y: 120, width: 200, height: 512))
         let destinationBounds = CGRect(x: 30, y: 152, width: 205, height: 480)
         rail.clip.viewportForClipBounds = { bounds in
-            WorkstreamRailDragAdapter.reachableViewport(clipBounds: bounds, destinationBounds: destinationBounds)
+            WorkstreamRailDragAdapter.reachableViewport(
+                clipBounds: bounds,
+                destinationBounds: destinationBounds,
+                destinationVisibleBounds: destinationBounds
+            )
         }
         rail.clip.headers[rail.anchor] = header(y: 136, height: 60)
         let insideY: CGFloat = 44
@@ -96,6 +100,26 @@ struct WorkstreamRailDragTests {
         try #require(rail.begin())
         #expect(rail.drop(atY: insideY))
         #expect(rail.moves.committed.last == .init(source: rail.source, target: target))
+    }
+
+    @Test func reachableViewportRespectsDestinationBoundsAndVisibleRect() {
+        let clipBounds = CGRect(x: 0, y: 1173, width: 293, height: 512)
+        let destinationBounds = CGRect(x: 0, y: 1205, width: 310, height: 480)
+        let oversizedVisibleBounds = CGRect(x: 0, y: 1173, width: 630, height: 512)
+        let viewport = WorkstreamRailDragAdapter.reachableViewport(
+            clipBounds: clipBounds,
+            destinationBounds: destinationBounds,
+            destinationVisibleBounds: oversizedVisibleBounds
+        )
+        #expect(viewport == CGRect(x: 0, y: 1205, width: 293, height: 480))
+
+        let clippedVisibleBounds = CGRect(x: 20, y: 1225, width: 220, height: 430)
+        let clippedViewport = WorkstreamRailDragAdapter.reachableViewport(
+            clipBounds: clipBounds,
+            destinationBounds: destinationBounds,
+            destinationVisibleBounds: clippedVisibleBounds
+        )
+        #expect(clippedViewport == clippedVisibleBounds)
     }
 
     /// Starting a tick from the reachable viewport's top instead of the raw
