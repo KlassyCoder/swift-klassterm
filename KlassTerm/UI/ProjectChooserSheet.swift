@@ -289,7 +289,7 @@ struct ProjectChooserSheet: View {
         guard let project = currentProject else { return .staleProject }
         guard workspace.canOpenProjectFromWorkstreamChooser(projectID: project.id, workstreamID: workstreamID, inWindow: windowID)
         else {
-            return workspace.database.isReadOnly || workspace.workstreams.isReadOnly ? .readOnly : .missingFolder
+            return workspace.workstreamChooserIsReadOnly() ? .readOnly : .missingFolder
         }
         return nil
     }
@@ -323,7 +323,7 @@ struct ProjectChooserSheet: View {
         }
         mcpDraft = workspace.chooserMCPSelectionDraft(projectID: project.id, workstreamID: workstreamID)
         mcpChoices = workspace.chooserMCPServerChoices(projectID: project.id, workstreamID: workstreamID)
-        mcpCatalogUnavailable = workspace.mcpServers.loadFailure != nil
+        mcpCatalogUnavailable = workspace.sessionMCPCatalogIsUnavailable()
     }
 
     private var sessionMCPControls: some View {

@@ -18,8 +18,16 @@ extension PaneWorkspace {
                                              workstreamID: workstreamID, inWindow: inWindow)) != nil
     }
 
+    func workstreamChooserIsReadOnly() -> Bool {
+        database.isReadOnly || workstreams.isReadOnly
+    }
+
+    func sessionMCPCatalogIsUnavailable() -> Bool {
+        mcpServers.loadFailure != nil
+    }
+
     func chooserMCPServerChoices(projectID: UUID, workstreamID: WorkstreamID) -> [SessionMCPServerChoice] {
-        guard mcpServers.loadFailure == nil,
+        guard !sessionMCPCatalogIsUnavailable(),
               registry.record(id: projectID) != nil,
               workstreams.workstreams.contains(where: { $0.id == workstreamID }) else { return [] }
         return sessionMCPServerChoices(including: [])
@@ -194,7 +202,7 @@ extension PaneWorkspace {
     private func workstreamChooserProject(
         _ projectID: UUID, expectedFolderPath: String, workstreamID: WorkstreamID, inWindow windowID: WindowID
     ) throws -> ProjectRecord {
-        guard !database.isReadOnly, !workstreams.isReadOnly else { throw PaneMCPSelectionError.readOnly }
+        guard !workstreamChooserIsReadOnly() else { throw PaneMCPSelectionError.readOnly }
         guard isTargetedChooserWorkstream(workstreamID, inWindow: windowID) else {
             throw PaneMCPSelectionError.staleWorkstream
         }
@@ -228,7 +236,7 @@ extension PaneWorkspace {
     }
 
     private func inheritedMCPSelectionDraft(projectID: UUID?, workstreamID: WorkstreamID) -> SessionMCPSelectionDraft {
-        guard mcpServers.loadFailure == nil else { return SessionMCPSelectionDraft() }
+        guard !sessionMCPCatalogIsUnavailable() else { return SessionMCPSelectionDraft() }
         let definitions = MCPServerResolution.effective(mcpServers.servers, projectID: projectID, workstreamID: workstreamID)
         return SessionMCPSelectionDraft(inheritedBaseline: Set(definitions.map(\.id)),
                                         selectedDefinitions: definitions.map(sessionMCPServerChoice))
@@ -251,14 +259,14 @@ extension PaneWorkspace {
         guard case .explicit(let ids) = draft.selection else { return }
         guard ids.count <= MCPServerLimits.maxServers else { throw PaneMCPSelectionError.ineligibleSelection }
         if let expected = draft.inheritedBaseline {
-            guard mcpServers.loadFailure == nil else { throw PaneMCPSelectionError.catalogUnavailable }
+            guard !sessionMCPCatalogIsUnavailable() else { throw PaneMCPSelectionError.catalogUnavailable }
             let live = MCPServerResolution.effective(mcpServers.servers, projectID: projectID, workstreamID: workstreamID)
             guard Set(live.map(\.id)) == expected else { throw PaneMCPSelectionError.staleDraft }
         } else if original == .inherited {
             throw PaneMCPSelectionError.staleDraft
         }
         guard !ids.isEmpty else { return }
-        guard mcpServers.loadFailure == nil else { throw PaneMCPSelectionError.catalogUnavailable }
+        guard !sessionMCPCatalogIsUnavailable() else { throw PaneMCPSelectionError.catalogUnavailable }
 
         let liveDefinitions = mcpServers.servers.filter { ids.contains($0.id) }
         guard liveDefinitions.count == ids.count,

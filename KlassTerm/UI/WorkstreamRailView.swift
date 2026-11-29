@@ -95,11 +95,8 @@ struct WorkstreamRailView: View {
                                         .contextMenu {
                                             PaneActionMenuItems(workspace: workspace, paneID: row.id, windowID: windowID)
                                             CodexAutoCompactionMenuItem(workspace: workspace, paneID: row.id, onOpen: onSetCodexAutoCompaction)
-                                            if workspace.canEditSessionMCPServers(paneID: row.id, inWindow: windowID) {
-                                                Button("MCP Servers…") {
-                                                    onEditSessionMCPServers(row.id)
-                                                }
-                                            }
+                                            SessionMCPServersMenuItem(workspace: workspace, paneID: row.id,
+                                                                      windowID: windowID, onOpen: onEditSessionMCPServers)
                                             PromptScheduleMenuItem(workspace: workspace, paneID: row.id, onOpen: onEditPromptSchedule)
                                             WeeklyUsagePromptMenuItem(paneID: row.id, cli: weeklyUsagePromptCLI(for: row.id),
                                                 status: workspace.weeklyUsagePromptEditorStatus(paneID: row.id), onOpen: onEditWeeklyUsagePrompt)
@@ -261,5 +258,20 @@ struct WorkstreamRailView: View {
         var isDirectory: ObjCBool = false
         let exists = fileManager.fileExists(atPath: session.identity.folderPath, isDirectory: &isDirectory)
         return !(exists && isDirectory.boolValue)
+    }
+}
+
+private struct SessionMCPServersMenuItem: View {
+    let workspace: PaneWorkspace
+    let paneID: PaneID
+    let windowID: WindowID
+    let onOpen: (PaneID) -> Void
+
+    var body: some View {
+        if workspace.canEditSessionMCPServers(paneID: paneID, inWindow: windowID) {
+            Button("MCP Servers…") {
+                onOpen(paneID)
+            }
+        }
     }
 }

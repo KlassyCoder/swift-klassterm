@@ -24,7 +24,7 @@ struct SessionMCPServersEditorSheet: View {
         self.displayName = displayName
         _draft = State(initialValue: workspace.sessionMCPSelectionDraft(for: target))
         _choices = State(initialValue: workspace.sessionMCPServerChoices(for: target))
-        _catalogUnavailable = State(initialValue: workspace.mcpServers.loadFailure != nil)
+        _catalogUnavailable = State(initialValue: workspace.sessionMCPCatalogIsUnavailable())
     }
 
     var body: some View {
@@ -105,7 +105,7 @@ struct SessionMCPServersEditorSheet: View {
 
     private func refreshChoices() {
         choices = workspace.sessionMCPServerChoices(for: target)
-        catalogUnavailable = workspace.mcpServers.loadFailure != nil
+        catalogUnavailable = workspace.sessionMCPCatalogIsUnavailable()
         error = nil
     }
 
