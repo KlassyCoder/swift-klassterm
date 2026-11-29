@@ -64,7 +64,7 @@ final class WorkstreamRailDragController {
         return true
     }
 
-    // A valid local hover inside the clip can scroll through gaps between headers.
+    // A valid local hover inside the viewport can scroll through gaps between headers.
     @discardableResult
     func update(from source: WorkstreamRailDragController?, items: [NSPasteboardItem], pointer: CGPoint) -> Bool {
         guard let source = acceptedSource(from: source, items: items),
@@ -83,7 +83,7 @@ final class WorkstreamRailDragController {
             return
         }
         let step = Self.scrollStep(in: before)
-        let origin = before.viewport.minY
+        let origin = before.scrollOriginY
         let proposed = step == 0 ? origin : constrainOrigin(origin + step)
         if proposed != origin {
             scroll(proposed)
@@ -231,28 +231,35 @@ final class WorkstreamRailDragAdapter: NSObject, NSDraggingSource {
 
     private func geometry(at point: CGPoint?) -> WorkstreamRailDragController.Geometry? {
         guard let clip, let window = clip.window, let destination else { return nil }
+        let viewport = reachableViewport(in: clip, destination: destination)
+        guard !viewport.isEmpty else { return nil }
         let pointer = clip.convert(point ?? window.mouseLocationOutsideOfEventStream, from: nil)
-        let clipBounds = topDown(clip.bounds, in: clip)
-        let destinationBounds = topDown(clip.convert(destination.bounds, from: destination), in: clip)
         var frames: [WorkstreamID: CGRect] = [:]
         for header in headers.allObjects {
             guard let id = header.id, header.enclosingScrollView === scrollView,
                   header.window === window, !header.isHiddenOrHasHiddenAncestor else { continue }
             let frame = clip.convert(header.bounds, from: header)
-            if clip.bounds.intersects(frame) {
+            if viewport.intersects(frame) {
                 frames[id] = topDown(frame, in: clip)
             }
         }
         return .init(
             pointer: CGPoint(x: pointer.x, y: clip.isFlipped ? pointer.y : -pointer.y),
-            viewport: Self.reachableViewport(clipBounds: clipBounds, destinationBounds: destinationBounds),
+            viewport: topDown(viewport, in: clip),
             headers: frames,
-            scrollOriginY: clipBounds.minY
+            scrollOriginY: topDown(clip.bounds, in: clip).minY
         )
     }
 
+    fileprivate func reachableViewport(in clip: NSClipView, destination: WorkstreamRailDropView) -> CGRect {
+        guard !destination.isHiddenOrHasHiddenAncestor else { return .null }
+        let visibleRect = destination.visibleRect
+        guard !visibleRect.isEmpty else { return .null }
+        return Self.reachableViewport(clipBounds: clip.bounds, destinationBounds: clip.convert(visibleRect, from: destination))
+    }
+
     static func reachableViewport(clipBounds: CGRect, destinationBounds: CGRect) -> CGRect {
-        clipBounds
+        clipBounds.intersection(destinationBounds)
     }
 
     private func topDown(_ rect: CGRect, in clip: NSClipView) -> CGRect {
@@ -336,8 +343,10 @@ final class WorkstreamRailDropView: NSView {
     override func hitTest(_ point: NSPoint) -> NSView? {
         // Activate only for this rail's native session so the List keeps its
         // own clicks, gestures and drop destinations during ordinary use.
-        guard let drag, drag.controller.hasSource, let clip = drag.clip,
-              let superview, clip.bounds.contains(clip.convert(point, from: superview)) else { return nil }
+        guard let drag, drag.destination === self, drag.controller.hasSource,
+              let clip = drag.clip, let superview else { return nil }
+        let viewport = drag.reachableViewport(in: clip, destination: self)
+        guard !viewport.isEmpty, viewport.contains(clip.convert(point, from: superview)) else { return nil }
         return super.hitTest(point)
     }
 
