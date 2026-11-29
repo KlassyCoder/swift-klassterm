@@ -239,6 +239,16 @@ struct RailRowModel: Equatable, Identifiable {
     }
 }
 
+nonisolated struct WorkstreamDropTarget: Equatable, Sendable {
+    enum Position: Equatable, Sendable {
+        case before
+        case after
+    }
+
+    let id: WorkstreamID
+    let position: Position
+}
+
 /// Sidebar Polish (2026-10-14): the pure offset arithmetic behind
 /// drag-to-reorder, `PaneWorkspace.movePanes(inWorkstream:fromOffsets:toOffset:)`.
 nonisolated enum PaneOrder {

@@ -300,6 +300,11 @@ final class WorkstreamRegistry {
         }
     }
 
+    @discardableResult
+    func reorderWorkstreams(expectedIDs: [WorkstreamID], orderedIDs: [WorkstreamID]) -> Bool {
+        false
+    }
+
     /// **`throws`, unlike every other mutation above.** D.5's ordering rule:
     /// `PaneSession.attemptSpawn()` must NOT spawn a child whose minted
     /// session id it could not persist (matrix row 20 - "a child whose id we

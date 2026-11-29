@@ -2688,6 +2688,11 @@ final class PaneWorkspace {
         return workstreams.reorderPanes(inWorkstream: workstreamID, orderedIDs: reordered)
     }
 
+    @discardableResult
+    func moveWorkstream(_ source: WorkstreamID, to target: WorkstreamDropTarget, inWindow windowID: WindowID) -> Bool {
+        false
+    }
+
     /// Matrix row 4: row-only. The `PaneSession` object, its `PaneID`, its
     /// `terminalView`, and its child process are all untouched (Rule 1) -
     /// only the persisted `pane.workstreamId` and the live session's own

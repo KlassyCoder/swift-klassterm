@@ -54,10 +54,12 @@ final class FakeWorkstreamStore: WorkstreamStore {
     /// failure for `renamePanes`. A scripted failure renames nothing, the
     /// fake's analogue of the real store's single rolled-back transaction.
     var renamePanesError: Error?
+    var reorderWorkstreamsError: Error?
 
     private(set) var loadAllCallCount = 0
     private(set) var updatePaneSessionIDCallCount = 0
     private(set) var deleteWorkstreamCallCount = 0
+    private(set) var reorderWorkstreamsCallCount = 0
     private(set) var setDefaultProjectCallCount = 0
     private(set) var apiChatPanes: [PaneID: APIChatPaneRecord] = [:]
 
@@ -111,6 +113,12 @@ final class FakeWorkstreamStore: WorkstreamStore {
         panes.removeAll { $0.workstreamId == id }
         defaultProjectIDs[id] = nil
         renumberWorkstreams()
+    }
+
+    func reorderWorkstreams(expectedIDs: [WorkstreamID], orderedIDs: [WorkstreamID]) throws -> WorkstreamStoreSnapshot {
+        reorderWorkstreamsCallCount += 1
+        if let reorderWorkstreamsError { throw reorderWorkstreamsError }
+        throw WorkstreamStoreError.reorderWorkstreamsIncomplete
     }
 
     func setCollapsed(workstreamID: WorkstreamID, _ isCollapsed: Bool) throws {

@@ -40,6 +40,7 @@ protocol WorkstreamStore {
     /// `ON DELETE CASCADE`) and densely renumbers the SURVIVING workstreams, in
     /// one transaction (matrix row 2).
     func deleteWorkstream(id: WorkstreamID) throws
+    func reorderWorkstreams(expectedIDs: [WorkstreamID], orderedIDs: [WorkstreamID]) throws -> WorkstreamStoreSnapshot
     func setCollapsed(workstreamID: WorkstreamID, _ isCollapsed: Bool) throws
     func setDefaultProject(workstreamID: WorkstreamID, projectID: UUID?) throws
 
@@ -125,6 +126,10 @@ struct GRDBWorkstreamStore: WorkstreamStore {
             _ = try WorkstreamRecord.deleteOne(db, key: id)
             try Self.renumberWorkstreams(db)
         }
+    }
+
+    func reorderWorkstreams(expectedIDs: [WorkstreamID], orderedIDs: [WorkstreamID]) throws -> WorkstreamStoreSnapshot {
+        throw WorkstreamStoreError.reorderWorkstreamsIncomplete
     }
 
     func setCollapsed(workstreamID: WorkstreamID, _ isCollapsed: Bool) throws {
@@ -407,6 +412,9 @@ enum WorkstreamStoreError: Error, Equatable {
     /// `reorderPanes(inWorkstream:orderedIDs:)` was handed an order that is
     /// not exactly a permutation of the workstream's current panes.
     case reorderDoesNotMatchWorkstream(WorkstreamID)
+    case workstreamOrderChanged
+    case invalidWorkstreamOrder
+    case reorderWorkstreamsIncomplete
 }
 
 /// Distinguishes a failure before a pane insert can commit from a failure
