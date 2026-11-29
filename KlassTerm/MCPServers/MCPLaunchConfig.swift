@@ -42,7 +42,6 @@ nonisolated enum MCPServerSpawnFailure: Error, Equatable, Sendable {
     case selectionUnavailable
     case selectionCatalogUnavailable
     case conflictingSelectedNames(String)
-    case sessionSelectionStub
 
     /// Plan section 5.6's literal texts, verbatim.
     var preflightReason: String {
@@ -62,8 +61,6 @@ nonisolated enum MCPServerSpawnFailure: Error, Equatable, Sendable {
             return "Could not load the selected MCP servers."
         case .conflictingSelectedNames(let name):
             return "Multiple selected MCP servers use the name \(name)."
-        case .sessionSelectionStub:
-            return "SESSION_MCP_SPAWN_STUB"
         }
     }
 }

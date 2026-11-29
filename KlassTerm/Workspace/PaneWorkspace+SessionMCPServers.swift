@@ -2,15 +2,34 @@ import Foundation
 
 extension PaneWorkspace {
     func defaultProjectForWorkstreamChooser(workstreamID: WorkstreamID, inWindow: WindowID) -> UUID? {
-        nil
+        guard isTargetedChooserWorkstream(workstreamID, inWindow: inWindow),
+              let projectID = workstreams.defaultProjectID(for: workstreamID),
+              registry.record(id: projectID) != nil else { return nil }
+        return projectID
     }
 
     func canOpenProjectFromWorkstreamChooser(projectID: UUID, workstreamID: WorkstreamID, inWindow: WindowID) -> Bool {
-        false
+        guard let project = registry.record(id: projectID) else { return false }
+        return (try? workstreamChooserProject(projectID, expectedFolderPath: project.folderPath,
+                                             workstreamID: workstreamID, inWindow: inWindow)) != nil
     }
 
     func chooserMCPServerChoices(projectID: UUID, workstreamID: WorkstreamID) -> [SessionMCPServerChoice] {
-        []
+        guard mcpServers.loadFailure == nil,
+              registry.record(id: projectID) != nil,
+              workstreams.workstreams.contains(where: { $0.id == workstreamID }) else { return [] }
+        return sessionMCPServerChoices(including: [])
+    }
+
+    func chooserMCPSelectionDraft(projectID: UUID, workstreamID: WorkstreamID) -> SessionMCPSelectionDraft {
+        inheritedMCPSelectionDraft(projectID: projectID, workstreamID: workstreamID)
+    }
+
+    func isTargetedChooserWorkstream(_ workstreamID: WorkstreamID, inWindow windowID: WindowID) -> Bool {
+        windows.openWindowIDs.contains(windowID)
+            && presentation(inWindow: windowID).projectChooserTargetWorkstreamID != nil
+            && windows.window(hosting: workstreamID) == windowID
+            && workstreams.workstreams.contains { $0.id == workstreamID }
     }
 
     func openPaneFromWorkstreamChooser(
@@ -21,7 +40,21 @@ extension PaneWorkspace {
         draft: SessionMCPSelectionDraft,
         inWindow: WindowID
     ) -> Result<PaneID, PaneMCPSelectionError> {
-        .failure(.chooserStub)
+        do {
+            let project = try workstreamChooserProject(projectID, expectedFolderPath: expectedFolderPath,
+                                                       workstreamID: workstreamID, inWindow: inWindow)
+            let selection = cli.carriesConversation ? draft.selection : .inherited
+            if cli.carriesConversation {
+                try validateMCPSelectionDraft(draft, original: .inherited, projectID: projectID, workstreamID: workstreamID)
+            }
+            let pane = openPane(record: project, workstreamID: workstreamID, cli: cli, mcpSelection: selection)
+            guard panes.contains(where: { $0.id == pane.id }) else { return .failure(.openFailed) }
+            return .success(pane.id)
+        } catch let error as PaneMCPSelectionError {
+            return .failure(error)
+        } catch {
+            return .failure(.openFailed)
+        }
     }
 
     func openAPIChatFromWorkstreamChooser(
@@ -33,14 +66,64 @@ extension PaneWorkspace {
         systemPrompt: String?,
         inWindow: WindowID
     ) -> Result<PaneID, PaneMCPSelectionError> {
-        .failure(.chooserStub)
+        do {
+            let project = try workstreamChooserProject(projectID, expectedFolderPath: expectedFolderPath,
+                                                       workstreamID: workstreamID, inWindow: inWindow)
+            guard let chat = openAPIChatPane(projectID: project.id, folderPath: project.folderPath,
+                                             displayName: project.displayName, workstreamID: workstreamID,
+                                             providerID: providerID, model: model, systemPrompt: systemPrompt)
+            else { return .failure(.openFailed) }
+            return .success(chat.id)
+        } catch let error as PaneMCPSelectionError {
+            return .failure(error)
+        } catch {
+            return .failure(.openFailed)
+        }
+    }
+
+    func canEditSessionMCPServers(paneID: PaneID, inWindow windowID: WindowID) -> Bool {
+        (try? sessionMCPEditPane(paneID: paneID, inWindow: windowID)) != nil
     }
 
     func beginSessionMCPEdit(
         paneID: PaneID,
         inWindow windowID: WindowID
     ) -> Result<SessionMCPEditTarget, PaneMCPSelectionError> {
-        .failure(.editorStub)
+        do {
+            let (pane, record) = try sessionMCPEditPane(paneID: paneID, inWindow: windowID)
+            let selection = try workstreams.readMCPSelection(paneID: paneID)
+            return .success(SessionMCPEditTarget(
+                paneID: paneID, windowID: windowID, workstreamID: record.workstreamId,
+                projectID: record.projectId, folderPath: record.folderPath, generation: pane.generation,
+                sessionID: pane.claudeSessionID, lifecycle: pane.state, originalSelection: selection
+            ))
+        } catch let error as PaneMCPSelectionError {
+            return .failure(error)
+        } catch {
+            return .failure(.selectionUnavailable)
+        }
+    }
+
+    func sessionMCPServerChoices(for target: SessionMCPEditTarget) -> [SessionMCPServerChoice] {
+        switch target.originalSelection {
+        case .inherited: sessionMCPServerChoices(including: [])
+        case .explicit(let ids): sessionMCPServerChoices(including: ids)
+        }
+    }
+
+    func sessionMCPSelectionDraft(for target: SessionMCPEditTarget) -> SessionMCPSelectionDraft {
+        switch target.originalSelection {
+        case .inherited:
+            return sessionMCPInheritedDraft(for: target)
+        case .explicit(let ids):
+            return SessionMCPSelectionDraft(selection: target.originalSelection, selectedDefinitions:
+                mcpServers.servers.filter { ids.contains($0.id) }.map(sessionMCPServerChoice)
+            )
+        }
+    }
+
+    func sessionMCPInheritedDraft(for target: SessionMCPEditTarget) -> SessionMCPSelectionDraft {
+        inheritedMCPSelectionDraft(projectID: target.projectID, workstreamID: target.workstreamID)
     }
 
     func applySessionMCPSelection(
@@ -48,10 +131,152 @@ extension PaneWorkspace {
         draft: SessionMCPSelectionDraft,
         authorization: SessionMCPRestartAuthorization
     ) -> Result<SessionMCPEditOutcome, PaneMCPSelectionError> {
-        .failure(.editorStub)
+        do {
+            let (pane, record) = try sessionMCPEditPane(paneID: target.paneID, inWindow: target.windowID)
+            guard record.workstreamId == target.workstreamID,
+                  record.projectId == target.projectID, record.folderPath == target.folderPath,
+                  pane.generation == target.generation, pane.claudeSessionID == target.sessionID,
+                  pane.state == target.lifecycle else { return .failure(.staleTarget) }
+            guard let current = try? workstreams.readMCPSelection(paneID: target.paneID) else {
+                return .failure(.selectionUnavailable)
+            }
+            guard current == target.originalSelection else { return .failure(.staleTarget) }
+            guard draft.selection != current else { return .success(.unchanged) }
+            try validateMCPSelectionDraft(draft, original: current, projectID: target.projectID,
+                                          workstreamID: target.workstreamID)
+
+            let shouldRestart: Bool
+            switch pane.state {
+            case .running:
+                guard target.sessionID != nil else { return .failure(.missingConversationID) }
+                shouldRestart = true
+            case .exited, .ioError, .preflightFailed:
+                shouldRestart = target.sessionID != nil
+            case .idle, .awaitingGeometry, .dormant, .resumeFailed:
+                shouldRestart = false
+            case .terminating:
+                return .failure(.busyPane)
+            case .closed:
+                return .failure(.unavailablePane)
+            }
+
+            if shouldRestart, authorization == .request, sessionMCPRestartPreference?.suppressWarning != true {
+                return .success(.confirmationRequired)
+            }
+
+            // The store compares the selection again inside the transaction.
+            // Save and ask the existing pane owner to restart in the same turn.
+            try workstreams.replaceMCPSelection(paneID: target.paneID, expected: current, selection: draft.selection)
+            guard shouldRestart else { return .success(.savedForNextStart) }
+            if authorization == .confirmed(hideWarning: true) {
+                sessionMCPRestartPreference?.suppressWarning = true
+            }
+            pane.restart()
+            return .success(.restartRequested)
+        } catch let error as PaneMCPSelectionError {
+            return .failure(error)
+        } catch PaneMCPSelectionStoreError.stale {
+            return .failure(.staleTarget)
+        } catch {
+            return .failure(.writeFailed)
+        }
     }
 
     func affectedRunningMCPPaneIDs(scope: MCPServerScope, serverID: UUID?) -> Set<PaneID>? {
         nil
+    }
+
+    private func workstreamChooserProject(
+        _ projectID: UUID, expectedFolderPath: String, workstreamID: WorkstreamID, inWindow windowID: WindowID
+    ) throws -> ProjectRecord {
+        guard !database.isReadOnly, !workstreams.isReadOnly else { throw PaneMCPSelectionError.readOnly }
+        guard isTargetedChooserWorkstream(workstreamID, inWindow: windowID) else {
+            throw PaneMCPSelectionError.staleWorkstream
+        }
+        guard let project = registry.record(id: projectID), project.folderPath == expectedFolderPath else {
+            throw PaneMCPSelectionError.staleProject
+        }
+        guard folderExists(project.folderPath) else { throw PaneMCPSelectionError.missingFolder }
+        return project
+    }
+
+    private func sessionMCPEditPane(paneID: PaneID, inWindow windowID: WindowID) throws -> (PaneSession, PaneRecord) {
+        guard !database.isReadOnly, !workstreams.isReadOnly else { throw PaneMCPSelectionError.readOnly }
+        guard let runtime = runtime(id: paneID) else { throw PaneMCPSelectionError.unavailablePane }
+        guard case .terminal(let pane) = runtime, pane.cli.carriesConversation else {
+            throw PaneMCPSelectionError.unsupportedPane
+        }
+        guard let record = workstreams.panesByWorkstream[pane.workstreamID]?.first(where: { $0.id == paneID }) else {
+            throw PaneMCPSelectionError.unavailablePane
+        }
+        guard record.kind == .terminal, record.cli == pane.cli else { throw PaneMCPSelectionError.unsupportedPane }
+        guard windows.openWindowIDs.contains(windowID),
+              windows.window(hosting: record.workstreamId) == windowID,
+              pane.projectID == record.projectId,
+              pane.identity.folderPath == record.folderPath,
+              pane.claudeSessionID == record.claudeSessionId else { throw PaneMCPSelectionError.staleTarget }
+        switch pane.state {
+        case .terminating: throw PaneMCPSelectionError.busyPane
+        case .closed: throw PaneMCPSelectionError.unavailablePane
+        default: return (pane, record)
+        }
+    }
+
+    private func inheritedMCPSelectionDraft(projectID: UUID?, workstreamID: WorkstreamID) -> SessionMCPSelectionDraft {
+        guard mcpServers.loadFailure == nil else { return SessionMCPSelectionDraft() }
+        let definitions = MCPServerResolution.effective(mcpServers.servers, projectID: projectID, workstreamID: workstreamID)
+        return SessionMCPSelectionDraft(inheritedBaseline: Set(definitions.map(\.id)),
+                                        selectedDefinitions: definitions.map(sessionMCPServerChoice))
+    }
+
+    private func sessionMCPServerChoices(including attachedIDs: Set<UUID>) -> [SessionMCPServerChoice] {
+        mcpServers.servers.filter { MCPServerResolution.isEligible($0) || attachedIDs.contains($0.id) }
+            .map(sessionMCPServerChoice)
+            .sorted { ($0.name, $0.scopeLabel, $0.id.uuidString) < ($1.name, $1.scopeLabel, $1.id.uuidString) }
+    }
+
+    private func sessionMCPServerChoice(_ record: MCPServerRecord) -> SessionMCPServerChoice {
+        SessionMCPServerChoice(id: record.id, name: record.name, scopeLabel: describeMCPScope(record.scope),
+                               isEligible: MCPServerResolution.isEligible(record), updatedAt: record.updatedAt)
+    }
+
+    private func validateMCPSelectionDraft(
+        _ draft: SessionMCPSelectionDraft, original: PaneMCPSelection, projectID: UUID?, workstreamID: WorkstreamID
+    ) throws {
+        guard case .explicit(let ids) = draft.selection else { return }
+        guard ids.count <= MCPServerLimits.maxServers else { throw PaneMCPSelectionError.ineligibleSelection }
+        if let expected = draft.inheritedBaseline {
+            guard mcpServers.loadFailure == nil else { throw PaneMCPSelectionError.catalogUnavailable }
+            let live = MCPServerResolution.effective(mcpServers.servers, projectID: projectID, workstreamID: workstreamID)
+            guard Set(live.map(\.id)) == expected else { throw PaneMCPSelectionError.staleDraft }
+        } else if original == .inherited {
+            throw PaneMCPSelectionError.staleDraft
+        }
+        guard !ids.isEmpty else { return }
+        guard mcpServers.loadFailure == nil else { throw PaneMCPSelectionError.catalogUnavailable }
+
+        let liveDefinitions = mcpServers.servers.filter { ids.contains($0.id) }
+        guard liveDefinitions.count == ids.count,
+              draft.selectedDefinitions.count == ids.count,
+              Set(draft.selectedDefinitions.map(\.id)) == ids else { throw PaneMCPSelectionError.staleDraft }
+        let previews = Dictionary(uniqueKeysWithValues: draft.selectedDefinitions.map { ($0.id, $0) })
+        let retained: Set<UUID>
+        switch original {
+        case .inherited: retained = []
+        case .explicit(let attached): retained = attached
+        }
+        var names: Set<String> = []
+        for record in liveDefinitions {
+            let eligible = MCPServerResolution.isEligible(record)
+            // The scope label is display text. The definition's revision
+            // covers edits to its scope, transport, content and credentials.
+            guard let preview = previews[record.id], preview.name == record.name,
+                  preview.updatedAt == record.updatedAt, preview.isEligible == eligible else {
+                throw PaneMCPSelectionError.staleDraft
+            }
+            guard eligible || (!record.isEnabled && retained.contains(record.id)
+                               && MCPServerResolution.isSupportedDefinition(record)),
+                  names.insert(record.name).inserted else { throw PaneMCPSelectionError.ineligibleSelection }
+        }
     }
 }

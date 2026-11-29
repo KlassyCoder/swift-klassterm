@@ -3,6 +3,25 @@ import Foundation
 /// Pure precedence (plan section 5.3): the definitions effective for one
 /// pane, most specific enabled definition winning by exact name.
 nonisolated enum MCPServerResolution {
+    static func isSupportedDefinition(_ record: MCPServerRecord) -> Bool {
+        (record.transport == .stdio || record.transport == .http)
+            && MCPServerValidation.isValidServerName(record.name)
+            && !MCPServerValidation.isReservedServerName(record.name)
+    }
+
+    static func isEligible(_ record: MCPServerRecord) -> Bool {
+        record.isEnabled && isSupportedDefinition(record)
+    }
+
+    static func selected(_ records: [MCPServerRecord], ids: Set<UUID>) -> Result<[MCPServerRecord], MCPServerSpawnFailure> {
+        let selected = records.filter { ids.contains($0.id) && isEligible($0) }
+            .sorted { $0.name < $1.name }
+        for (previous, next) in zip(selected, selected.dropFirst()) where previous.name == next.name {
+            return .failure(.conflictingSelectedNames(next.name))
+        }
+        return .success(selected)
+    }
+
     private static func scopeRank(_ scope: MCPServerScope, projectID: UUID?, workstreamID: WorkstreamID?) -> Int? {
         switch scope {
         case .global:
@@ -23,13 +42,7 @@ nonisolated enum MCPServerResolution {
     static func effective(_ records: [MCPServerRecord], projectID: UUID?, workstreamID: WorkstreamID?) -> [MCPServerRecord] {
         var bestByName: [String: (record: MCPServerRecord, rank: Int)] = [:]
         for record in records {
-            guard record.isEnabled else { continue }
-            guard record.transport == .stdio || record.transport == .http else { continue }
-            guard MCPServerValidation.isValidServerName(record.name) else { continue }
-            // Amendment 1 finding 6: a reserved name (a hand-edited row)
-            // never reaches a spawn, the same as an unsupported transport
-            // or an invalid name.
-            guard !MCPServerValidation.isReservedServerName(record.name) else { continue }
+            guard isEligible(record) else { continue }
             guard let rank = scopeRank(record.scope, projectID: projectID, workstreamID: workstreamID) else { continue }
 
             if let existing = bestByName[record.name] {

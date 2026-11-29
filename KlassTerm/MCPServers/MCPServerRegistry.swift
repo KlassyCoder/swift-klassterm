@@ -422,12 +422,20 @@ final class MCPServerRegistry {
         selection: PaneMCPSelection = .inherited,
         describeScope: (MCPServerScope) -> String
     ) -> Result<MCPSpawnInputs, MCPServerSpawnFailure> {
-        guard selection == .inherited else { return .failure(.sessionSelectionStub) }
-        // R19, SP-M6: a failed load never refuses a spawn - it starts the
-        // pane with no MCP servers at all.
-        guard loadFailure == nil else { return .success(.empty) }
-
-        let effective = MCPServerResolution.effective(servers, projectID: projectID, workstreamID: workstreamID)
+        let effective: [MCPServerRecord]
+        switch selection {
+        case .inherited:
+            // An inherited pane can still start when the catalog is unavailable.
+            guard loadFailure == nil else { return .success(.empty) }
+            effective = MCPServerResolution.effective(servers, projectID: projectID, workstreamID: workstreamID)
+        case .explicit(let ids):
+            guard !ids.isEmpty else { return .success(.empty) }
+            guard loadFailure == nil else { return .failure(.selectionCatalogUnavailable) }
+            switch MCPServerResolution.selected(servers, ids: ids) {
+            case .success(let selected): effective = selected
+            case .failure(let failure): return .failure(failure)
+            }
+        }
         var secretEntries: [EnvironmentEntry] = []
         var ordinal = 0
 

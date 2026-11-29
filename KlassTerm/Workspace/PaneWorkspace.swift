@@ -859,6 +859,7 @@ final class PaneWorkspace {
         self.codexConfigReader = codexConfigReader
         self.mcpHomeDirectory = mcpHomeDirectory
         self.sessionMCPRestartPreference = sessionMCPRestartPreference
+            ?? (AppRuntimeConfig.isRunningUnderTestHost ? nil : SessionMCPRestartPreference(defaults: .standard))
         self.apiChatStore = apiChatStore ?? GRDBAPIChatStore(queue: database.queue, isReadOnly: database.isReadOnly)
         self.apiChatClient = APIChatClient(
             transport: apiChatTransport ?? BoundedURLSessionChatTransport(),
@@ -1539,11 +1540,10 @@ final class PaneWorkspace {
         // between spawns must be reflected on the NEXT spawn, never a copy
         // captured at wire time.
         session.onNeedsMCPServers = { [weak self, weak session] cli, codexHome in
-            guard let self else { return .success(.empty) }
-            let projectID = session?.projectID
-            let workstreamID = session?.workstreamID
-            let folderPath = session?.identity.folderPath ?? ""
-            return self.mcpSpawnInputs(cli: cli, codexHome: codexHome, projectID: projectID, workstreamID: workstreamID, folderPath: folderPath)
+            guard let self, let session else { return .failure(.selectionUnavailable) }
+            return self.mcpSpawnInputs(paneID: session.id, cli: cli, codexHome: codexHome,
+                                       projectID: session.projectID, workstreamID: session.workstreamID,
+                                       folderPath: session.identity.folderPath)
         }
         // Matrix row 21: withdraws any delivered system notification for
         // this pane the moment it is visited/discharged.
@@ -1554,7 +1554,7 @@ final class PaneWorkspace {
 
     // MARK: - MCP Server Definitions (plan section 5.10)
 
-    private func describeMCPScope(_ scope: MCPServerScope) -> String {
+    func describeMCPScope(_ scope: MCPServerScope) -> String {
         switch scope {
         case .global:
             return "global"
@@ -1574,8 +1574,15 @@ final class PaneWorkspace {
     /// SP-M15). `cli`/`codexHome` come from the SESSION's own spawn attempt;
     /// `projectID`/`workstreamID`/`folderPath` are read live by `wire(_:)`'s
     /// caller, never captured at wire time (SP-M16).
-    private func mcpSpawnInputs(cli: CLIKind, codexHome: String?, projectID: UUID?, workstreamID: WorkstreamID?, folderPath: String) -> Result<MCPSpawnInputs, MCPServerSpawnFailure> {
-        let result = mcpServers.resolveForSpawn(projectID: projectID, workstreamID: workstreamID, describeScope: describeMCPScope)
+    private func mcpSpawnInputs(paneID: PaneID, cli: CLIKind, codexHome: String?, projectID: UUID?, workstreamID: WorkstreamID?, folderPath: String) -> Result<MCPSpawnInputs, MCPServerSpawnFailure> {
+        let selection: PaneMCPSelection
+        do {
+            selection = try workstreams.readMCPSelection(paneID: paneID)
+        } catch {
+            return .failure(.selectionUnavailable)
+        }
+        let result = mcpServers.resolveForSpawn(projectID: projectID, workstreamID: workstreamID,
+                                               selection: selection, describeScope: describeMCPScope)
         guard cli == .codex else { return result }
         guard case .success(let inputs) = result, !inputs.servers.isEmpty else { return result }
 
@@ -4150,7 +4157,7 @@ final class PaneWorkspace {
 
     /// Shared by `performOpenInFinder` and `performDuplicate`: a path
     /// exists and is a directory, never a plain file mistaken for one.
-    private func folderExists(_ path: String) -> Bool {
+    func folderExists(_ path: String) -> Bool {
         var isDirectory: ObjCBool = false
         return FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory) && isDirectory.boolValue
     }
