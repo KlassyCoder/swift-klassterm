@@ -524,7 +524,7 @@ struct SessionMCPSurfaceTests {
         #expect(compact(apply) == "target,draft:draft,authorization:authorization")
         let warningResult = try #require(save.body.range(of: "case .success(.confirmationRequired):"))
         let afterResult = String(save.body[warningResult.upperBound...])
-        let nextCase = try #require(afterResult.range(of: #"(?m)^h*cases"#, options: .regularExpression))
+        let nextCase = try #require(afterResult.range(of: #"(?m)^\h*case\s"#, options: .regularExpression))
         let capture = compact(String(afterResult[..<nextCase.lowerBound]))
         #expect(capture.contains("pendingRestart=PendingRestart(target:target,draft:draft)"))
         #expect(capture.contains("hideRestartWarning=false"))
