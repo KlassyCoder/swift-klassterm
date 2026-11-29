@@ -132,13 +132,12 @@ struct RailSectionModel: Equatable, Identifiable {
 struct RailPaneStatus: Equatable {
     nonisolated enum Tint: Equatable, Sendable {
         case green, yellow, red, gray
-        case unclassified
     }
 
     let text: String
     let tint: Tint
 
-    static let unavailable = RailPaneStatus(text: "Unavailable", tint: .unclassified)
+    static let unavailable = RailPaneStatus(text: "Unavailable", tint: .red)
 
     private init(text: String, tint: Tint) {
         self.text = text
@@ -146,46 +145,45 @@ struct RailPaneStatus: Equatable {
     }
 
     init(terminalState: PaneSessionState) {
-        tint = .unclassified
         switch terminalState {
         case .idle:
-            text = "Idle"
+            self.init(text: "Idle", tint: .yellow)
         case .awaitingGeometry:
-            text = "Starting…"
+            self.init(text: "Starting…", tint: .yellow)
         case .running:
-            text = "Running"
+            self.init(text: "Running", tint: .green)
         case .terminating(let intent):
             switch intent {
-            case .close: text = "Closing…"
-            case .restart: text = "Restarting…"
-            case .stop: text = "Stopping…"
+            case .close: self.init(text: "Closing…", tint: .yellow)
+            case .restart: self.init(text: "Restarting…", tint: .yellow)
+            case .stop: self.init(text: "Stopping…", tint: .yellow)
             }
         case .exited(let rawWaitStatus):
-            text = "Exited (\(WaitStatus.describe(rawWaitStatus)))"
+            let tint: Tint = WaitStatus.outcome(rawWaitStatus) == .exited(code: 0) ? .gray : .red
+            self.init(text: "Exited (\(WaitStatus.describe(rawWaitStatus)))", tint: tint)
         case .ioError:
-            text = "IO error"
+            self.init(text: "IO error", tint: .red)
         case .preflightFailed:
-            text = "Failed to start"
+            self.init(text: "Failed to start", tint: .red)
         case .closed:
-            text = "Closed"
+            self.init(text: "Closed", tint: .gray)
         case .dormant:
-            text = "Not resumed"
+            self.init(text: "Not resumed", tint: .gray)
         case .resumeFailed:
-            text = "Conversation not found"
+            self.init(text: "Conversation not found", tint: .red)
         }
     }
 
     init(chatState: APIChatSessionState, hasUnseenReply: Bool) {
-        tint = .unclassified
         switch chatState {
-        case .ready: text = hasUnseenReply ? "Reply ready" : "Ready"
-        case .preparing: text = "Preparing…"
-        case .sending: text = "Sending…"
-        case .failed: text = "Failed"
-        case .interrupted: text = "Interrupted"
-        case .unsavedResponse: text = "Not saved"
-        case .unavailable: text = Self.unavailable.text
-        case .closed: text = "Closed"
+        case .ready: self.init(text: hasUnseenReply ? "Reply ready" : "Ready", tint: .green)
+        case .preparing: self.init(text: "Preparing…", tint: .yellow)
+        case .sending: self.init(text: "Sending…", tint: .yellow)
+        case .failed: self.init(text: "Failed", tint: .red)
+        case .interrupted: self.init(text: "Interrupted", tint: .gray)
+        case .unsavedResponse: self.init(text: "Not saved", tint: .red)
+        case .unavailable: self = Self.unavailable
+        case .closed: self.init(text: "Closed", tint: .gray)
         }
     }
 }

@@ -41,6 +41,9 @@ nonisolated enum WorkstreamQuickPaneOutcome: Equatable, Sendable {
 @Observable
 final class PaneWorkspace {
     let registry: ProjectRegistry
+    @ObservationIgnored private var railProjectChoiceCache: (
+        projects: [ProjectRecord], localeIdentifier: String, choices: [WorkstreamProjectChoice]
+    )?
 
     /// P2: the workstream/pane row store - `WorkstreamRailView`'s source of
     /// workstream grouping, ordinals, and collapse state.
@@ -3310,13 +3313,9 @@ final class PaneWorkspace {
     func railModel(inWindow id: WindowID, visibleRuntimes: [PaneRuntime]) -> RailModel {
         let hostedIDs = Set(windows.hostedWorkstreams(in: id))
         let hosted = workstreams.workstreams.filter { hostedIDs.contains($0.id) }
-        // Built once for the complete rail model, in registry order. Header
-        // closures retain only UUID values and resolve the project again at
-        // click time, so this display snapshot cannot open an old folder.
-        let projectChoices = registry.projects.map {
-            WorkstreamProjectChoice(id: $0.id, title: "\($0.displayName) - \($0.folderPath)")
-        }
-        let currentProjectIDs = Set(registry.projects.map(\.id))
+        let projects = registry.projects
+        let projectChoices = railProjectChoices(for: projects)
+        let currentProjectIDs = Set(projects.map(\.id))
         let ordinals = Dictionary(uniqueKeysWithValues: visibleRuntimes.enumerated().map { index, runtime in (runtime.id, index + 1) })
         let presentedID = presentedRuntime(inWindow: id)?.id
         // MCP Server Definitions, R8: built once for the whole rail model,
@@ -3401,6 +3400,28 @@ final class PaneWorkspace {
             }
         }
         return RailModel(sections: sections, projectChoices: projectChoices, waitingMessages: waitingMessages, waitingBlockedReasons: waitingBlockedReasons)
+    }
+
+    private func railProjectChoices(for projects: [ProjectRecord]) -> [WorkstreamProjectChoice] {
+        let locale = Locale.current
+        if let cached = railProjectChoiceCache,
+           cached.localeIdentifier == locale.identifier,
+           cached.projects == projects {
+            return cached.choices
+        }
+
+        // The stable sort keeps registry order when display names compare equal.
+        let choices = projects.sorted { lhs, rhs in
+            lhs.displayName.compare(
+                rhs.displayName,
+                options: [.caseInsensitive, .numeric],
+                locale: locale
+            ) == .orderedAscending
+        }.map {
+            WorkstreamProjectChoice(id: $0.id, title: "\($0.displayName) - \($0.folderPath)")
+        }
+        railProjectChoiceCache = (projects: projects, localeIdentifier: locale.identifier, choices: choices)
+        return choices
     }
 
     @discardableResult
