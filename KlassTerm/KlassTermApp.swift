@@ -81,8 +81,8 @@ struct KlassTermApp: App {
                 },
                 mcpServers: appDelegate.workspace.mcpServers,
                 workstreams: appDelegate.workspace.workstreams,
-                affectedRunningMCPPaneIDs: { scope, _ in
-                    appDelegate.workspace.mcpServers.affectedRunningPaneIDs(scope: scope, livePanes: appDelegate.workspace.panes)
+                affectedRunningMCPPaneIDs: { scope, serverID in
+                    appDelegate.workspace.affectedRunningMCPPaneIDs(scope: scope, serverID: serverID)
                 },
                 messages: appDelegate.workspace.messages,
                 setAutoDeliverDefault: { appDelegate.workspace.setAutoDeliverPeerMessagesDefault($0) }
@@ -111,7 +111,7 @@ struct KlassTermApp: App {
                         appDelegate.workspace.environment.affectedRunningPaneCount(scope: scope, variableName: variableName, livePanes: appDelegate.workspace.panes)
                     },
                     affectedRunningMCPPaneIDs: { scope in
-                        appDelegate.workspace.mcpServers.affectedRunningPaneIDs(scope: scope, livePanes: appDelegate.workspace.panes)
+                        appDelegate.workspace.affectedRunningMCPPaneIDs(scope: scope, serverID: nil) ?? []
                     }
                 )
             )

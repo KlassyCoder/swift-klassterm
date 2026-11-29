@@ -498,9 +498,16 @@ final class MCPServerRegistry {
         return .success(MCPSpawnInputs(servers: resolvedServers, secretEntries: secretEntries))
     }
 
-    func affectedRunningPaneIDs(scope: MCPServerScope, livePanes: [PaneSession]) -> Set<PaneID> {
+    func affectedRunningPaneIDs(
+        scope: MCPServerScope,
+        livePanes: [PaneSession],
+        selectionImpact: (customized: Set<PaneID>, assigned: Set<PaneID>) = ([], [])
+    ) -> Set<PaneID> {
         Set(livePanes.compactMap { session -> PaneID? in
             guard session.state == .running, session.cli == .claude || session.cli == .codex else { return nil }
+            if selectionImpact.customized.contains(session.id) {
+                return selectionImpact.assigned.contains(session.id) ? session.id : nil
+            }
             switch scope {
             case .global:
                 return session.id

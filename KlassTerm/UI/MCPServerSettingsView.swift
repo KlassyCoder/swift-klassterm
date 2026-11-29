@@ -572,14 +572,20 @@ final class MCPServerSettingsModel {
     /// from one scope to another must tell both which panes to restart.
     func saveEditor(ifCurrentIs presentationID: UUID) {
         guard let editor, editor.presentationID == presentationID else { return }
-        let oldScope = editor.existingServerID.flatMap { id in registry.servers.first(where: { $0.id == id })?.scope }
+        let serverID = editor.existingServerID
+        let oldScope = serverID.flatMap { id in registry.servers.first(where: { $0.id == id })?.scope }
         guard case .saved(let record) = editor.save() else { return }
         self.editor = nil
-        var affected = affectedRunningPaneIDs(record.scope, nil) ?? []
+        var affected = affectedRunningPaneIDs(record.scope, serverID)
         if let oldScope, oldScope != record.scope {
-            affected.formUnion(affectedRunningPaneIDs(oldScope, nil) ?? [])
+            let previouslyAffected = affectedRunningPaneIDs(oldScope, serverID)
+            if let current = affected, let previous = previouslyAffected {
+                affected = current.union(previous)
+            } else {
+                affected = nil
+            }
         }
-        message = restartMessage(prefix: "Saved \(record.name).", affectedCount: affected.count)
+        message = restartMessage(prefix: "Saved \(record.name).", affectedCount: affected?.count)
     }
 
     /// Routes the row switch through `registry.setEnabled(id:_:)` only -
@@ -589,9 +595,9 @@ final class MCPServerSettingsModel {
         let outcome = registry.setEnabled(id: id, enabled)
         switch outcome {
         case .saved(let record):
-            let affected = affectedRunningPaneIDs(record.scope, nil) ?? []
+            let affected = affectedRunningPaneIDs(record.scope, id)
             let verb = enabled ? "Enabled" : "Disabled"
-            message = restartMessage(prefix: "\(verb) \(record.name).", affectedCount: affected.count)
+            message = restartMessage(prefix: "\(verb) \(record.name).", affectedCount: affected?.count)
         case .savedWithoutSecrets:
             break
         case .refused(let error):
@@ -614,10 +620,11 @@ final class MCPServerSettingsModel {
             editor = nil
         }
         guard let scope = registry.servers.first(where: { $0.id == id })?.scope else { return }
+        // Deleting the definition also removes any explicit links to it.
+        let affected = affectedRunningPaneIDs(scope, id)
         switch registry.remove(id: id) {
         case .saved(let record):
-            let affected = affectedRunningPaneIDs(scope, nil) ?? []
-            message = restartMessage(prefix: "Deleted \(record.name).", affectedCount: affected.count)
+            message = restartMessage(prefix: "Deleted \(record.name).", affectedCount: affected?.count)
         case .savedWithoutSecrets:
             break
         case .refused(let error):
@@ -631,7 +638,8 @@ final class MCPServerSettingsModel {
         pendingDeletionID = nil
     }
 
-    private func restartMessage(prefix: String, affectedCount: Int) -> String {
+    private func restartMessage(prefix: String, affectedCount: Int?) -> String {
+        guard let affectedCount else { return "\(prefix) Restart affected running panes to apply." }
         guard affectedCount > 0 else { return prefix }
         let word = affectedCount == 1 ? "pane" : "panes"
         return "\(prefix) Restart \(affectedCount) running \(word) to apply."

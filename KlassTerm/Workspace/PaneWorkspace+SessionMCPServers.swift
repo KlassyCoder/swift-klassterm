@@ -187,7 +187,8 @@ extension PaneWorkspace {
     }
 
     func affectedRunningMCPPaneIDs(scope: MCPServerScope, serverID: UUID?) -> Set<PaneID>? {
-        nil
+        guard let impact = try? workstreams.readMCPSelectionImpact(serverID: serverID) else { return nil }
+        return mcpServers.affectedRunningPaneIDs(scope: scope, livePanes: panes, selectionImpact: impact)
     }
 
     private func workstreamChooserProject(
