@@ -460,6 +460,109 @@ struct APIChatPaneIntegrationTests {
         #expect(failed.id != interrupted.id, "premise: independent restored conversations were exercised")
     }
 
+    /// S2. Reusing the preceding status or deriving its tint from Working
+    /// fails as the same offscreen pane prepares, sends, and gets a reply.
+    @Test func railProjectsLiveChatStatusAlongsideWorkingAttention() async throws {
+        let preparationGate = APIChatPreparationGate()
+        let responseGate = APIChatPreparationGate()
+        let transport = RecordingWorkspaceChatTransport(beforeResponse: { await responseGate.pause() })
+        let fixture = try Self.makeWorkspaceLifecycleFixture(
+            transport: transport,
+            beforePreparation: { await preparationGate.pause() }
+        )
+        let chat = fixture.chat
+        try #require(chat.state == .ready && !chat.hasUnseenReply, "premise: a new chat is ready")
+        try #require(fixture.workspace.presentedRuntime(inWindow: fixture.windowID)?.id == fixture.terminal.id,
+                     "premise: the terminal is presented, so the chat reply will be unseen")
+
+        func chatRow() -> RailRowModel? {
+            fixture.workspace.railModel(inWindow: fixture.windowID).sections.flatMap(\.rows).first { $0.id == chat.id }
+        }
+        let ready = chatRow()
+        let send = Task { await chat.requestSend(text: "Send from an offscreen pane") }
+        for _ in 0..<200 {
+            if case .preparing = chat.state { break }
+            await Task.yield()
+        }
+        let preparingState = chat.state
+        let preparing = chatRow()
+
+        await preparationGate.release()
+        let sendResult = await send.value
+        let sendingState = chat.state
+        let turnID = chat.turns.last?.id
+        let sending = chatRow()
+
+        await responseGate.release()
+        for _ in 0..<200 {
+            if chat.hasUnseenReply { break }
+            await Task.yield()
+        }
+        let reply = chatRow()
+
+        guard case .preparing = preparingState else {
+            Issue.record("premise: the chat did not pause in preparing")
+            return
+        }
+        try #require(sendResult == .started, "premise: the prepared request started")
+        let pendingID = try #require(turnID)
+        try #require(sendingState == .sending(pendingID), "premise: the response gate held the pending turn")
+        try #require(chat.turns.last?.id == pendingID && chat.turns.last?.state == .complete,
+                     "premise: the fake transport completed that same turn")
+        try #require(chat.state == .ready && chat.hasUnseenReply, "premise: the completed reply is unseen")
+
+        let readyRow = try #require(ready)
+        let preparingRow = try #require(preparing)
+        let sendingRow = try #require(sending)
+        let replyRow = try #require(reply)
+        #expect(readyRow.status.text == "Ready")
+        #expect(readyRow.status.tint == .green)
+        #expect(readyRow.attentionBadge == nil)
+        #expect(preparingRow.status.text == "Preparing…")
+        #expect(preparingRow.status.tint == .yellow)
+        #expect(preparingRow.attentionBadge == "Working")
+        #expect(sendingRow.status.text == "Sending…")
+        #expect(sendingRow.status.tint == .yellow)
+        #expect(sendingRow.attentionBadge == "Working")
+        #expect(replyRow.status.text == "Reply ready")
+        #expect(replyRow.status.tint == .green)
+        #expect(replyRow.attentionBadge == nil)
+    }
+
+    /// S2. Leaving the no-runtime rail fallback gray fails even if its
+    /// status text continues to identify the missing conversation.
+    @Test func railProjectsUnavailableStatusForAChatWithoutARuntime() throws {
+        let workstreamStore = FakeWorkstreamStore()
+        let workstream = try workstreamStore.createWorkstream(name: "Missing conversation")
+        let pane = PaneRecord(
+            workstreamId: workstream.id,
+            projectId: nil,
+            folderPath: "/tmp/rail-missing-conversation",
+            displayName: "Missing conversation",
+            cli: .claude,
+            kind: .apiChat,
+            ordinal: 0
+        )
+        try workstreamStore.insertPane(pane)
+        let chatStore = FakeAPIChatStore()
+        let workspace = try Self.makeWorkspace(
+            workstreamStore: workstreamStore,
+            chatStore: chatStore,
+            providerStore: IntegrationProviderStore(),
+            transport: IntegrationTransport()
+        )
+        workspace.loadPersistedState()
+        let window = PerWindowWorkspaceFixture.openWindow(workspace, hosting: [workstream.id])
+        try #require(chatStore.calls.contains(.loadPane(pane.id)), "premise: restore found the base pane")
+        try #require(workspace.apiChatPanes[pane.id] == nil, "premise: missing settings prevented chat creation")
+
+        let rows = workspace.railModel(inWindow: window).sections.flatMap(\.rows)
+        let row = try #require(rows.first { $0.id == pane.id })
+        #expect(row.status.text == "Unavailable")
+        #expect(row.status.tint == .red)
+        #expect(row.attentionBadge == nil)
+    }
+
     /// Offscreen completion state. Production edit that makes this fail:
     /// show a response completed while another runtime is presented as
     /// ordinary Ready, or retain Reply ready after presenting its chat.
@@ -1460,6 +1563,11 @@ private actor APIChatPreparationGate {
 
 private actor RecordingWorkspaceChatTransport: APIChatTransport {
     private var requests: [URLRequest] = []
+    private let beforeResponse: @Sendable () async -> Void
+
+    init(beforeResponse: @escaping @Sendable () async -> Void = {}) {
+        self.beforeResponse = beforeResponse
+    }
 
     func perform(
         _ request: URLRequest,
@@ -1467,6 +1575,7 @@ private actor RecordingWorkspaceChatTransport: APIChatTransport {
         timeoutSeconds: TimeInterval
     ) async throws -> APIChatHTTPResponse {
         requests.append(request)
+        await beforeResponse()
         return APIChatHTTPResponse(
             statusCode: 200,
             data: Data(#"{"choices":[{"message":{"content":"answer"}}]}"#.utf8)

@@ -2,9 +2,10 @@ import SwiftUI
 
 /// One sidebar row, rendered entirely from a `RailRowModel`
 /// (`PaneWorkspace.railModel(inWindow:)`, Pane Actions slice 6): the kind
-/// glyph, the session title (the display name beneath it when a title is
-/// known), the state and attention badges, the branch, a grey "⌘N" for the
-/// window's Cmd-1...Cmd-9 ordinal, and a hover close button. Never a
+/// glyph beneath the status circle, the session title (the display name
+/// beneath it when a title is known), the state and attention badges, the
+/// branch, a grey "⌘N" for the window's Cmd-1...Cmd-9 ordinal, and a hover
+/// close button. Never a
 /// selection-driven `List` row - design note 5.7: a selection-driven `List`
 /// captures arrow keys the TUI needs; the sidebar `List` that hosts these
 /// rows has no `selection:` (row R9's scan). Selection is a tap gesture, no
@@ -15,9 +16,6 @@ import SwiftUI
 /// `isButton` trait plus `accessibilityAction` restore VoiceOver activation. The
 /// selection highlight is DRAWN (user answer Q17): a rounded accent fill
 /// inset from the sidebar's edges.
-///
-/// The static badge functions below stay here because the old row's tests
-/// pin them and `railModel` builds its literals from them.
 struct PaneRowView: View {
     let row: RailRowModel
     let onSelect: () -> Void
@@ -27,21 +25,16 @@ struct PaneRowView: View {
 
     var body: some View {
         HStack(spacing: 8) {
-            // Background Agent Attention, decision 3 (2026-09-25):
-            // REVERSES 2026-09-24's choice above. The leading slot
-            // always shows the kind glyph, working or not - U5 accepts
-            // the row-width consequence this decision brings back, in
-            // exchange for the kind glyph never disappearing out from
-            // under a row the user is tracking by icon. The purple
-            // Working spinner now lives in the badge slot below,
-            // instead.
-            // Sidebar Polish: an agent pane's glyph is drawn in its
-            // provider's colour, selected or not, so the provider reads
-            // at a glance; a neutral glyph keeps the old styling.
-            Image(systemName: row.kindSymbol)
-                .foregroundStyle(row.kindTint.color ?? (row.isSelected ? Color.primary : Color.secondary))
-                .frame(width: 16)
-                .accessibilityHidden(true)
+            VStack(spacing: 3) {
+                Circle()
+                    .fill(Self.statusColor(for: row.status.tint))
+                    .frame(width: 6, height: 6)
+                    .accessibilityHidden(true)
+                Image(systemName: row.kindSymbol)
+                    .foregroundStyle(row.kindTint.color ?? (row.isSelected ? Color.primary : Color.secondary))
+                    .accessibilityHidden(true)
+            }
+            .frame(width: 16)
 
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 4) {
@@ -67,15 +60,13 @@ struct PaneRowView: View {
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
+                        .layoutPriority(1)
                     // P3, extended by Background Agent Attention
                     // decision 3: an ADDITIONAL badge alongside the
                     // state one, never replacing it - the one indicator
                     // in precedence order needs-you > working > done.
                     // `.working` draws `WorkingSpinner` here (in the
-                    // badge slot, not the kind glyph's - 2026-09-25
-                    // reverses 2026-09-24's placement, see the leading
-                    // slot's own comment above); every other case draws
-                    // its SF Symbol.
+                    // badge slot; every other case draws its SF Symbol.
                     if let indicator = row.attentionIndicator {
                         HStack(spacing: 2) {
                             if indicator == .working {
@@ -180,46 +171,17 @@ struct PaneRowView: View {
         (1...9).contains(ordinal) ? "⌘\(ordinal)" : nil
     }
 
-    /// Exhaustive, NO `default:` - CLAUDE.md's cross-cutting rule (and the
-    /// P1 plan's falsifiability property "every pane state is visible to
-    /// the user"): adding a new `PaneSessionState` case with no rail
-    /// rendering must fail to COMPILE, not silently fall through to a
-    /// generic badge. Deliberately a separate switch from
-    /// `PaneSessionState.displayText` rather than reusing it - the point is
-    /// that forgetting to update THIS switch specifically breaks the build,
-    /// independent of whether `displayText` was updated.
-    static func badge(for state: PaneSessionState) -> String {
-        switch state {
-        case .idle:
-            return "Idle"
-        case .awaitingGeometry:
-            return "Starting…"
-        case .running:
-            return "Running"
-        case .terminating(let intent):
-            switch intent {
-            case .close: return "Closing…"
-            case .restart: return "Restarting…"
-            case .stop: return "Stopping…"
-            }
-        case .exited(let rawWaitStatus):
-            return "Exited (\(WaitStatus.describe(rawWaitStatus)))"
-        case .ioError:
-            return "IO error"
-        case .preflightFailed:
-            return "Failed to start"
-        case .closed:
-            return "Closed"
-        case .dormant:
-            return "Not resumed"
-        case .resumeFailed:
-            return "Conversation not found"
+    private static func statusColor(for tint: RailPaneStatus.Tint) -> Color {
+        switch tint {
+        case .green: return .green
+        case .yellow: return .yellow
+        case .red: return .red
+        case .gray: return .gray
         }
     }
 
-    /// P3: exhaustive, NO `default:` - the same discipline `badge(for:)`
-    /// above already documents, applied to `PaneAttention` instead of
-    /// `PaneSessionState`. `nil` for `.idle`/`.exited`: they add no
+    /// P3: exhaustive like the `RailPaneStatus` state projector.
+    /// `nil` for `.idle`/`.exited`: they add no
     /// information the state badge above does not already convey (a
     /// `.running` pane with no second badge already reads as ordinary), so
     /// showing a SECOND badge for them would just be noise.
@@ -241,7 +203,7 @@ struct PaneRowView: View {
     /// F1 (P3 review, the BLOCKER it exists to close): `HookChannelState
     /// .isUnavailableToTheUser` had ZERO call sites anywhere in the app -
     /// computed by `PaneSession` and never rendered. Exhaustive, NO
-    /// `default:`, same discipline as `badge(for:)` above. Deliberately a
+    /// `default:`, same discipline as the status projector. Deliberately a
     /// SEPARATE badge from the row's attention indicator (rendered inline
     /// in `body` from `row.attentionIndicator`, Amendment 1 F4 - this
     /// method's own former sibling, `attentionBadge(for:)`, was deleted once

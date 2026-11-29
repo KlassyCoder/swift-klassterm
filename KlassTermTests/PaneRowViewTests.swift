@@ -2,20 +2,11 @@ import Foundation
 import Testing
 @testable import KlassTerm
 
-/// `PaneRowView.badge(for:)` - the P1 plan's falsifiability table names this
-/// test explicitly ("every pane state is visible to the user"): the switch
-/// in `badge(for:)` is exhaustive with NO `default:`, so adding a new
-/// `PaneSessionState` case with no rail rendering fails to COMPILE, but
-/// nothing before this file proved every EXISTING case actually renders
-/// non-empty text rather than, say, an accidentally blank string for one
-/// specific case. No SwiftTerm import anywhere here - `badge(for:)` takes a
-/// plain `PaneSessionState` and returns a plain `String`.
+/// The sidebar's status projector supplies text and tint for every state.
 @MainActor
-@Suite("PaneRowView.badge(for:)")
+@Suite("Pane row status and badges")
 struct PaneRowViewTests {
-    /// Fails if `badge(for:)` ever returned an empty string for any
-    /// enumerated case, or if a case's badge text were deleted/blanked
-    /// while the switch itself still compiled (e.g. `case .idle: return ""`).
+    /// Characterization. Blanking the projected text for any state fails.
     @Test(arguments: [
         PaneSessionState.idle,
         .awaitingGeometry,
@@ -30,7 +21,7 @@ struct PaneRowViewTests {
         .resumeFailed(sessionID: UUID(), rawWaitStatus: 1)
     ])
     func badgeIsNonEmptyForEveryState(_ state: PaneSessionState) {
-        #expect(!PaneRowView.badge(for: state).isEmpty)
+        #expect(!RailPaneStatus(terminalState: state).text.isEmpty)
     }
 
     /// Fails if `.terminating(.close)` and `.terminating(.restart)` were
@@ -38,7 +29,9 @@ struct PaneRowViewTests {
     /// "Terminating…") - a user watching the rail needs to tell "closing"
     /// apart from "restarting".
     @Test func closingAndRestartingRenderDistinctBadges() {
-        #expect(PaneRowView.badge(for: .terminating(intent: .close)) != PaneRowView.badge(for: .terminating(intent: .restart)))
+        let closing = RailPaneStatus(terminalState: .terminating(intent: .close))
+        let restarting = RailPaneStatus(terminalState: .terminating(intent: .restart))
+        #expect(closing.text != restarting.text)
     }
 
     /// P2, property P9 ("every pane state is visible to the user"): `.dormant`
@@ -47,12 +40,67 @@ struct PaneRowViewTests {
     /// a badge text of `"Idle"` for `.dormant` would be easy to fall back to
     /// by accident since both mean roughly "no child yet."
     @Test func dormantAndResumeFailedRenderDistinctBadgesFromEachOtherAndFromIdle() {
-        let dormant = PaneRowView.badge(for: .dormant)
-        let resumeFailed = PaneRowView.badge(for: .resumeFailed(sessionID: UUID(), rawWaitStatus: 1))
-        let idle = PaneRowView.badge(for: .idle)
+        let dormant = RailPaneStatus(terminalState: .dormant).text
+        let resumeFailed = RailPaneStatus(terminalState: .resumeFailed(sessionID: UUID(), rawWaitStatus: 1)).text
+        let idle = RailPaneStatus(terminalState: .idle).text
         #expect(dormant != resumeFailed)
         #expect(dormant != idle)
         #expect(resumeFailed != idle)
+    }
+
+    /// S1. Swapping idle and running or assigning every exit the same tint
+    /// fails. The raw statuses encode clean exit, exit code 1 (1 << 8), and
+    /// signal 15 in the POSIX wait status layout.
+    @Test(arguments: [
+        (.idle, "Idle", .yellow),
+        (.awaitingGeometry, "Starting…", .yellow),
+        (.running, "Running", .green),
+        (.terminating(intent: .restart), "Restarting…", .yellow),
+        (.terminating(intent: .stop), "Stopping…", .yellow),
+        (.terminating(intent: .close), "Closing…", .yellow),
+        (.exited(rawWaitStatus: 0), "Exited (exited normally, status 0)", .gray),
+        (.exited(rawWaitStatus: 256), "Exited (exited normally, status 1)", .red),
+        (.exited(rawWaitStatus: 15), "Exited (terminated by signal 15)", .red),
+        (.preflightFailed(reason: "Missing executable"), "Failed to start", .red),
+        (.ioError, "IO error", .red),
+        (.dormant, "Not resumed", .gray),
+        (.resumeFailed(sessionID: UUID(), rawWaitStatus: 256), "Conversation not found", .red),
+        (.closed, "Closed", .gray),
+    ] as [(PaneSessionState, String, RailPaneStatus.Tint)])
+    func terminalStatusProjectsTextAndTint(
+        state: PaneSessionState,
+        text: String,
+        tint: RailPaneStatus.Tint
+    ) {
+        let status = RailPaneStatus(terminalState: state)
+        #expect(status.text == text)
+        #expect(status.tint == tint)
+    }
+
+    /// S2. Treating an interrupted request as a failure, classifying an
+    /// unsaved response as ready, or ignoring the unseen reply changes
+    /// the projected result.
+    @Test(arguments: [
+        (.ready, false, "Ready", .green),
+        (.ready, true, "Reply ready", .green),
+        (.preparing(UUID()), false, "Preparing…", .yellow),
+        (.sending(UUID()), false, "Sending…", .yellow),
+        (.failed(UUID(), .timeout), false, "Failed", .red),
+        (.interrupted(UUID()), false, "Interrupted", .gray),
+        (.unsavedResponse(UUID(), "Reply", .persistenceFailure), false, "Not saved", .red),
+        (.unsavedResponse(UUID(), "Reply", .historyLimit), false, "Not saved", .red),
+        (.unavailable("Conversation is missing"), false, "Unavailable", .red),
+        (.closed, false, "Closed", .gray),
+    ] as [(APIChatSessionState, Bool, String, RailPaneStatus.Tint)])
+    func chatStatusProjectsTextAndTint(
+        state: APIChatSessionState,
+        hasUnseenReply: Bool,
+        text: String,
+        tint: RailPaneStatus.Tint
+    ) {
+        let status = RailPaneStatus(chatState: state, hasUnseenReply: hasUnseenReply)
+        #expect(status.text == text)
+        #expect(status.tint == tint)
     }
 
     /// Background Agent Attention, Amendment 1 F4 (2026-09-25):

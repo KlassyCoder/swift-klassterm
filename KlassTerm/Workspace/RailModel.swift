@@ -129,6 +129,65 @@ struct RailSectionModel: Equatable, Identifiable {
     }
 }
 
+struct RailPaneStatus: Equatable {
+    nonisolated enum Tint: Equatable, Sendable {
+        case green, yellow, red, gray
+    }
+
+    let text: String
+    let tint: Tint
+
+    static let unavailable = RailPaneStatus(text: "Unavailable", tint: .red)
+
+    private init(text: String, tint: Tint) {
+        self.text = text
+        self.tint = tint
+    }
+
+    init(terminalState: PaneSessionState) {
+        switch terminalState {
+        case .idle:
+            self.init(text: "Idle", tint: .yellow)
+        case .awaitingGeometry:
+            self.init(text: "Starting…", tint: .yellow)
+        case .running:
+            self.init(text: "Running", tint: .green)
+        case .terminating(let intent):
+            switch intent {
+            case .close: self.init(text: "Closing…", tint: .yellow)
+            case .restart: self.init(text: "Restarting…", tint: .yellow)
+            case .stop: self.init(text: "Stopping…", tint: .yellow)
+            }
+        case .exited(let rawWaitStatus):
+            let tint: Tint = WaitStatus.outcome(rawWaitStatus) == .exited(code: 0) ? .gray : .red
+            self.init(text: "Exited (\(WaitStatus.describe(rawWaitStatus)))", tint: tint)
+        case .ioError:
+            self.init(text: "IO error", tint: .red)
+        case .preflightFailed:
+            self.init(text: "Failed to start", tint: .red)
+        case .closed:
+            self.init(text: "Closed", tint: .gray)
+        case .dormant:
+            self.init(text: "Not resumed", tint: .gray)
+        case .resumeFailed:
+            self.init(text: "Conversation not found", tint: .red)
+        }
+    }
+
+    init(chatState: APIChatSessionState, hasUnseenReply: Bool) {
+        switch chatState {
+        case .ready: self.init(text: hasUnseenReply ? "Reply ready" : "Ready", tint: .green)
+        case .preparing: self.init(text: "Preparing…", tint: .yellow)
+        case .sending: self.init(text: "Sending…", tint: .yellow)
+        case .failed: self.init(text: "Failed", tint: .red)
+        case .interrupted: self.init(text: "Interrupted", tint: .gray)
+        case .unsavedResponse: self.init(text: "Not saved", tint: .red)
+        case .unavailable: self = Self.unavailable
+        case .closed: self.init(text: "Closed", tint: .gray)
+        }
+    }
+}
+
 struct RailRowModel: Equatable, Identifiable {
     let id: PaneID
     /// This window's Cmd-1...Cmd-9 ordinal, or 0 when the pane holds none
@@ -140,7 +199,8 @@ struct RailRowModel: Equatable, Identifiable {
     /// The display name beneath the title, only when a session title is
     /// shown above it.
     let subtitle: String?
-    let stateBadge: String
+    let status: RailPaneStatus
+    var stateBadge: String { status.text }
     /// Background Agent Attention (2026-09-25): the one indicator the row's
     /// badge slot shows, if any. The four names below are derived from it.
     let attentionIndicator: RailAttentionIndicator?
@@ -175,6 +235,16 @@ struct RailRowModel: Equatable, Identifiable {
     static func subtitle(sessionTitle: String?, displayName: String, suffix: String) -> String? {
         sessionTitle == nil ? nil : displayName + suffix
     }
+}
+
+nonisolated struct WorkstreamDropTarget: Equatable, Sendable {
+    enum Position: Equatable, Sendable {
+        case before
+        case after
+    }
+
+    let id: WorkstreamID
+    let position: Position
 }
 
 /// Sidebar Polish (2026-10-14): the pure offset arithmetic behind

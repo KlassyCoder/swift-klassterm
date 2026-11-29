@@ -41,6 +41,9 @@ nonisolated enum WorkstreamQuickPaneOutcome: Equatable, Sendable {
 @Observable
 final class PaneWorkspace {
     let registry: ProjectRegistry
+    @ObservationIgnored private var railProjectChoiceCache: (
+        projects: [ProjectRecord], localeIdentifier: String, choices: [WorkstreamProjectChoice]
+    )?
 
     /// P2: the workstream/pane row store - `WorkstreamRailView`'s source of
     /// workstream grouping, ordinals, and collapse state.
@@ -2688,6 +2691,29 @@ final class PaneWorkspace {
         return workstreams.reorderPanes(inWorkstream: workstreamID, orderedIDs: reordered)
     }
 
+    /// Reorders the workstreams hosted in this window within their existing
+    /// slots in the registry. Resolve both IDs against the live order at drop.
+    @discardableResult
+    func moveWorkstream(_ source: WorkstreamID, to target: WorkstreamDropTarget, inWindow windowID: WindowID) -> Bool {
+        guard source != target.id else { return false }
+        let hosted = Set(windows.hostedWorkstreams(in: windowID))
+        let current = workstreams.workstreams.map(\.id)
+        let hostedSlots = current.indices.filter { hosted.contains(current[$0]) }
+        let visible = hostedSlots.map { current[$0] }
+        guard let sourceIndex = visible.firstIndex(of: source),
+              let targetIndex = visible.firstIndex(of: target.id) else { return false }
+
+        let destination = target.position == .after ? targetIndex + 1 : targetIndex
+        guard let reordered = PaneOrder.reordered(visible, fromOffsets: IndexSet(integer: sourceIndex), toOffset: destination),
+              reordered != visible else { return false }
+
+        var ordered = current
+        for (slot, id) in zip(hostedSlots, reordered) {
+            ordered[slot] = id
+        }
+        return workstreams.reorderWorkstreams(expectedIDs: current, orderedIDs: ordered)
+    }
+
     /// Matrix row 4: row-only. The `PaneSession` object, its `PaneID`, its
     /// `terminalView`, and its child process are all untouched (Rule 1) -
     /// only the persisted `pane.workstreamId` and the live session's own
@@ -3305,13 +3331,9 @@ final class PaneWorkspace {
     func railModel(inWindow id: WindowID, visibleRuntimes: [PaneRuntime]) -> RailModel {
         let hostedIDs = Set(windows.hostedWorkstreams(in: id))
         let hosted = workstreams.workstreams.filter { hostedIDs.contains($0.id) }
-        // Built once for the complete rail model, in registry order. Header
-        // closures retain only UUID values and resolve the project again at
-        // click time, so this display snapshot cannot open an old folder.
-        let projectChoices = registry.projects.map {
-            WorkstreamProjectChoice(id: $0.id, title: "\($0.displayName) - \($0.folderPath)")
-        }
-        let currentProjectIDs = Set(registry.projects.map(\.id))
+        let projects = registry.projects
+        let projectChoices = railProjectChoices(for: projects)
+        let currentProjectIDs = Set(projects.map(\.id))
         let ordinals = Dictionary(uniqueKeysWithValues: visibleRuntimes.enumerated().map { index, runtime in (runtime.id, index + 1) })
         let presentedID = presentedRuntime(inWindow: id)?.id
         // MCP Server Definitions, R8: built once for the whole rail model,
@@ -3337,7 +3359,7 @@ final class PaneWorkspace {
                     ordinal: ordinals[session.id] ?? 0,
                     title: RailRowModel.title(sessionTitle: session.sessionTitle, displayName: session.displayName, suffix: suffix),
                     subtitle: RailRowModel.subtitle(sessionTitle: session.sessionTitle, displayName: session.displayName, suffix: suffix),
-                    stateBadge: PaneRowView.badge(for: session.state),
+                    status: RailPaneStatus(terminalState: session.state),
                     attentionIndicator: RailAttentionIndicator(attention: attention),
                     hookChannelBadge: PaneRowView.hookChannelBadge(for: session.hookChannelState, cli: session.cli),
                     hookChannelTooltip: PaneRowView.hookChannelBadge(for: session.hookChannelState, cli: session.cli) == nil ? nil : PaneRowView.attentionUnavailableTooltip(for: session.hookChannelState),
@@ -3350,17 +3372,6 @@ final class PaneWorkspace {
                 )
                 }
                 if let chat = apiChatPanes[record.id] {
-                let badge: String
-                switch chat.state {
-                case .ready: badge = chat.hasUnseenReply ? "Reply ready" : "Ready"
-                case .preparing: badge = "Preparing…"
-                case .sending: badge = "Sending…"
-                case .failed: badge = "Failed"
-                case .interrupted: badge = "Interrupted"
-                case .unsavedResponse: badge = "Not saved"
-                case .unavailable: badge = "Unavailable"
-                case .closed: badge = "Closed"
-                }
                 // Q1: a chat row shows the same Working indicator while a
                 // request is being prepared or is in flight.
                 let chatIndicator: RailAttentionIndicator?
@@ -3368,9 +3379,9 @@ final class PaneWorkspace {
                 case .preparing, .sending: chatIndicator = .working
                 default: chatIndicator = nil
                 }
-                    return RailRowModel(id: record.id, ordinal: ordinals[record.id] ?? 0, title: record.displayName + suffix, subtitle: nil, stateBadge: badge, attentionIndicator: chatIndicator, hookChannelBadge: nil, hookChannelTooltip: nil, needsYouAvailabilityBadge: nil, branch: nil, isMissing: false, isSelected: record.id == presentedID, kindSymbol: "bubble.left.and.bubble.right")
+                    return RailRowModel(id: record.id, ordinal: ordinals[record.id] ?? 0, title: record.displayName + suffix, subtitle: nil, status: RailPaneStatus(chatState: chat.state, hasUnseenReply: chat.hasUnseenReply), attentionIndicator: chatIndicator, hookChannelBadge: nil, hookChannelTooltip: nil, needsYouAvailabilityBadge: nil, branch: nil, isMissing: false, isSelected: record.id == presentedID, kindSymbol: "bubble.left.and.bubble.right")
                 }
-                return RailRowModel(id: record.id, ordinal: ordinals[record.id] ?? 0, title: record.displayName + suffix, subtitle: nil, stateBadge: "Unavailable", attentionIndicator: nil, hookChannelBadge: nil, hookChannelTooltip: nil, needsYouAvailabilityBadge: nil, branch: nil, isMissing: false, isSelected: record.id == presentedID, kindSymbol: "exclamationmark.triangle")
+                return RailRowModel(id: record.id, ordinal: ordinals[record.id] ?? 0, title: record.displayName + suffix, subtitle: nil, status: .unavailable, attentionIndicator: nil, hookChannelBadge: nil, hookChannelTooltip: nil, needsYouAvailabilityBadge: nil, branch: nil, isMissing: false, isSelected: record.id == presentedID, kindSymbol: "exclamationmark.triangle")
             }
             return RailSectionModel(
                 id: workstream.id,
@@ -3407,6 +3418,28 @@ final class PaneWorkspace {
             }
         }
         return RailModel(sections: sections, projectChoices: projectChoices, waitingMessages: waitingMessages, waitingBlockedReasons: waitingBlockedReasons)
+    }
+
+    private func railProjectChoices(for projects: [ProjectRecord]) -> [WorkstreamProjectChoice] {
+        let locale = Locale.current
+        if let cached = railProjectChoiceCache,
+           cached.localeIdentifier == locale.identifier,
+           cached.projects == projects {
+            return cached.choices
+        }
+
+        // The stable sort keeps registry order when display names compare equal.
+        let choices = projects.sorted { lhs, rhs in
+            lhs.displayName.compare(
+                rhs.displayName,
+                options: [.caseInsensitive, .numeric],
+                locale: locale
+            ) == .orderedAscending
+        }.map {
+            WorkstreamProjectChoice(id: $0.id, title: "\($0.displayName) - \($0.folderPath)")
+        }
+        railProjectChoiceCache = (projects: projects, localeIdentifier: locale.identifier, choices: choices)
+        return choices
     }
 
     @discardableResult

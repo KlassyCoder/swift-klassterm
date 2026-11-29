@@ -53,10 +53,11 @@ struct WorkstreamRailView: View {
     let onSetCodexAutoCompaction: (PaneID) -> Void
     let onEditPromptSchedule: (PaneID) -> Void
     let onEditWeeklyUsagePrompt: (PaneID) -> Void
-    /// Called after a drag-reorder drops: a drag fires no tap, so the
-    /// `onSelectPane` focus bump never runs, and the sidebar table could keep
-    /// first responder (inference). `ConsoleRootView` bumps `focusToken` only.
+    /// Returns focus to the terminal after a pane reorder or a successful
+    /// workstream reorder. A drag fires no tap to run `onSelectPane`.
     let onReorderPanes: () -> Void
+
+    @State private var workstreamDrag = WorkstreamRailDragAdapter()
 
     private func weeklyUsagePromptCLI(for paneID: PaneID) -> CLIKind? {
         guard case .terminal(let session)? = workspace.runtime(id: paneID) else { return nil }
@@ -129,6 +130,13 @@ struct WorkstreamRailView: View {
                         }
                     }
                     .listStyle(.sidebar)
+                    .overlay {
+                        WorkstreamRailDropSurface(drag: workstreamDrag) { [workspace, windowID, onReorderPanes] source, target in
+                            guard workspace.moveWorkstream(source, to: target, inWindow: windowID) else { return false }
+                            onReorderPanes()
+                            return true
+                        }
+                    }
                 }
             }
             .frame(maxHeight: .infinity)
@@ -185,8 +193,10 @@ struct WorkstreamRailView: View {
                 onReleasePeerMessages: { paneID in workspace.releasePeerMessages(to: paneID, inWindow: windowID) },
                 onDismissPeerMessage: { id in workspace.dismissPeerMessage(id) },
                 onSelectPeerMessageRecipient: { paneID in workspace.revealPeerMessageRecipient(paneID) },
-                peerMessageLogFooter: workspace.peerMessageLogFooter(inWindow: windowID)
+                peerMessageLogFooter: workspace.peerMessageLogFooter(inWindow: windowID),
+                reorderGrip: WorkstreamRailGrip(id: section.id, title: section.title, drag: workstreamDrag)
             )
+            .background { WorkstreamRailHeaderBounds(id: section.id, drag: workstreamDrag) }
         }
     }
 
