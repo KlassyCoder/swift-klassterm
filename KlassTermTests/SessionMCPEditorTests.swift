@@ -138,7 +138,8 @@ struct SessionMCPEditorTests {
             // Batch C precedes the migration and uses the real begin API once
             // v18 exists. The pre-migration fixture also exercises apply's stub.
             try #require(try !hasSelectionSchema(), "begin failed: \(result)")
-            let record = try #require(storedPane(pane.id))
+            let persistedPane = try storedPane(pane.id)
+            let record = try #require(persistedPane)
             return SessionMCPEditTarget(
                 paneID: pane.id, windowID: window, workstreamID: record.workstreamId,
                 projectID: record.projectId, folderPath: record.folderPath, generation: pane.generation,
