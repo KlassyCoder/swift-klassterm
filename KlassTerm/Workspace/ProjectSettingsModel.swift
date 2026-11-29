@@ -300,9 +300,13 @@ final class ProjectSettingsModel: Identifiable {
             if record.scope == .projects([]) { message += " It is now assigned to no project." }
             // The count comes from this project's scope, never the record's
             // new scope (an emptied set would always answer zero).
-            let affected = (services.affectedRunningMCPPaneIDs(.projects([projectID])) ?? []).count
-            if affected > 0 {
+            switch services.affectedRunningMCPPaneIDs(.projects([projectID]))?.count {
+            case let affected? where affected > 0:
                 message += " Restart \(affected) running \(affected == 1 ? "pane" : "panes") in this project to apply."
+            case nil:
+                message += " Restart affected running panes in this project to apply."
+            default:
+                break
             }
             mcpMessage = message
         case .refused(let error):

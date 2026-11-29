@@ -111,7 +111,7 @@ struct KlassTermApp: App {
                         appDelegate.workspace.environment.affectedRunningPaneCount(scope: scope, variableName: variableName, livePanes: appDelegate.workspace.panes)
                     },
                     affectedRunningMCPPaneIDs: { scope in
-                        appDelegate.workspace.affectedRunningMCPPaneIDs(scope: scope, serverID: nil) ?? []
+                        appDelegate.workspace.affectedRunningMCPPaneIDs(scope: scope, serverID: nil)
                     }
                 )
             )

@@ -74,7 +74,8 @@ struct SessionMCPServersEditorSheet: View {
                 }
                 .keyboardShortcut(.cancelAction)
                 Button("Save") {
-                    save(target: target, draft: draft, authorization: .request)
+                    let requestTarget = workspace.sessionMCPSaveTarget(forRequest: target)
+                    save(target: requestTarget, draft: draft, authorization: .request)
                 }
                 .keyboardShortcut(.defaultAction)
             }

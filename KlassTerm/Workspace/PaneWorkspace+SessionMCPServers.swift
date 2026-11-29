@@ -139,7 +139,20 @@ extension PaneWorkspace {
     }
 
     func sessionMCPSaveTarget(forRequest target: SessionMCPEditTarget) -> SessionMCPEditTarget {
-        return target
+        // A fresh Codex child only learns its ID after launch. Let Save
+        // retry in the same editor once that child has persisted its ID.
+        guard target.sessionID == nil, target.lifecycle == .running,
+              let context = try? sessionMCPEditPane(paneID: target.paneID, inWindow: target.windowID),
+              context.pane.cli == .codex, let sessionID = context.pane.claudeSessionID,
+              sessionID == context.record.claudeSessionId,
+              matchesSessionMCPEditContext(target, pane: context.pane, record: context.record),
+              let selection = try? workstreams.readMCPSelection(paneID: target.paneID),
+              selection == target.originalSelection else { return target }
+        return SessionMCPEditTarget(
+            paneID: target.paneID, windowID: target.windowID, workstreamID: target.workstreamID,
+            projectID: target.projectID, folderPath: target.folderPath, generation: target.generation,
+            sessionID: sessionID, lifecycle: target.lifecycle, originalSelection: selection
+        )
     }
 
     func applySessionMCPSelection(
@@ -149,10 +162,8 @@ extension PaneWorkspace {
     ) -> Result<SessionMCPEditOutcome, PaneMCPSelectionError> {
         do {
             let (pane, record) = try sessionMCPEditPane(paneID: target.paneID, inWindow: target.windowID)
-            guard record.workstreamId == target.workstreamID,
-                  record.projectId == target.projectID, record.folderPath == target.folderPath,
-                  pane.generation == target.generation, pane.claudeSessionID == target.sessionID,
-                  pane.state == target.lifecycle else { return .failure(.staleTarget) }
+            guard matchesSessionMCPEditContext(target, pane: pane, record: record),
+                  pane.claudeSessionID == target.sessionID else { return .failure(.staleTarget) }
             guard let current = try? workstreams.readMCPSelection(paneID: target.paneID) else {
                 return .failure(.selectionUnavailable)
             }
@@ -217,7 +228,13 @@ extension PaneWorkspace {
         return project
     }
 
-    private func sessionMCPEditPane(paneID: PaneID, inWindow windowID: WindowID) throws -> (PaneSession, PaneRecord) {
+    private func matchesSessionMCPEditContext(_ target: SessionMCPEditTarget, pane: PaneSession, record: PaneRecord) -> Bool {
+        record.workstreamId == target.workstreamID && record.projectId == target.projectID
+            && record.folderPath == target.folderPath
+            && pane.generation == target.generation && pane.state == target.lifecycle
+    }
+
+    private func sessionMCPEditPane(paneID: PaneID, inWindow windowID: WindowID) throws -> (pane: PaneSession, record: PaneRecord) {
         guard !database.isReadOnly, !workstreams.isReadOnly else { throw PaneMCPSelectionError.readOnly }
         guard let runtime = runtime(id: paneID) else { throw PaneMCPSelectionError.unavailablePane }
         guard case .terminal(let pane) = runtime, pane.cli.carriesConversation else {
@@ -230,13 +247,24 @@ extension PaneWorkspace {
         guard windows.openWindowIDs.contains(windowID),
               windows.window(hosting: record.workstreamId) == windowID,
               pane.projectID == record.projectId,
-              pane.identity.folderPath == record.folderPath,
-              pane.claudeSessionID == record.claudeSessionId else { throw PaneMCPSelectionError.staleTarget }
+              pane.identity.folderPath == record.folderPath else { throw PaneMCPSelectionError.staleTarget }
         switch pane.state {
         case .terminating: throw PaneMCPSelectionError.busyPane
         case .closed: throw PaneMCPSelectionError.unavailablePane
-        default: return (pane, record)
+        default: break
         }
+        if pane.claudeSessionID != record.claudeSessionId {
+            // Codex Start Fresh clears the live ID. The old stored ID can
+            // remain until SessionStart, including after a failed start or Stop.
+            guard pane.cli == .codex, pane.claudeSessionID == nil else {
+                throw PaneMCPSelectionError.staleTarget
+            }
+            switch pane.state {
+            case .running, .exited, .ioError, .preflightFailed, .dormant: break
+            default: throw PaneMCPSelectionError.staleTarget
+            }
+        }
+        return (pane, record)
     }
 
     private func inheritedMCPSelectionDraft(projectID: UUID?, workstreamID: WorkstreamID) -> SessionMCPSelectionDraft {

@@ -72,11 +72,11 @@ final class MCPServerRegistry {
         } catch {
             servers = []
             isReadOnly = true
-            loadFailure = "MCP servers could not be loaded, so panes start without them."
+            loadFailure = "Could not load MCP servers."
             // Never interpolate `error` (the environment registry's own
             // precedent): a row-decoding error can quote the row it failed
             // on.
-            Log.store.error("MCPServerRegistry: load failed; panes will start without MCP servers")
+            Log.store.error("MCPServerRegistry: load failed")
         }
     }
 
