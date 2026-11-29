@@ -81,6 +81,7 @@ struct WorkstreamHeaderRowView: View {
     /// Amendment 2 (F14): the log popover's own two additions.
     var onSelectPeerMessageRecipient: (PaneID) -> Void = { _ in }
     var peerMessageLogFooter: String? = nil
+    let reorderGrip: WorkstreamRailGrip
 
     @Environment(\.openWindow) private var openWindow
 
@@ -161,6 +162,9 @@ struct WorkstreamHeaderRowView: View {
                             .menuStyle(.borderlessButton)
                             .frame(width: 20)
                             .accessibilityLabel("Workstream actions")
+
+                            reorderGrip
+                                .frame(width: 18, height: 22)
                         }
 
                         HStack(spacing: 6) {
