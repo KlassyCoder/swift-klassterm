@@ -27,7 +27,9 @@ nonisolated struct MCPServerRowSummary: Identifiable, Equatable, Sendable {
     let canDelete: Bool
     var definitionIDLabel: String? = nil
 
-    var accessibilityName: String { name }
+    var accessibilityName: String {
+        [name, definitionIDLabel].compactMap { $0 }.joined(separator: ", ")
+    }
 
     /// `notAppliedReason` is the single source of truth for whether this row
     /// may be mutated at all (edited or toggled) - `MCPServerRegistry
@@ -86,7 +88,8 @@ nonisolated struct MCPServerRowSummary: Identifiable, Equatable, Sendable {
             isEnabled: record.isEnabled,
             canToggleEnabled: canMutate,
             canEdit: canMutate,
-            canDelete: !isReadOnly
+            canDelete: !isReadOnly,
+            definitionIDLabel: definitionIDLabel
         )
     }
 }
@@ -444,6 +447,7 @@ final class MCPServerSettingsModel {
         let workstreamOrder = Dictionary(uniqueKeysWithValues: workstreams.workstreams.enumerated().map { ($1.id, $0) })
         let projectNames = Dictionary(uniqueKeysWithValues: projects.projects.map { ($0.id, $0.displayName) })
         let workstreamNames = Dictionary(uniqueKeysWithValues: workstreams.workstreams.map { ($0.id, $0.name) })
+        let definitionLabels = registry.duplicateDefinitionLabels
         func rank(_ scope: MCPServerScope) -> (Int, Int) {
             switch scope {
             case .global: return (0, 0)
@@ -464,7 +468,8 @@ final class MCPServerSettingsModel {
                 projectName: { projectNames[$0] },
                 workstreamName: { workstreamNames[$0] },
                 isReadOnly: registry.isReadOnly,
-                notAppliedReason: registry.notAppliedReason(for: record.id)
+                notAppliedReason: registry.notAppliedReason(for: record.id),
+                definitionIDLabel: definitionLabels[record.id]
             )
         }
     }
@@ -780,6 +785,12 @@ private struct MCPServerRowView: View {
                         .background(RoundedRectangle(cornerRadius: 8).fill(Color.secondary.opacity(0.15)))
                 }
             }
+            if let definitionIDLabel = row.definitionIDLabel {
+                Text(verbatim: definitionIDLabel)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             Text(row.detail)
                 .font(.caption)
                 .foregroundStyle(.secondary)
@@ -797,7 +808,7 @@ private struct MCPServerRowView: View {
         .labelsHidden()
         .toggleStyle(.switch)
         .disabled(!row.canToggleEnabled)
-        .accessibilityLabel("Enabled, \(row.name)")
+        .accessibilityLabel("Enabled, \(row.accessibilityName)")
         if let reason = disabledMutationReason(canAct: row.canToggleEnabled) {
             toggle.help(reason)
         } else {
@@ -816,7 +827,7 @@ private struct MCPServerRowView: View {
         }
         .menuStyle(.borderlessButton)
         .frame(width: 24)
-        .accessibilityLabel("Server actions for \(row.name)")
+        .accessibilityLabel("Server actions for \(row.accessibilityName)")
     }
 
     @ViewBuilder

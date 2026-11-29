@@ -179,9 +179,16 @@ struct SessionMCPServerChecklist: View {
                 }
                 .font(.caption)
                 .foregroundStyle(.secondary)
+                if let definitionIDLabel = choice.definitionIDLabel {
+                    Text(verbatim: definitionIDLabel)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
         }
         .toggleStyle(.checkbox)
         .disabled(!choice.isEligible && !isChecked)
+        .accessibilityLabel(Text(verbatim: choice.accessibilityName))
     }
 }

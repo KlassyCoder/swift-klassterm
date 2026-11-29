@@ -18,7 +18,17 @@ final class MCPServerRegistry {
     private(set) var servers: [MCPServerRecord] = []
     private(set) var isReadOnly: Bool
     private(set) var loadFailure: String?
-    var duplicateDefinitionLabels: [UUID: String] { [:] }
+
+    var duplicateDefinitionLabels: [UUID: String] {
+        let definitionsByName = Dictionary(grouping: servers, by: \.name)
+        var labels: [UUID: String] = [:]
+        for definitions in definitionsByName.values where definitions.count > 1 {
+            for definition in definitions {
+                labels[definition.id] = "Definition ID \(definition.id.uuidString)"
+            }
+        }
+        return labels
+    }
 
     @ObservationIgnored private let store: any MCPServerStore
     @ObservationIgnored private let secureStore: any SecureValueStore

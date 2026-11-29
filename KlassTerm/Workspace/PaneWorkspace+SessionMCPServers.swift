@@ -129,7 +129,7 @@ extension PaneWorkspace {
             return sessionMCPInheritedDraft(for: target)
         case .explicit(let ids):
             return SessionMCPSelectionDraft(selection: target.originalSelection, selectedDefinitions:
-                mcpServers.servers.filter { ids.contains($0.id) }.map(sessionMCPServerChoice)
+                mcpServers.servers.filter { ids.contains($0.id) }.map { sessionMCPServerChoice($0) }
             )
         }
     }
@@ -271,18 +271,24 @@ extension PaneWorkspace {
         guard !sessionMCPCatalogIsUnavailable() else { return SessionMCPSelectionDraft() }
         let definitions = MCPServerResolution.effective(mcpServers.servers, projectID: projectID, workstreamID: workstreamID)
         return SessionMCPSelectionDraft(inheritedBaseline: Set(definitions.map(\.id)),
-                                        selectedDefinitions: definitions.map(sessionMCPServerChoice))
+                                        selectedDefinitions: definitions.map { sessionMCPServerChoice($0) })
     }
 
     private func sessionMCPServerChoices(including attachedIDs: Set<UUID>) -> [SessionMCPServerChoice] {
-        mcpServers.servers.filter { MCPServerResolution.isEligible($0) || attachedIDs.contains($0.id) }
-            .map(sessionMCPServerChoice)
+        let definitionLabels = mcpServers.duplicateDefinitionLabels
+        return mcpServers.servers.filter { MCPServerResolution.isEligible($0) || attachedIDs.contains($0.id) }
+            .map { sessionMCPServerChoice($0, definitionIDLabel: definitionLabels[$0.id]) }
             .sorted { ($0.name, $0.scopeLabel, $0.id.uuidString) < ($1.name, $1.scopeLabel, $1.id.uuidString) }
     }
 
-    private func sessionMCPServerChoice(_ record: MCPServerRecord) -> SessionMCPServerChoice {
-        SessionMCPServerChoice(id: record.id, name: record.name, scope: record.scope, scopeLabel: describeMCPScope(record.scope),
-                               isEligible: MCPServerResolution.isEligible(record), updatedAt: record.updatedAt)
+    private func sessionMCPServerChoice(
+        _ record: MCPServerRecord, definitionIDLabel: String? = nil
+    ) -> SessionMCPServerChoice {
+        SessionMCPServerChoice(
+            id: record.id, name: record.name, scope: record.scope, scopeLabel: describeMCPScope(record.scope),
+            isEligible: MCPServerResolution.isEligible(record), updatedAt: record.updatedAt,
+            definitionIDLabel: definitionIDLabel
+        )
     }
 
     private func validateMCPSelectionDraft(
@@ -313,9 +319,10 @@ extension PaneWorkspace {
         var names: Set<String> = []
         for record in liveDefinitions {
             let eligible = MCPServerResolution.isEligible(record)
-            // The scope label is display text. The definition's revision
-            // covers edits to its scope, transport, content and credentials.
+            // Deleting a project can change membership without updating the
+            // definition revision. Renaming a project only changes the label.
             guard let preview = previews[record.id], preview.name == record.name,
+                  preview.scope == record.scope,
                   preview.updatedAt == record.updatedAt, preview.isEligible == eligible else {
                 throw PaneMCPSelectionError.staleDraft
             }

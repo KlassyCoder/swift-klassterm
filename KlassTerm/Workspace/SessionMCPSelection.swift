@@ -9,7 +9,11 @@ nonisolated struct SessionMCPServerChoice: Identifiable, Equatable, Sendable {
     let updatedAt: Date
     var definitionIDLabel: String? = nil
 
-    var accessibilityName: String { name }
+    var accessibilityName: String {
+        [name, scopeLabel, definitionIDLabel, isEligible ? nil : "Disabled"]
+            .compactMap { $0 }
+            .joined(separator: ", ")
+    }
 }
 
 nonisolated struct SessionMCPSelectionDraft: Equatable, Sendable {
