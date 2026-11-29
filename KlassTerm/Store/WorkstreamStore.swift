@@ -40,6 +40,8 @@ protocol WorkstreamStore {
     /// `ON DELETE CASCADE`) and densely renumbers the SURVIVING workstreams, in
     /// one transaction (matrix row 2).
     func deleteWorkstream(id: WorkstreamID) throws
+    /// Applies a complete permutation only if the current order matches
+    /// `expectedIDs`. The returned snapshot is built in the same transaction.
     func reorderWorkstreams(expectedIDs: [WorkstreamID], orderedIDs: [WorkstreamID]) throws -> WorkstreamStoreSnapshot
     func setCollapsed(workstreamID: WorkstreamID, _ isCollapsed: Bool) throws
     func setDefaultProject(workstreamID: WorkstreamID, projectID: UUID?) throws
@@ -129,7 +131,24 @@ struct GRDBWorkstreamStore: WorkstreamStore {
     }
 
     func reorderWorkstreams(expectedIDs: [WorkstreamID], orderedIDs: [WorkstreamID]) throws -> WorkstreamStoreSnapshot {
-        throw WorkstreamStoreError.reorderWorkstreamsIncomplete
+        try queue.write { db in
+            let current = try WorkstreamRecord.order(Column("ordinal"), Column("id")).fetchAll(db)
+            guard current.map(\.id) == expectedIDs else {
+                throw WorkstreamStoreError.workstreamOrderChanged
+            }
+            guard orderedIDs.count == expectedIDs.count, Set(orderedIDs) == Set(expectedIDs) else {
+                throw WorkstreamStoreError.invalidWorkstreamOrder
+            }
+
+            let currentOrdinals = Dictionary(uniqueKeysWithValues: current.map { ($0.id, $0.ordinal) })
+            for (index, id) in orderedIDs.enumerated() where currentOrdinals[id] != index {
+                try db.execute(sql: "UPDATE workstream SET ordinal = ? WHERE id = ?", arguments: [index, id])
+                guard db.changesCount == 1 else {
+                    throw WorkstreamStoreError.workstreamNotFound(id)
+                }
+            }
+            return try Self.snapshot(db)
+        }
     }
 
     func setCollapsed(workstreamID: WorkstreamID, _ isCollapsed: Bool) throws {
@@ -333,9 +352,8 @@ struct GRDBWorkstreamStore: WorkstreamStore {
         }
     }
 
-    /// The authoritative snapshot construction shared by `loadAll()` and
-    /// `insertPane(_:)` and `insertAPIChatPane(pane:chat:)`. Calling it inside
-    /// their write transactions rolls back a corrupt post-insert read.
+    /// Builds the authoritative snapshot for loads and writes that return the
+    /// updated state. A failed read inside a write transaction rolls it back.
     private static func snapshot(_ db: Database) throws -> WorkstreamStoreSnapshot {
         let workstreams = try WorkstreamRecord.order(Column("ordinal"), Column("id")).fetchAll(db)
         let panes = try PaneRecord.order(Column("ordinal"), Column("id")).fetchAll(db)
@@ -414,7 +432,6 @@ enum WorkstreamStoreError: Error, Equatable {
     case reorderDoesNotMatchWorkstream(WorkstreamID)
     case workstreamOrderChanged
     case invalidWorkstreamOrder
-    case reorderWorkstreamsIncomplete
 }
 
 /// Distinguishes a failure before a pane insert can commit from a failure

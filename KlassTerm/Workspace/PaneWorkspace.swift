@@ -2691,9 +2691,27 @@ final class PaneWorkspace {
         return workstreams.reorderPanes(inWorkstream: workstreamID, orderedIDs: reordered)
     }
 
+    /// Reorders the workstreams hosted in this window within their existing
+    /// slots in the registry. Resolve both IDs against the live order at drop.
     @discardableResult
     func moveWorkstream(_ source: WorkstreamID, to target: WorkstreamDropTarget, inWindow windowID: WindowID) -> Bool {
-        false
+        guard source != target.id else { return false }
+        let hosted = Set(windows.hostedWorkstreams(in: windowID))
+        let current = workstreams.workstreams.map(\.id)
+        let hostedSlots = current.indices.filter { hosted.contains(current[$0]) }
+        let visible = hostedSlots.map { current[$0] }
+        guard let sourceIndex = visible.firstIndex(of: source),
+              let targetIndex = visible.firstIndex(of: target.id) else { return false }
+
+        let destination = target.position == .after ? targetIndex + 1 : targetIndex
+        guard let reordered = PaneOrder.reordered(visible, fromOffsets: IndexSet(integer: sourceIndex), toOffset: destination),
+              reordered != visible else { return false }
+
+        var ordered = current
+        for (slot, id) in zip(hostedSlots, reordered) {
+            ordered[slot] = id
+        }
+        return workstreams.reorderWorkstreams(expectedIDs: current, orderedIDs: ordered)
     }
 
     /// Matrix row 4: row-only. The `PaneSession` object, its `PaneID`, its

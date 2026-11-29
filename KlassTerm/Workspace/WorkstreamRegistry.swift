@@ -10,9 +10,9 @@ import os
 ///
 /// **After every ordinary store mutation, this reloads the full snapshot via
 /// `store.loadAll()` rather than hand-computing the new in-memory state.**
-/// `insertPane` instead receives that same authoritative snapshot inside its
-/// write transaction, so a failure while constructing it rolls the candidate
-/// row back. Dense ordinals remain computed only by the store.
+/// Pane inserts and workstream reorders receive that authoritative snapshot
+/// from their write transactions, which roll back if snapshot construction
+/// fails. Dense ordinals remain computed only by the store.
 @MainActor
 @Observable
 final class WorkstreamRegistry {
@@ -302,7 +302,20 @@ final class WorkstreamRegistry {
 
     @discardableResult
     func reorderWorkstreams(expectedIDs: [WorkstreamID], orderedIDs: [WorkstreamID]) -> Bool {
-        false
+        guard !isReadOnly else {
+            lastSaveError = "could not reorder workstreams: the workstream database is read-only"
+            Log.store.error("WorkstreamRegistry: reorderWorkstreams refused, database is read-only")
+            return false
+        }
+        do {
+            let snapshot = try store.reorderWorkstreams(expectedIDs: expectedIDs, orderedIDs: orderedIDs)
+            apply(snapshot)
+            return true
+        } catch {
+            lastSaveError = "could not reorder workstreams: \(error)"
+            Log.store.error("WorkstreamRegistry: reorderWorkstreams failed: \(String(describing: error), privacy: .public)")
+            return false
+        }
     }
 
     /// **`throws`, unlike every other mutation above.** D.5's ordering rule:

@@ -118,7 +118,25 @@ final class FakeWorkstreamStore: WorkstreamStore {
     func reorderWorkstreams(expectedIDs: [WorkstreamID], orderedIDs: [WorkstreamID]) throws -> WorkstreamStoreSnapshot {
         reorderWorkstreamsCallCount += 1
         if let reorderWorkstreamsError { throw reorderWorkstreamsError }
-        throw WorkstreamStoreError.reorderWorkstreamsIncomplete
+        guard sortedWorkstreams().map(\.id) == expectedIDs else {
+            throw WorkstreamStoreError.workstreamOrderChanged
+        }
+        guard orderedIDs.count == expectedIDs.count, Set(orderedIDs) == Set(expectedIDs) else {
+            throw WorkstreamStoreError.invalidWorkstreamOrder
+        }
+
+        let before = workstreams
+        let positions = Dictionary(uniqueKeysWithValues: workstreams.enumerated().map { ($0.element.id, $0.offset) })
+        for (ordinal, id) in orderedIDs.enumerated() {
+            guard let position = positions[id] else { continue }
+            workstreams[position].ordinal = ordinal
+        }
+        do {
+            return try loadAll()
+        } catch {
+            workstreams = before
+            throw error
+        }
     }
 
     func setCollapsed(workstreamID: WorkstreamID, _ isCollapsed: Bool) throws {
