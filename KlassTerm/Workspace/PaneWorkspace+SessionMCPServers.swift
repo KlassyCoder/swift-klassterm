@@ -1,6 +1,10 @@
 import Foundation
 
 extension PaneWorkspace {
+    func setSessionMCPEditorNotice(inWindow windowID: WindowID, to message: String) {
+        windows.setPaneActionNotice(inWindow: windowID, to: message)
+    }
+
     func defaultProjectForWorkstreamChooser(workstreamID: WorkstreamID, inWindow: WindowID) -> UUID? {
         guard isTargetedChooserWorkstream(workstreamID, inWindow: inWindow),
               let projectID = workstreams.defaultProjectID(for: workstreamID),

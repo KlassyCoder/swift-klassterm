@@ -51,7 +51,15 @@ struct ConsoleRootView: View {
     /// at once.
     @State private var isAttentionPopoverPresented = false
     @State private var codexAutoCompactionEditor: CodexAutoCompactionEditorModel?
+    @State private var sessionMCPEditor: SessionMCPEditorRoute?
     @State private var promptEditor: PromptEditorRoute?
+
+    private struct SessionMCPEditorRoute: Identifiable {
+        let target: SessionMCPEditTarget
+        let displayName: String
+
+        var id: PaneID { target.paneID }
+    }
 
     private enum PromptEditorRoute: Identifiable {
         case interval(PromptScheduleEditorModel)
@@ -112,6 +120,16 @@ struct ConsoleRootView: View {
                         }
                     case .failure(let error):
                         workspace.setCodexAutoCompactionEditorNotice(inWindow: windowID, to: error.editorMessage)
+                    }
+                },
+                onEditSessionMCPServers: { paneID in
+                    switch workspace.beginSessionMCPEdit(paneID: paneID, inWindow: windowID) {
+                    case .success(let target):
+                        sessionMCPEditor = SessionMCPEditorRoute(
+                            target: target, displayName: workspace.runtime(id: paneID)?.displayName ?? target.folderPath
+                        )
+                    case .failure(let error):
+                        workspace.setSessionMCPEditorNotice(inWindow: windowID, to: error.message)
                     }
                 },
                 onEditPromptSchedule: { paneID in
@@ -400,6 +418,11 @@ struct ConsoleRootView: View {
             focusToken += 1
         }) { model in
             CodexAutoCompactionEditorSheet(model: model)
+        }
+        .sheet(item: $sessionMCPEditor, onDismiss: {
+            focusToken += 1
+        }) { route in
+            SessionMCPServersEditorSheet(workspace: workspace, target: route.target, displayName: route.displayName)
         }
         .sheet(item: $promptEditor, onDismiss: {
             focusToken += 1
