@@ -8,6 +8,7 @@
 
 /* Begin PBXBuildFile section */
 		42FCCA3A2A4CDD655393C414 /* GRDB in Frameworks */ = {isa = PBXBuildFile; productRef = 6F1E708B628AEE010D28A34F /* GRDB */; };
+		736D41CBAC244280A929A57C /* THIRD-PARTY-NOTICES.txt in Resources */ = {isa = PBXBuildFile; fileRef = 52CC8A454D7A4594869CE58E /* THIRD-PARTY-NOTICES.txt */; };
 		82697EAC3043A39700E8D699 /* SwiftTerm in Frameworks */ = {isa = PBXBuildFile; productRef = 82697EAB3043A39700E8D699 /* SwiftTerm */; };
 /* End PBXBuildFile section */
 
@@ -29,6 +30,7 @@
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXFileReference section */
+		52CC8A454D7A4594869CE58E /* THIRD-PARTY-NOTICES.txt */ = {isa = PBXFileReference; lastKnownFileType = text; path = "THIRD-PARTY-NOTICES.txt"; sourceTree = "<group>"; };
 		82697E6C30439B6C00E8D699 /* KlassTerm.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = KlassTerm.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		82697E7B30439B6E00E8D699 /* KlassTermTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = KlassTermTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		82697E8530439B6E00E8D699 /* KlassTermUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = KlassTermUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -85,6 +87,7 @@
 				82697E6E30439B6C00E8D699 /* KlassTerm */,
 				82697E7E30439B6E00E8D699 /* KlassTermTests */,
 				82697E8830439B6E00E8D699 /* KlassTermUITests */,
+				52CC8A454D7A4594869CE58E /* THIRD-PARTY-NOTICES.txt */,
 				82697E6D30439B6C00E8D699 /* Products */,
 			);
 			sourceTree = "<group>";
@@ -225,6 +228,7 @@
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				736D41CBAC244280A929A57C /* THIRD-PARTY-NOTICES.txt in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
