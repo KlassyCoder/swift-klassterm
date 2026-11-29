@@ -319,6 +319,28 @@ struct SessionMCPSurfaceTests {
         return try #require(declaration(name, in: text), "Scan must locate the \(name) view declaration")
     }
 
+    private func registeredFolderBranches(in sheet: String) -> (targeted: String, untargeted: String)? {
+        let switchCall = "switch Self.prepareAddFolder("
+        // Balance the arguments before looking for the switch body, since the call takes closures.
+        guard let addFolder = S.bracedBody(after: "func addFolder()", in: sheet)?.body,
+              let arguments = S.balancedArguments(of: switchCall, in: addFolder).first,
+              let cases = S.bracedBody(after: switchCall + arguments + ")", in: addFolder)?.body,
+              let registered = cases.range(of: "case .registered(let record):") else { return nil }
+
+        let afterRegistration = String(cases[registered.upperBound...])
+        let nextCase = afterRegistration.range(of: #"(?m)^\h*(?:case\h|default:)"#, options: .regularExpression)
+        let arm = String(afterRegistration[..<(nextCase?.lowerBound ?? afterRegistration.endIndex)])
+        guard let condition = arm.range(of: #"\bif\s+isTargetedWorkstreamChooser\s*(?=\{)"#, options: .regularExpression),
+              let targeted = S.bracedBody(after: String(arm[condition]), in: String(arm[condition.lowerBound...]))
+        else { return nil }
+
+        // The remainder retains the condition and the text after its closing brace.
+        let afterTargeted = String(targeted.remainder.dropFirst(arm[condition].count))
+        guard afterTargeted.range(of: #"^\s*else\s*\{"#, options: .regularExpression) != nil,
+              let untargeted = S.bracedBody(after: "else", in: afterTargeted) else { return nil }
+        return (targeted.body, untargeted.body)
+    }
+
     /// B1–B3/V2 wiring. Remove the targeted radio style, route both chooser
     /// modes through the same pane creation, or immediately open after
     /// targeted Add Folder. Renaming the qualified view anchor fails the
@@ -327,6 +349,39 @@ struct SessionMCPSurfaceTests {
         let sample = "struct ProjectChooserSheet: View { var body: some View { Text(\"anchor\") } }"
         try #require(declaration("ProjectChooserSheet", in: sample)?.contains(#"Text("anchor")"#) == true)
         try #require(declaration("ProjectChooserSheet", in: sample.replacingOccurrences(of: "ProjectChooserSheet:", with: "OtherChooser:")) == nil)
+
+        let selectProject = "selectProject(selectedProjectID: record.id)"
+        let openProject = "open(project: record, workstreamID: targetWorkstreamID)"
+        let registeredArm = """
+        case .registered(let record):
+            if isTargetedWorkstreamChooser {
+                \(selectProject)
+            } else {
+                \(openProject)
+            }
+        """
+        let folderSample = """
+        func addFolder() {
+            switch Self.prepareAddFolder(isEligible: { true }) {
+            case .configurationInvalid:
+                if isTargetedWorkstreamChooser {
+                    addFolderError = "Workstream changed"
+                } else {
+                    addFolderError = "Invalid configuration"
+                }
+            \(registeredArm)
+            case .addFailed:
+                return
+            }
+        }
+        """
+        let folderSampleBranches = try #require(registeredFolderBranches(in: folderSample))
+        try #require(folderSampleBranches.targeted.contains(selectProject))
+        try #require(!folderSampleBranches.targeted.contains("open("))
+        try #require(folderSampleBranches.untargeted.contains(openProject))
+        let sampleWithoutRegistration = folderSample.replacingOccurrences(of: registeredArm, with: "")
+        try #require(registeredFolderBranches(in: sampleWithoutRegistration) == nil)
+
         let sheet = try source("ProjectChooserSheet.swift", declaring: "ProjectChooserSheet")
         let body = try #require(S.bracedBody(after: "var body: some View", in: sheet))
         try #require(body.body.contains("workstreamPicker") && body.body.contains("Add Folder"))
@@ -339,13 +394,11 @@ struct SessionMCPSurfaceTests {
         #expect(sheet.contains("workspace.openAPIChatFromWorkstreamChooser("))
         #expect(sheet.contains("workspace.openPane(record:"))
         #expect(sheet.contains("workspace.openAPIChatPane("))
-        let addFolder = try #require(S.bracedBody(after: "func addFolder()", in: sheet))
-        try #require(addFolder.body.contains("Self.prepareAddFolder(") && addFolder.body.contains("case .registered("))
-        let targeted = try #require(S.bracedBody(after: "if isTargetedWorkstreamChooser", in: addFolder.body),
-                                    "Registered folder must have a targeted selection branch")
-        #expect(targeted.body.contains("selectedProjectID"))
-        #expect(!targeted.body.contains("open("))
-        #expect(targeted.remainder.contains("open(project:"))
+        let branches = try #require(registeredFolderBranches(in: sheet),
+                                    "Add Folder must branch on targeting inside the registered case")
+        #expect(branches.targeted.contains(selectProject))
+        #expect(branches.untargeted.contains(openProject))
+        #expect(!branches.targeted.contains("open("))
     }
 
     /// V2 wiring. Route the editor through the active selection rather than
