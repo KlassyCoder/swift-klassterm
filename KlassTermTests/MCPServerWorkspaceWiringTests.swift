@@ -616,13 +616,13 @@ struct MCPServerWorkspaceWiringTests {
 
     /// **R19, SP-M6 through the workspace.** A failed MCP load shows the
     /// plan's banner once in `registryBanners`, naming no server, and a
-    /// pane opened afterwards still starts. Control: a healthy workspace
+    /// pane inheriting servers still starts. Control: a healthy workspace
     /// shows no such banner.
     ///
     /// Production edit that makes this fail: leave `mcpServers.loadFailure`
     /// out of `registryBanners`; or never load the registry.
     @Test func aFailedMCPLoadShowsABannerAndPanesStillStart() throws {
-        let banner = "MCP servers could not be loaded, so panes start without them."
+        let banner = "Could not load MCP servers."
         let store = FakeMCPServerStore(rows: [X.stdio("secret-server-name")])
         store.loadError = FakeEnvironmentStoreError(operation: "decode secret-server-name")
         let workspace = try makeWorkspace(mcpStore: store)
@@ -648,7 +648,7 @@ struct MCPServerWorkspaceWiringTests {
     @Test func aPlaceholderWorkspaceGetsAWorkingInMemoryStore() throws {
         let workspace = try F.makeWorkspace()
         workspace.loadPersistedState()
-        #expect(!workspace.registryBanners.contains("MCP servers could not be loaded, so panes start without them."))
+        #expect(!workspace.registryBanners.contains("Could not load MCP servers."))
         #expect(!workspace.mcpServers.isReadOnly)
         #expect(savedRecord(workspace.mcpServers.add(X.stdioDraft("s"))) != nil)
         #expect(workspace.mcpServers.servers.map(\.name) == ["s"])

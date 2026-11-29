@@ -54,7 +54,7 @@ struct ProjectSettingsModelTests {
     private static let envProjectGone = "this project no longer exists"
     private static let displayReadOnly = "Display profiles cannot be changed while the database is read-only."
     private static let mcpReadOnly = "MCP server settings are read-only."
-    private static let mcpLoadFailed = "MCP servers could not be loaded, so panes start without them."
+    private static let mcpLoadFailed = "Could not load MCP servers."
     private static let staleEditor = "This server was changed while the editor was open. Cancel and reopen it to edit the current settings."
 
     private struct IDs {

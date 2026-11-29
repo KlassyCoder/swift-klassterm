@@ -14,7 +14,11 @@ struct SessionMCPWorkspaceFixture {
     let databasePath: String
     var queue: DatabaseQueue { workspace.database.queue }
 
-    init(codexConfigReader: @escaping (String) -> Data? = { _ in nil }, mcpHomeDirectory: String? = nil) throws {
+    init(
+        codexConfigReader: @escaping (String) -> Data? = { _ in nil },
+        mcpHomeDirectory: String? = nil,
+        useDatabaseCatalog: Bool = false
+    ) throws {
         let directory = TestScratch.root.appendingPathComponent("session-mcp-\(UUID().uuidString)", isDirectory: true)
         let databaseURL = directory.appendingPathComponent("klassterm.sqlite")
         let catalog = FakeMCPServerStore()
@@ -31,7 +35,7 @@ struct SessionMCPWorkspaceFixture {
             secureValueStore: FakeSecureValueStore(),
             providerSecureValueStore: FakeSecureValueStore(),
             databaseFileURL: databaseURL,
-            mcpServerStore: catalog,
+            mcpServerStore: useDatabaseCatalog ? nil : catalog,
             mcpSecureValueStore: secure,
             codexConfigReader: codexConfigReader,
             mcpHomeDirectory: mcpHomeDirectory ?? W.makeTempDirectory()
@@ -317,8 +321,9 @@ struct SessionMCPSpawnTests {
         #expect(port.startedRequests.last?.arguments.suffix(2).map { $0.lowercased() } == ["--resume", conversation.uuidString.lowercased()])
     }
 
-    /// B6. Treat unavailable definitions as a valid empty catalog for a
-    /// nonempty explicit selection, or require the catalog for explicit zero.
+    /// B6. A general load banner cannot promise a successful start. Treating
+    /// the catalog as empty for a nonempty selection or requiring it for an
+    /// explicit empty selection also fails.
     @Test func catalogLoadFailureRefusesExplicitNonemptyAndAllowsEmptyOrInherited() throws {
         let fixture = try SessionMCPWorkspaceFixture()
         defer { fixture.closeAll() }
@@ -337,6 +342,8 @@ struct SessionMCPSpawnTests {
         try #require(workspace.mcpServers.loadFailure != nil && workspace.mcpServers.servers.isEmpty)
         W.openWindow(workspace, hosting: [workstream])
 
+        let banner = "Could not load MCP servers."
+        #expect(workspace.registryBanners.filter { $0 == banner }.count == 1)
         #expect(selected.state == .preflightFailed(reason: "Could not load the selected MCP servers."))
         #expect(try W.port(for: selected).startedRequests.isEmpty)
         for permitted in [inherited, empty] {
@@ -347,6 +354,7 @@ struct SessionMCPSpawnTests {
         fixture.catalog.loadError = nil
         workspace.mcpServers.load()
         try #require(workspace.mcpServers.servers.map(\.id) == [server.id])
+        #expect(!workspace.registryBanners.contains(banner))
         selected.restart()
         #expect(try servers(try W.port(for: selected).startedRequests.last) == ["availability": .init(command: "/available")])
     }

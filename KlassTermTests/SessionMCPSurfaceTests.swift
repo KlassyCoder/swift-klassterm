@@ -193,6 +193,73 @@ struct SessionMCPSurfaceTests {
         #expect(try W.port(for: running).startedRequests.count == 1)
     }
 
+    /// B2. Comparing the selected definition's revision alone misses a
+    /// project deletion that changes its scope. Comparing display text
+    /// would incorrectly reject a later project rename.
+    @Test func deletingOneProjectMakesTheSurvivingServerPreviewStale() throws {
+        let fixture = try SessionMCPWorkspaceFixture(useDatabaseCatalog: true)
+        defer { fixture.closeAll() }
+        let workspace = fixture.workspace
+        let project = try fixture.registerProject("Open here")
+        let removed = try fixture.registerProject("Another assigned project")
+        let workstream = try W.createWorkstream(workspace, "Target")
+        let window = W.openWindow(workspace, hosting: [workstream])
+        workspace.setProjectChooserTarget(inWindow: window, to: workstream)
+        workspace.setProjectChooserPresented(inWindow: window, to: true)
+
+        let shared = MCPFixture.stdio("shared", scope: .projects([project.id, removed.id]), command: "/shared")
+        let global = MCPFixture.stdio("global", command: "/global")
+        let catalog = GRDBMCPServerStore(queue: fixture.queue)
+        try catalog.insert(shared)
+        try catalog.insert(global)
+        workspace.mcpServers.load()
+        let storedID = shared.id.uuidString.lowercased()
+
+        func selectingOnlyShared() throws -> SessionMCPSelectionDraft {
+            var draft = workspace.chooserMCPSelectionDraft(projectID: project.id, workstreamID: workstream)
+            try #require(draft.inheritedBaseline == [shared.id, global.id])
+            let globalChoice = try #require(draft.selectedDefinitions.first { $0.id == global.id })
+            draft.setSelected(false, choice: globalChoice)
+            try #require(draft.selection == .explicit([shared.id]))
+            return draft
+        }
+
+        let staleDraft = try selectingOnlyShared()
+        let priorPreview = try #require(staleDraft.selectedDefinitions.first)
+        let initial = try requireOpened(open(project, in: workstream, window: window, workspace: workspace, draft: staleDraft))
+        try #require(try fixture.rawLinks(initial) == [storedID])
+
+        try #require(workspace.deleteProject(id: removed.id) == .applied)
+        try #require(workspace.registry.record(id: removed.id) == nil)
+        let surviving = try #require(try catalog.loadAll().first { $0.id == shared.id })
+        try #require(surviving.scope == .projects([project.id]) && surviving.updatedAt == priorPreview.updatedAt)
+        try #require(workspace.mcpServers.servers.first { $0.id == shared.id } == surviving)
+        try #require(try fixture.rawLinks(initial) == [storedID])
+        let beforeAttempt = try fixture.persistedPanes()
+        try #require(beforeAttempt.map(\.id) == [initial])
+
+        #expect(open(project, in: workstream, window: window, workspace: workspace, draft: staleDraft) == .failure(.staleDraft))
+        #expect(try fixture.persistedPanes() == beforeAttempt)
+        #expect(workspace.panes.map(\.id) == [initial])
+
+        let refreshed = try selectingOnlyShared()
+        let refreshedPreview = try #require(refreshed.selectedDefinitions.first)
+        try #require(refreshedPreview.scopeLabel != priorPreview.scopeLabel)
+        try #require(workspace.renameProject(id: project.id, to: "Renamed project") == .applied)
+        let renamedProject = try #require(workspace.registry.record(id: project.id))
+        let renamedChoice = try #require(workspace.chooserMCPServerChoices(projectID: project.id, workstreamID: workstream)
+            .first { $0.id == shared.id })
+        try #require(renamedChoice.scopeLabel != refreshedPreview.scopeLabel)
+        try #require(try catalog.loadAll().first { $0.id == shared.id } == surviving)
+
+        let opened = try requireOpened(open(renamedProject, in: workstream, window: window, workspace: workspace, draft: refreshed))
+        #expect(try fixture.rawLinks(opened) == [storedID])
+        #expect(try fixture.rawLinks(initial) == [storedID])
+        let pane = try #require(workspace.panes.first { $0.id == opened })
+        let port = try W.port(for: pane)
+        #expect(pane.state == .running && port.startedRequests.count == 1)
+    }
+
     /// B2 characterization, green by design. Dropping the second eligibility
     /// check registers through a nested native picker after the workstream
     /// moved to a different hosting window.

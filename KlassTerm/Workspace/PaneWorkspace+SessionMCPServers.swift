@@ -138,6 +138,10 @@ extension PaneWorkspace {
         inheritedMCPSelectionDraft(projectID: target.projectID, workstreamID: target.workstreamID)
     }
 
+    func sessionMCPSaveTarget(forRequest target: SessionMCPEditTarget) -> SessionMCPEditTarget {
+        return target
+    }
+
     func applySessionMCPSelection(
         _ target: SessionMCPEditTarget,
         draft: SessionMCPSelectionDraft,

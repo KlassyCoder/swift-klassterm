@@ -150,11 +150,12 @@ struct MCPServerRegistryTests {
     // MARK: - R19, SP-M6: load failure
 
     /// **R19, SP-M6.** A failed load leaves no servers, marks the registry
-    /// read-only, sets the plan's banner literal (which names no server),
-    /// and a spawn proceeds with nothing (never a refusal).
+    /// read-only, sets the neutral banner literal (which names no server),
+    /// and an inherited spawn proceeds with nothing.
     ///
     /// Production edit that makes this fail (the plan's falsifier): return
-    /// a failure from `resolveForSpawn` when `loadFailure != nil`; or
+    /// a failure for inheritance when `loadFailure != nil`, promise every
+    /// pane starts in the banner, or
     /// interpolate the load error into the banner.
     @Test func aLoadFailureDegradesAndRaisesTheBanner() {
         let store = FakeMCPServerStore(rows: [X.stdio("gh-secret-name")])
@@ -163,7 +164,7 @@ struct MCPServerRegistryTests {
 
         registry.load()
 
-        #expect(registry.loadFailure == "MCP servers could not be loaded, so panes start without them.")
+        #expect(registry.loadFailure == "Could not load MCP servers.")
         #expect(registry.servers.isEmpty)
         #expect(registry.isReadOnly)
         #expect(resolve(registry) == .success(.empty))

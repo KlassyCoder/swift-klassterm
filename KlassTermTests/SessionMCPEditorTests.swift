@@ -25,7 +25,7 @@ struct SessionMCPEditorTests {
         let newServer = X.stdio("new-tool", scope: .projects([]), command: "/new-tool")
         var queue: DatabaseQueue { workspace.database.queue }
 
-        init(cli: CLIKind = .claude, hasGeometry: Bool = true) throws {
+        init(cli: CLIKind = .claude, hasGeometry: Bool = true, restoredConversationID: UUID? = nil) throws {
             let suiteName = "session-mcp-editor-\(UUID())"
             let defaults = try #require(UserDefaults(suiteName: suiteName))
             let databaseURL = TestScratch.root.appendingPathComponent(suiteName, isDirectory: true)
@@ -46,10 +46,21 @@ struct SessionMCPEditorTests {
                 mcpHomeDirectory: W.makeTempDirectory(),
                 sessionMCPRestartPreference: SessionMCPRestartPreference(defaults: defaults)
             )
-            workspace.loadPersistedState()
+            if restoredConversationID == nil { workspace.loadPersistedState() }
             try #require(!workspace.database.isReadOnly && workspace.database.openWarning == nil)
             let project = try workspace.registry.addProject(folderPath: W.makeTempDirectory(), displayName: "Editor project").get()
             let workstream = try W.createWorkstream(workspace, "Editor workstream")
+            let restoredPane: PaneRecord?
+            if let restoredConversationID {
+                let record = PaneRecord(workstreamId: workstream, projectId: project.id, folderPath: project.folderPath,
+                                        displayName: "Restored editor pane", claudeSessionId: restoredConversationID,
+                                        cli: cli, ordinal: 0)
+                _ = try GRDBWorkstreamStore(queue: workspace.database.queue).insertPane(record)
+                workspace.loadPersistedState()
+                restoredPane = record
+            } else {
+                restoredPane = nil
+            }
             let size = hasGeometry ? CGSize(width: 900, height: 650) : CGSize.zero
             let window = W.openWindow(workspace, hosting: [workstream], size: size, key: true)
             let catalog = GRDBMCPServerStore(queue: workspace.database.queue)
@@ -57,7 +68,12 @@ struct SessionMCPEditorTests {
             try catalog.insert(newServer)
             workspace.mcpServers.load()
             try #require(Set(workspace.mcpServers.servers.map(\.id)) == [oldServer.id, newServer.id])
-            let pane = workspace.openPane(record: project, workstreamID: workstream, cli: cli, select: false)
+            let pane: PaneSession
+            if let restoredPane {
+                pane = try #require(workspace.panes.first { $0.id == restoredPane.id })
+            } else {
+                pane = workspace.openPane(record: project, workstreamID: workstream, cli: cli, select: false)
+            }
             self.workspace = workspace
             self.project = project
             self.workstream = workstream
@@ -168,7 +184,8 @@ struct SessionMCPEditorTests {
             let token = SpawnToken.mint()
             try #require(workspace.attention.register(token: token, paneID: pane.id))
             defer { workspace.attention.retire(token: token) }
-            workspace.attention.route(token: token, event: HookEvent(hookEventName: "SessionStart", sessionID: id))
+            workspace.attention.route(token: token, event: HookEvent(hookEventName: "SessionStart", sessionID: id,
+                                                                      cwd: pane.identity.folderPath, source: "startup"))
             try #require(pane.claudeSessionID == id)
             try #require(try storedPane(pane.id)?.claudeSessionId == id)
         }
@@ -412,31 +429,192 @@ struct SessionMCPEditorTests {
         #expect(!request.arguments.contains { $0.hasPrefix("mcp_servers.old-tool=") })
     }
 
-    /// C2. The no-ID gate must keep a running Codex child. Adoption through
-    /// SessionStart allows a new warning and confirmation for that same ID.
-    @Test func runningCodexWithoutIDRefusesUntilSessionStart() async throws {
+    /// C2, review finding 1. Requiring equality with the old stored ID hides the
+    /// menu and makes begin return staleTarget after Start Fresh. Using that
+    /// stored ID to authorize restart would signal the running no-ID child or
+    /// spawn from an inactive editor save ahead of the user's next launch.
+    @Test(arguments: ["running", "exited", "ioError", "preflightFailed"])
+    func startFreshWithOldDurableCodexIDKeepsEditorAvailable(arm: String) throws {
+        let oldID = UUID()
+        let f = try Fixture(cli: .codex, restoredConversationID: oldID)
+        defer { f.finish() }
+        try #require(f.pane.state == .dormant && f.pane.claudeSessionID == oldID)
+        try #require(try f.storedPane(f.pane.id)?.claudeSessionId == oldID)
+        try #require(f.port.startedRequests.isEmpty && f.port.signals.isEmpty)
+        try #require(f.workspace.canEditSessionMCPServers(paneID: f.pane.id, inWindow: f.window))
+        try #require(try f.target().sessionID == oldID)
+
+        if arm == "preflightFailed" { f.port.startOutcomes = [.forkFailed] }
+        f.pane.startFreshSession()
+        if arm == "preflightFailed" {
+            guard case .preflightFailed(let reason) = f.pane.state else {
+                Issue.record("fixture: Start Fresh must reach the scripted fork failure")
+                return
+            }
+            try #require(reason.hasPrefix("forkpty failed:"))
+        } else {
+            try #require(f.pane.state == .running && f.port.isRunning)
+            if arm != "running" {
+                f.port.simulateTermination(generation: f.pane.generation, rawWaitStatus: arm == "ioError" ? nil : 0)
+                try #require(f.pane.state == (arm == "ioError" ? .ioError : .exited(rawWaitStatus: 0)))
+            }
+        }
+        let state = f.pane.state
+        try #require(f.pane.claudeSessionID == nil && f.port.isRunning == (arm == "running"))
+        try #require(try f.storedPane(f.pane.id)?.claudeSessionId == oldID)
+        try #require(f.port.startedRequests.count == 1 && f.port.signals.isEmpty)
+        let initialRequest = try #require(f.port.startedRequests.last)
+        try #require(!initialRequest.arguments.contains("resume"))
+        try #require(initialRequest.arguments.contains(#"mcp_servers.old-tool={command="/old-tool",enabled=true}"#))
+
+        #expect(f.workspace.canEditSessionMCPServers(paneID: f.pane.id, inWindow: f.window))
+        let opened = f.workspace.beginSessionMCPEdit(paneID: f.pane.id, inWindow: f.window)
+        guard case .success(let target) = opened else {
+            Issue.record("Start Fresh left the editor unavailable: \(opened)")
+            return
+        }
+        #expect(target.sessionID == nil && target.lifecycle == state && target.generation == f.pane.generation)
+        let outcome = f.apply(target, .request)
+        #expect(f.pane.state == state && f.port.startedRequests.count == 1 && f.port.signals.isEmpty)
+        if arm == "running" {
+            #expect(outcome == .failure(.missingConversationID))
+            #expect(try f.storedSelection(f.pane.id) == .inherited)
+        } else {
+            try #require(outcome == .success(.savedForNextStart))
+            #expect(try f.storedSelection(f.pane.id) == .explicit([f.newServer.id]))
+            f.pane.restart()
+            #expect(f.pane.state == .running && f.port.startedRequests.count == 2 && f.port.signals.isEmpty)
+            let nextRequest = try #require(f.port.startedRequests.last)
+            #expect(!nextRequest.arguments.contains("resume"))
+            #expect(nextRequest.arguments.contains(#"mcp_servers.new-tool={command="/new-tool",enabled=true}"#))
+            #expect(!nextRequest.arguments.contains { $0.hasPrefix("mcp_servers.old-tool=") })
+        }
+    }
+
+    /// C2, review finding 2. Returning the original target after SessionStart
+    /// sends Save to staleTarget instead of confirmationRequired. Refreshing
+    /// confirmation after a separate restart would discard the warning's
+    /// generation and allow its draft to signal the replacement child.
+    @Test(arguments: [false, true])
+    func runningCodexWithoutIDRefusesUntilSessionStart(supersedeWarning: Bool) async throws {
         let f = try Fixture(cli: .codex)
         defer { f.finish() }
         try #require(f.pane.state == .running && f.pane.claudeSessionID == nil)
         try #require(f.port.startedRequests.count == 1)
         try #require(try f.storedPane(f.pane.id)?.claudeSessionId == nil)
 
-        #expect(f.apply(try f.target(), .request) == .failure(.missingConversationID))
+        let original = try f.target()
+        var draft = f.workspace.sessionMCPSelectionDraft(for: original)
+        try #require(draft.checkedIDs == [f.oldServer.id])
+        let oldChoice = try #require(draft.selectedDefinitions.first { $0.id == f.oldServer.id })
+        let newChoice = try #require(f.workspace.sessionMCPServerChoices(for: original).first { $0.id == f.newServer.id })
+        draft.setSelected(false, choice: oldChoice)
+        draft.setSelected(true, choice: newChoice)
+        try #require(draft.selection == .explicit([f.newServer.id]))
+
+        let initialTarget = f.workspace.sessionMCPSaveTarget(forRequest: original)
+        #expect(initialTarget == original)
+        #expect(f.apply(initialTarget, .request, draft: draft) == .failure(.missingConversationID))
         try #require(f.port.signals.isEmpty && f.port.startedRequests.count == 1)
         #expect(try f.storedSelection(f.pane.id) == .inherited)
         let adopted = UUID()
         try f.adoptCodexID(adopted)
-        let refreshed = try f.target()
-        try #require(f.apply(refreshed, .request) == .success(.confirmationRequired))
-        try #require(f.apply(refreshed, .confirmed(hideWarning: false)) == .success(.restartRequested))
+        try #require(f.pane.generation == original.generation && f.pane.state == .running)
+        let warningTarget = f.workspace.sessionMCPSaveTarget(forRequest: original)
+        #expect(warningTarget.sessionID == adopted && warningTarget.generation == original.generation)
+        try #require(f.apply(warningTarget, .request, draft: draft) == .success(.confirmationRequired))
+        #expect(f.port.signals.isEmpty && f.port.startedRequests.count == 1)
+        #expect(try f.storedSelection(f.pane.id) == .inherited)
+        #expect(f.apply(original, .confirmed(hideWarning: true), draft: draft) == .failure(.staleTarget))
+        #expect(!SessionMCPRestartPreference(defaults: f.defaults).suppressWarning)
+
+        let confirmationTarget: SessionMCPEditTarget
+        if supersedeWarning {
+            f.pane.restart()
+            try await f.finishRestart()
+            try #require(f.pane.state == .running && f.pane.generation != warningTarget.generation)
+            try #require(f.pane.claudeSessionID == adopted && f.port.startedRequests.count == 2)
+            try #require(f.port.signals.map(\.signal) == [SIGTERM])
+            #expect(f.apply(warningTarget, .confirmed(hideWarning: true), draft: draft) == .failure(.staleTarget))
+            #expect(f.port.signals.map(\.signal) == [SIGTERM] && f.port.startedRequests.count == 2)
+            #expect(try f.storedSelection(f.pane.id) == .inherited)
+            #expect(!SessionMCPRestartPreference(defaults: f.defaults).suppressWarning)
+            confirmationTarget = try f.target()
+            try #require(f.apply(confirmationTarget, .request, draft: draft) == .success(.confirmationRequired))
+        } else {
+            confirmationTarget = warningTarget
+        }
+        try #require(f.apply(confirmationTarget, .confirmed(hideWarning: false), draft: draft) == .success(.restartRequested))
         try await f.finishRestart()
-        #expect(f.port.startedRequests.count == 2 && f.port.signals.map(\.signal) == [SIGTERM])
+        #expect(f.port.startedRequests.count == (supersedeWarning ? 3 : 2))
+        #expect(f.port.signals.map(\.signal) == (supersedeWarning ? [SIGTERM, SIGTERM] : [SIGTERM]))
+        #expect(try f.storedSelection(f.pane.id) == .explicit([f.newServer.id]))
         let request = try #require(f.port.startedRequests.last)
         let pairs = Array(zip(request.arguments, request.arguments.dropFirst()))
         #expect(pairs.contains { $0.0 == "resume" && $0.1.lowercased() == adopted.uuidString.lowercased() })
         #expect(request.arguments.contains(#"mcp_servers.new-tool={command="/new-tool",enabled=true}"#))
         #expect(!request.arguments.contains { $0.hasPrefix("mcp_servers.old-tool=") })
         #expect(try f.storedPane(f.pane.id)?.claudeSessionId == adopted)
+    }
+
+    /// C3, review finding 2. Refreshing just because an ID appeared can accept
+    /// a different generation, workstream, window, lifecycle, or durable
+    /// selection. Each stale request refuses without a signal or write, and
+    /// opening a new editor for the current target still reaches the warning.
+    /// This refusal control is green by design with the refresh stub.
+    @Test(arguments: ["generation", "workstream", "window", "lifecycle", "selection"])
+    func codexIDAdoptionDoesNotRefreshAnOtherwiseStaleRequest(arm: String) async throws {
+        let f = try Fixture(cli: .codex)
+        defer { f.finish() }
+        let original = try f.target()
+        try #require(original.sessionID == nil && original.lifecycle == .running)
+        try #require(original.originalSelection == .inherited)
+        var hostingWindow = f.window
+        if arm == "generation" {
+            f.pane.restart()
+            try await f.finishRestart()
+            try #require(f.pane.state == .running && f.pane.generation != original.generation)
+            try #require(f.pane.claudeSessionID == nil && f.port.startedRequests.count == 2)
+        }
+
+        let adopted = UUID()
+        try f.adoptCodexID(adopted)
+        var storedSelection = PaneMCPSelection.inherited
+        switch arm {
+        case "workstream":
+            let destination = try W.createWorkstream(f.workspace, "New workstream in the same window")
+            f.workspace.windows.host(workstream: destination, in: f.window)
+            f.workspace.movePane(id: f.pane.id, toWorkstream: destination)
+            try #require(f.pane.workstreamID == destination && f.workspace.windows.window(hosting: destination) == f.window)
+            try #require(try f.storedPane(f.pane.id)?.workstreamId == destination)
+        case "window":
+            hostingWindow = W.openWindow(f.workspace, hosting: [f.workstream], key: true)
+            try #require(hostingWindow != f.window && f.workspace.windows.window(hosting: f.workstream) == hostingWindow)
+            try #require(f.pane.workstreamID == original.workstreamID)
+        case "lifecycle":
+            f.port.simulateTermination(generation: f.pane.generation, rawWaitStatus: 0)
+            try #require(f.pane.state == .exited(rawWaitStatus: 0) && f.pane.generation == original.generation)
+        case "selection":
+            storedSelection = .explicit([f.oldServer.id])
+            try GRDBWorkstreamStore(queue: f.queue).replaceMCPSelection(
+                paneID: f.pane.id, expected: .inherited, selection: storedSelection
+            )
+            try #require(try f.storedSelection(f.pane.id) == storedSelection)
+        default:
+            break
+        }
+
+        let starts = f.port.startedRequests.count
+        let signals = f.port.signals.count
+        let retry = f.workspace.sessionMCPSaveTarget(forRequest: original)
+        #expect(retry == original)
+        #expect(f.apply(retry, .request) == .failure(.staleTarget))
+        #expect(try f.storedSelection(f.pane.id) == storedSelection)
+        #expect(f.port.startedRequests.count == starts && f.port.signals.count == signals)
+        let reopened = try f.target(in: hostingWindow)
+        #expect(reopened.sessionID == adopted && reopened != original)
+        let draft = f.draft([f.newServer], inherited: storedSelection == .inherited)
+        #expect(f.apply(reopened, .request, draft: draft) == .success(.confirmationRequired))
     }
 
     /// C3. Confirmation must refuse each independent form of obsolete
@@ -844,7 +1022,7 @@ struct SessionMCPEditorTests {
                 environment: f.workspace.environment, displayProfiles: f.workspace.displayProfiles,
                 mcpServers: f.workspace.mcpServers, workstreams: f.workspace.workstreams,
                 affectedRunningPaneCount: { _, _ in 0 },
-                affectedRunningMCPPaneIDs: { scope in f.workspace.affectedRunningMCPPaneIDs(scope: scope, serverID: nil) ?? [] }
+                affectedRunningMCPPaneIDs: { scope in f.workspace.affectedRunningMCPPaneIDs(scope: scope, serverID: nil) }
             ), rename: { _, _ in .applied }, changeFolder: { _, _ in .applied }
         )
 
@@ -854,6 +1032,53 @@ struct SessionMCPEditorTests {
         #expect(f.workspace.mcpServers.servers.first { $0.id == f.server.id }?.scope == .projects([]))
         #expect(try base.storedSelection(f.explicitUnrelated.id) == .explicit([f.server.id]))
         #expect(try base.storedSelection(f.explicitOutside.id) == .explicit([f.server.id]))
+        try f.expectNoAutomaticRestarts()
+    }
+
+    /// C6. Treating an unavailable estimate as zero drops the restart
+    /// guidance despite saving the membership change. A retry can count again.
+    @Test func projectMembershipChangeGuidesRestartWhenEstimateFails() throws {
+        let base = try Fixture()
+        defer { base.finish() }
+        let f = try ImpactFixture(base)
+        let scope = MCPServerScope.projects([base.project.id])
+        let catalog = GRDBMCPServerStore(queue: base.queue)
+        try #require(try catalog.loadAll().first { $0.id == f.server.id }?.scope == scope)
+        try #require(f.workspace.affectedRunningMCPPaneIDs(scope: scope, serverID: nil) == [base.pane.id])
+
+        var estimatedScopes: [MCPServerScope] = []
+        let projectSettings = ProjectSettingsModel(
+            projectID: base.project.id, projects: f.workspace.registry,
+            services: ProjectSettingsServices(
+                environment: f.workspace.environment, displayProfiles: f.workspace.displayProfiles,
+                mcpServers: f.workspace.mcpServers, workstreams: f.workspace.workstreams,
+                affectedRunningPaneCount: { _, _ in 0 },
+                affectedRunningMCPPaneIDs: { scope in
+                    estimatedScopes.append(scope)
+                    return f.workspace.affectedRunningMCPPaneIDs(scope: scope, serverID: nil)
+                }
+            ), rename: { _, _ in .applied }, changeFolder: { _, _ in .applied }
+        )
+        try base.queue.write { db in
+            try db.execute(sql: "ALTER TABLE paneMCPSelection RENAME TO unavailableMCPSelection")
+        }
+        try #require(f.workspace.affectedRunningMCPPaneIDs(scope: scope, serverID: nil) == nil)
+
+        projectSettings.setMCPServer(f.server.id, assigned: false)
+
+        #expect(try catalog.loadAll().first { $0.id == f.server.id }?.scope == .projects([]))
+        #expect(projectSettings.mcpMessage == "Removed from scope-tool. It is now assigned to no project. Restart affected running panes in this project to apply.")
+        #expect(estimatedScopes == [scope])
+
+        try base.queue.write { db in
+            try db.execute(sql: "ALTER TABLE unavailableMCPSelection RENAME TO paneMCPSelection")
+        }
+        try #require(f.workspace.affectedRunningMCPPaneIDs(scope: scope, serverID: nil) == [base.pane.id])
+        projectSettings.setMCPServer(f.server.id, assigned: false)
+        #expect(projectSettings.mcpMessage == "Removed from scope-tool. It is now assigned to no project. Restart 1 running pane in this project to apply.")
+        #expect(estimatedScopes == [scope, scope])
+        #expect(try base.storedSelection(f.explicitOutside.id) == .explicit([f.server.id]))
+        #expect(try base.storedSelection(f.explicitUnrelated.id) == .explicit([base.oldServer.id]))
         try f.expectNoAutomaticRestarts()
     }
 }

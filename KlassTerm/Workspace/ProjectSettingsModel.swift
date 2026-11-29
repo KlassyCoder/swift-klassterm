@@ -114,7 +114,7 @@ struct ProjectSettingsServices {
     /// value until restarted`, the environment editor's footer count.
     let affectedRunningPaneCount: (UUID?, String?) -> Int
     /// Running panes an MCP change in `scope` would need restarting.
-    let affectedRunningMCPPaneIDs: (MCPServerScope) -> Set<PaneID>
+    let affectedRunningMCPPaneIDs: (MCPServerScope) -> Set<PaneID>?
 }
 
 /// Project Settings Modal (plan section 6, plan step 9 as amended): one
@@ -300,7 +300,7 @@ final class ProjectSettingsModel: Identifiable {
             if record.scope == .projects([]) { message += " It is now assigned to no project." }
             // The count comes from this project's scope, never the record's
             // new scope (an emptied set would always answer zero).
-            let affected = services.affectedRunningMCPPaneIDs(.projects([projectID])).count
+            let affected = (services.affectedRunningMCPPaneIDs(.projects([projectID])) ?? []).count
             if affected > 0 {
                 message += " Restart \(affected) running \(affected == 1 ? "pane" : "panes") in this project to apply."
             }

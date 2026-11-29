@@ -758,6 +758,23 @@ struct ProjectSettingsSourceScanTests {
         #expect(builders.isEmpty, "a file under UI/ builds ProjectSettingsServices from a workspace")
     }
 
+    /// C6. Coalescing the workspace estimate in the Projects scene erases the
+    /// unavailable result before Project Settings can show restart guidance.
+    @Test func projectMCPRestartEstimateForwardsAnUnavailableResult() throws {
+        let app = try Self.requiredSource(Self.appPath)
+        let projects = try #require(W.block(after: W.projectsScene, in: app), "scan premise: the Projects scene was not found")
+        let view = try #require(Self.arguments(ofEvery: "ProjectsWindowView(", in: projects.body).first,
+                                "scan premise: the Projects scene does not render ProjectsWindowView")
+        let services = try #require(Self.arguments(ofEvery: "ProjectSettingsServices(", in: view).first,
+                                    "scan premise: ProjectsWindowView does not receive ProjectSettingsServices")
+        let estimate = try #require(M.bracedBody(after: "affectedRunningMCPPaneIDs:", in: services)?.body,
+                                    "scan premise: ProjectSettingsServices does not receive the MCP estimate")
+        try #require(estimate.contains("appDelegate.workspace.affectedRunningMCPPaneIDs("),
+                     "scan premise: the MCP estimate does not call the live workspace")
+        #expect(estimate.split(whereSeparator: \.isWhitespace).joined() ==
+                "scopeinappDelegate.workspace.affectedRunningMCPPaneIDs(scope:scope,serverID:nil)")
+    }
+
     // MARK: - P26: Open MCP Servers Settings
 
     /// **Row P26, the modal half.** The modal declares the tab through
