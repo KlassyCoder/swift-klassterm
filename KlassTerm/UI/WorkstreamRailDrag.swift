@@ -10,6 +10,14 @@ final class WorkstreamRailDragController {
         let pointer: CGPoint
         let viewport: CGRect
         let headers: [WorkstreamID: CGRect]
+        let scrollOriginY: CGFloat
+
+        init(pointer: CGPoint, viewport: CGRect, headers: [WorkstreamID: CGRect], scrollOriginY: CGFloat? = nil) {
+            self.pointer = pointer
+            self.viewport = viewport
+            self.headers = headers
+            self.scrollOriginY = scrollOriginY ?? viewport.minY
+        }
     }
 
     static let pasteboardType = NSPasteboard.PasteboardType("com.klassconcepts.KlassTerm.workstream-reorder")
@@ -222,8 +230,10 @@ final class WorkstreamRailDragAdapter: NSObject, NSDraggingSource {
     }
 
     private func geometry(at point: CGPoint?) -> WorkstreamRailDragController.Geometry? {
-        guard let clip, let window = clip.window else { return nil }
+        guard let clip, let window = clip.window, let destination else { return nil }
         let pointer = clip.convert(point ?? window.mouseLocationOutsideOfEventStream, from: nil)
+        let clipBounds = topDown(clip.bounds, in: clip)
+        let destinationBounds = topDown(clip.convert(destination.bounds, from: destination), in: clip)
         var frames: [WorkstreamID: CGRect] = [:]
         for header in headers.allObjects {
             guard let id = header.id, header.enclosingScrollView === scrollView,
@@ -235,9 +245,14 @@ final class WorkstreamRailDragAdapter: NSObject, NSDraggingSource {
         }
         return .init(
             pointer: CGPoint(x: pointer.x, y: clip.isFlipped ? pointer.y : -pointer.y),
-            viewport: topDown(clip.bounds, in: clip),
-            headers: frames
+            viewport: Self.reachableViewport(clipBounds: clipBounds, destinationBounds: destinationBounds),
+            headers: frames,
+            scrollOriginY: clipBounds.minY
         )
+    }
+
+    static func reachableViewport(clipBounds: CGRect, destinationBounds: CGRect) -> CGRect {
+        clipBounds
     }
 
     private func topDown(_ rect: CGRect, in clip: NSClipView) -> CGRect {

@@ -57,6 +57,73 @@ struct WorkstreamRailDragTests {
         #expect(rail.moves.committed.isEmpty)
     }
 
+    /// Using the raw clip as the viewport misses a reachable upper-edge hold,
+    /// draws the before line above the receiver, and accepts an unreachable drop.
+    @Test func hoverPreviewAndDropRespectTheReachableViewport() throws {
+        let rail = try Rail(origin: 120, height: 512)
+        let clipBounds = rail.clip.geometry(at: nil).viewport
+        try #require(clipBounds == CGRect(x: 20, y: 120, width: 200, height: 512))
+        let destinationBounds = CGRect(x: 30, y: 152, width: 205, height: 480)
+        rail.clip.viewportForClipBounds = { bounds in
+            WorkstreamRailDragAdapter.reachableViewport(clipBounds: bounds, destinationBounds: destinationBounds)
+        }
+        rail.clip.headers[rail.anchor] = header(y: 136, height: 60)
+        let insideY: CGFloat = 44
+        let outsideY: CGFloat = 20
+        let inside = rail.clip.geometry(at: rail.point(atY: insideY))
+        let outside = rail.clip.geometry(at: rail.point(atY: outsideY))
+        try #require(clipBounds.contains(inside.pointer) && destinationBounds.contains(inside.pointer))
+        try #require(inside.pointer.y - destinationBounds.minY == 12)
+        try #require(clipBounds.contains(outside.pointer) && !destinationBounds.contains(outside.pointer))
+        try #require(inside.headers[rail.anchor]?.contains(inside.pointer) == true)
+        try #require(outside.headers[rail.anchor]?.contains(outside.pointer) == true)
+
+        #expect(inside.viewport == CGRect(x: 30, y: 152, width: 190, height: 480))
+        try #require(rail.begin())
+        try #require(rail.hover(atY: insideY))
+        #expect(rail.clock.isScheduled)
+        let target = WorkstreamDropTarget(id: rail.anchor, position: .before)
+        #expect(rail.controller.preview == target)
+        let expectedLine = CGRect(x: 30, y: 152, width: 190, height: 2)
+        #expect(WorkstreamRailDragAdapter.previewLine(for: target, in: inside) == expectedLine)
+
+        #expect(!rail.hover(atY: outsideY))
+        #expect(rail.controller.preview == nil)
+        #expect(!rail.clock.isScheduled)
+        #expect(!rail.drop(atY: outsideY))
+        #expect(rail.moves.committed.isEmpty)
+
+        try #require(rail.begin())
+        #expect(rail.drop(atY: insideY))
+        #expect(rail.moves.committed.last == .init(source: rail.source, target: target))
+    }
+
+    /// Starting a tick from the reachable viewport's top instead of the raw
+    /// scroll origin moves the clip down during a stationary upper-edge hold.
+    @Test func stationaryUpperEdgeTickUsesTheRawScrollOrigin() throws {
+        let rail = try Rail(origin: 120, height: 512)
+        rail.clip.viewportForClipBounds = { bounds in
+            CGRect(x: bounds.minX, y: bounds.minY + 32, width: bounds.width, height: bounds.height - 32)
+        }
+        let holdY: CGFloat = 44
+        let geometry = rail.clip.geometry(at: rail.point(atY: holdY))
+        try #require(geometry.scrollOriginY == 120)
+        try #require(geometry.viewport.minY == 152)
+        try #require(geometry.viewport.contains(geometry.pointer))
+        try #require(geometry.pointer.y - geometry.viewport.minY == 12)
+        try #require(rail.clip.maximumOrigin > 145.75)
+
+        try #require(rail.begin())
+        try #require(rail.hover(atY: holdY))
+        let tick = try #require(rail.clock.latest)
+        try #require(tick.isScheduled)
+        tick.fire()
+
+        // The pointer is 12 points inside the 32-point zone, so the step is −6.25.
+        #expect(rail.clip.origin == 113.75)
+        #expect(tick.isScheduled)
+    }
+
     /// D1. A fixed edge zone overlaps on a short viewport. Unbounded scrolling
     /// or the wrong velocity in that viewport misses an asserted origin.
     @Test func shortClipHasDistinctEdgeZonesAndClampsAtBothEnds() throws {
@@ -459,6 +526,7 @@ struct WorkstreamRailDragTests {
         var origin: CGFloat
         var pointer: CGPoint = .zero
         var headers: [WorkstreamID: CGRect]
+        var viewportForClipBounds: (CGRect) -> CGRect = { $0 }
 
         init(origin: CGFloat, height: CGFloat, headers: [WorkstreamID: CGRect]) {
             self.origin = origin
@@ -470,10 +538,12 @@ struct WorkstreamRailDragTests {
 
         func geometry(at eventPoint: CGPoint?) -> WorkstreamRailDragController.Geometry {
             let point = eventPoint ?? pointer
+            let clipBounds = CGRect(x: 20, y: origin, width: 200, height: height)
             return .init(
                 pointer: CGPoint(x: point.x + 20, y: point.y + origin),
-                viewport: CGRect(x: 20, y: origin, width: 200, height: height),
-                headers: headers
+                viewport: viewportForClipBounds(clipBounds),
+                headers: headers,
+                scrollOriginY: origin
             )
         }
 
