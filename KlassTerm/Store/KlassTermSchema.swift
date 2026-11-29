@@ -719,6 +719,21 @@ nonisolated enum KlassTermSchema {
                 """)
         }
 
+        // A marker with no links preserves a deliberate empty selection.
+        migrator.registerMigration("v18_pane_mcp_selection") { db in
+            try db.execute(sql: """
+                CREATE TABLE paneMCPSelection (
+                  paneId TEXT PRIMARY KEY NOT NULL REFERENCES pane(id) ON DELETE CASCADE
+                );
+                CREATE TABLE paneMCPServer (
+                  paneId TEXT NOT NULL REFERENCES paneMCPSelection(paneId) ON DELETE CASCADE,
+                  serverId TEXT NOT NULL REFERENCES mcpServer(id) ON DELETE CASCADE,
+                  PRIMARY KEY (paneId, serverId)
+                );
+                CREATE INDEX idx_paneMCPServer_server ON paneMCPServer(serverId, paneId);
+                """)
+        }
+
         return migrator
     }
 

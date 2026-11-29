@@ -210,11 +210,12 @@ final class WorkstreamRegistry {
     }
 
     func replaceMCPSelection(paneID: PaneID, expected: PaneMCPSelection, selection: PaneMCPSelection) throws {
-        throw PaneMCPSelectionStoreError.stubNotImplemented
+        guard !isReadOnly else { throw WorkstreamRegistryError.readOnly }
+        try store.replaceMCPSelection(paneID: paneID, expected: expected, selection: selection)
     }
 
     func readMCPSelectionImpact(serverID: UUID?) throws -> (customized: Set<PaneID>, assigned: Set<PaneID>) {
-        throw PaneMCPSelectionStoreError.stubNotImplemented
+        try store.readMCPSelectionImpact(serverID: serverID)
     }
 
     private func failClosed(after error: Error) {

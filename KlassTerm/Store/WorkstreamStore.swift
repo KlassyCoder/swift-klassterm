@@ -25,7 +25,6 @@ nonisolated enum PaneMCPSelectionStoreError: Error, Equatable {
     case unsupportedPane
     case invalidSelection
     case selectionTooLarge
-    case stubNotImplemented
 }
 
 /// The persistence seam `WorkstreamRegistry` talks to - never GRDB directly.
@@ -115,10 +114,6 @@ extension WorkstreamStore {
     func insertPane(_ pane: PaneRecord) throws -> WorkstreamStoreSnapshot {
         try insertPane(pane, mcpSelection: .inherited)
     }
-
-    func readMCPSelectionImpact(serverID: UUID?) throws -> (customized: Set<PaneID>, assigned: Set<PaneID>) {
-        throw PaneMCPSelectionStoreError.stubNotImplemented
-    }
 }
 
 /// The one production conformer, wrapping a `DatabaseQueue` already opened
@@ -207,12 +202,17 @@ struct GRDBWorkstreamStore: WorkstreamStore {
     }
 
     func insertPane(_ pane: PaneRecord, mcpSelection: PaneMCPSelection) throws -> WorkstreamStoreSnapshot {
-        guard mcpSelection == .inherited else { throw PaneMCPSelectionStoreError.stubNotImplemented }
-        return try queue.write { db in
+        try queue.write { db in
             let count = try PaneRecord.filter(Column("workstreamId") == pane.workstreamId).fetchCount(db)
             var pane = pane
             pane.ordinal = count
             try pane.insert(db)
+            if case .explicit(let ids) = mcpSelection {
+                guard pane.kind == .terminal, pane.cli.carriesConversation else {
+                    throw PaneMCPSelectionStoreError.unsupportedPane
+                }
+                try Self.insertExplicitMCPSelection(db, paneID: pane.id, serverIDs: ids)
+            }
             do {
                 return try Self.snapshot(db)
             } catch {
@@ -226,11 +226,49 @@ struct GRDBWorkstreamStore: WorkstreamStore {
     }
 
     func readMCPSelection(paneID: PaneID) throws -> PaneMCPSelection {
-        .inherited
+        try queue.read { db in
+            try Self.storedMCPSelection(db, paneID: paneID)
+        }
     }
 
     func replaceMCPSelection(paneID: PaneID, expected: PaneMCPSelection, selection: PaneMCPSelection) throws {
-        throw PaneMCPSelectionStoreError.stubNotImplemented
+        try queue.write { db in
+            // Check raw discriminators because the pane snapshot tolerates unknown values.
+            let supported = try Int.fetchOne(db, sql: """
+                SELECT 1 FROM pane WHERE id = ? AND kind = 'terminal' AND cli IN (?, ?)
+                """, arguments: [paneID, CLIKind.claude.rawValue, CLIKind.codex.rawValue])
+            guard supported != nil else { throw PaneMCPSelectionStoreError.unsupportedPane }
+            let current = try Self.storedMCPSelection(db, paneID: paneID)
+            guard current == expected else { throw PaneMCPSelectionStoreError.stale }
+            guard current != selection else { return }
+
+            if case .explicit = current {
+                try db.execute(sql: "DELETE FROM paneMCPSelection WHERE paneId = ?", arguments: [paneID])
+            }
+            if case .explicit(let ids) = selection {
+                try Self.insertExplicitMCPSelection(db, paneID: paneID, serverIDs: ids)
+            }
+        }
+    }
+
+    func readMCPSelectionImpact(serverID: UUID?) throws -> (customized: Set<PaneID>, assigned: Set<PaneID>) {
+        try queue.read { db in
+            let rows = try Row.fetchAll(db, sql: """
+                SELECT paneId,
+                       instr(paneId, char(0)) > 0 AS containsNUL,
+                       paneId IN (SELECT paneId FROM paneMCPServer WHERE serverId = ?) AS assigned
+                FROM paneMCPSelection
+                """, arguments: [serverID?.uuidString.lowercased()])
+            var customized: Set<PaneID> = []
+            var assigned: Set<PaneID> = []
+            for row in rows {
+                let paneID = PaneID(try Self.decodeMCPSelectionID(row["paneId"], containsNUL: row["containsNUL"]))
+                let isAssigned: Bool = row["assigned"]
+                customized.insert(paneID)
+                if isAssigned { assigned.insert(paneID) }
+            }
+            return (customized, assigned)
+        }
     }
 
     func insertAPIChatPane(pane: PaneRecord, chat: APIChatPaneRecord) throws -> WorkstreamStoreSnapshot {
@@ -368,6 +406,51 @@ struct GRDBWorkstreamStore: WorkstreamStore {
             guard db.changesCount == 1 else {
                 throw WorkstreamStoreError.appStateRowMissing
             }
+        }
+    }
+
+    // MARK: - Pane MCP selections
+
+    private static func storedMCPSelection(_ db: Database, paneID: PaneID) throws -> PaneMCPSelection {
+        let limit = MCPServerLimits.maxServers
+        let rows = try Row.fetchAll(db, sql: """
+            SELECT link.serverId, instr(link.serverId, char(0)) > 0 AS containsNUL
+            FROM paneMCPSelection AS marker
+            LEFT JOIN paneMCPServer AS link ON link.paneId = marker.paneId
+            WHERE marker.paneId = ?
+            LIMIT ?
+            """, arguments: [paneID, limit + 1])
+        guard !rows.isEmpty else { return .inherited }
+        guard rows.count <= limit else { throw PaneMCPSelectionStoreError.selectionTooLarge }
+        var serverIDs: Set<UUID> = []
+        for row in rows {
+            let value: DatabaseValue = row["serverId"]
+            if !value.isNull {
+                serverIDs.insert(try decodeMCPSelectionID(value, containsNUL: row["containsNUL"]))
+            }
+        }
+        return .explicit(serverIDs)
+    }
+
+    private static func decodeMCPSelectionID(_ value: DatabaseValue, containsNUL: Bool) throws -> UUID {
+        // GRDB's TEXT conversion ends at the first NUL.
+        guard !containsNUL, case .string(let text) = value.storage,
+              let id = UUID(uuidString: text), id.uuidString.lowercased() == text else {
+            throw PaneMCPSelectionStoreError.invalidSelection
+        }
+        return id
+    }
+
+    private static func insertExplicitMCPSelection(_ db: Database, paneID: PaneID, serverIDs: Set<UUID>) throws {
+        guard serverIDs.count <= MCPServerLimits.maxServers else {
+            throw PaneMCPSelectionStoreError.selectionTooLarge
+        }
+        try db.execute(sql: "INSERT INTO paneMCPSelection (paneId) VALUES (?)", arguments: [paneID])
+        for id in serverIDs {
+            try db.execute(
+                sql: "INSERT INTO paneMCPServer (paneId, serverId) VALUES (?, ?)",
+                arguments: [paneID, id.uuidString.lowercased()]
+            )
         }
     }
 
