@@ -180,46 +180,8 @@ struct PaneRowView: View {
         (1...9).contains(ordinal) ? "⌘\(ordinal)" : nil
     }
 
-    /// Exhaustive, NO `default:` - CLAUDE.md's cross-cutting rule (and the
-    /// P1 plan's falsifiability property "every pane state is visible to
-    /// the user"): adding a new `PaneSessionState` case with no rail
-    /// rendering must fail to COMPILE, not silently fall through to a
-    /// generic badge. Deliberately a separate switch from
-    /// `PaneSessionState.displayText` rather than reusing it - the point is
-    /// that forgetting to update THIS switch specifically breaks the build,
-    /// independent of whether `displayText` was updated.
-    static func badge(for state: PaneSessionState) -> String {
-        switch state {
-        case .idle:
-            return "Idle"
-        case .awaitingGeometry:
-            return "Starting…"
-        case .running:
-            return "Running"
-        case .terminating(let intent):
-            switch intent {
-            case .close: return "Closing…"
-            case .restart: return "Restarting…"
-            case .stop: return "Stopping…"
-            }
-        case .exited(let rawWaitStatus):
-            return "Exited (\(WaitStatus.describe(rawWaitStatus)))"
-        case .ioError:
-            return "IO error"
-        case .preflightFailed:
-            return "Failed to start"
-        case .closed:
-            return "Closed"
-        case .dormant:
-            return "Not resumed"
-        case .resumeFailed:
-            return "Conversation not found"
-        }
-    }
-
-    /// P3: exhaustive, NO `default:` - the same discipline `badge(for:)`
-    /// above already documents, applied to `PaneAttention` instead of
-    /// `PaneSessionState`. `nil` for `.idle`/`.exited`: they add no
+    /// P3: exhaustive like the `RailPaneStatus` state projector.
+    /// `nil` for `.idle`/`.exited`: they add no
     /// information the state badge above does not already convey (a
     /// `.running` pane with no second badge already reads as ordinary), so
     /// showing a SECOND badge for them would just be noise.

@@ -3337,7 +3337,7 @@ final class PaneWorkspace {
                     ordinal: ordinals[session.id] ?? 0,
                     title: RailRowModel.title(sessionTitle: session.sessionTitle, displayName: session.displayName, suffix: suffix),
                     subtitle: RailRowModel.subtitle(sessionTitle: session.sessionTitle, displayName: session.displayName, suffix: suffix),
-                    stateBadge: PaneRowView.badge(for: session.state),
+                    status: RailPaneStatus(terminalState: session.state),
                     attentionIndicator: RailAttentionIndicator(attention: attention),
                     hookChannelBadge: PaneRowView.hookChannelBadge(for: session.hookChannelState, cli: session.cli),
                     hookChannelTooltip: PaneRowView.hookChannelBadge(for: session.hookChannelState, cli: session.cli) == nil ? nil : PaneRowView.attentionUnavailableTooltip(for: session.hookChannelState),
@@ -3350,17 +3350,6 @@ final class PaneWorkspace {
                 )
                 }
                 if let chat = apiChatPanes[record.id] {
-                let badge: String
-                switch chat.state {
-                case .ready: badge = chat.hasUnseenReply ? "Reply ready" : "Ready"
-                case .preparing: badge = "Preparing…"
-                case .sending: badge = "Sending…"
-                case .failed: badge = "Failed"
-                case .interrupted: badge = "Interrupted"
-                case .unsavedResponse: badge = "Not saved"
-                case .unavailable: badge = "Unavailable"
-                case .closed: badge = "Closed"
-                }
                 // Q1: a chat row shows the same Working indicator while a
                 // request is being prepared or is in flight.
                 let chatIndicator: RailAttentionIndicator?
@@ -3368,9 +3357,9 @@ final class PaneWorkspace {
                 case .preparing, .sending: chatIndicator = .working
                 default: chatIndicator = nil
                 }
-                    return RailRowModel(id: record.id, ordinal: ordinals[record.id] ?? 0, title: record.displayName + suffix, subtitle: nil, stateBadge: badge, attentionIndicator: chatIndicator, hookChannelBadge: nil, hookChannelTooltip: nil, needsYouAvailabilityBadge: nil, branch: nil, isMissing: false, isSelected: record.id == presentedID, kindSymbol: "bubble.left.and.bubble.right")
+                    return RailRowModel(id: record.id, ordinal: ordinals[record.id] ?? 0, title: record.displayName + suffix, subtitle: nil, status: RailPaneStatus(chatState: chat.state, hasUnseenReply: chat.hasUnseenReply), attentionIndicator: chatIndicator, hookChannelBadge: nil, hookChannelTooltip: nil, needsYouAvailabilityBadge: nil, branch: nil, isMissing: false, isSelected: record.id == presentedID, kindSymbol: "bubble.left.and.bubble.right")
                 }
-                return RailRowModel(id: record.id, ordinal: ordinals[record.id] ?? 0, title: record.displayName + suffix, subtitle: nil, stateBadge: "Unavailable", attentionIndicator: nil, hookChannelBadge: nil, hookChannelTooltip: nil, needsYouAvailabilityBadge: nil, branch: nil, isMissing: false, isSelected: record.id == presentedID, kindSymbol: "exclamationmark.triangle")
+                return RailRowModel(id: record.id, ordinal: ordinals[record.id] ?? 0, title: record.displayName + suffix, subtitle: nil, status: .unavailable, attentionIndicator: nil, hookChannelBadge: nil, hookChannelTooltip: nil, needsYouAvailabilityBadge: nil, branch: nil, isMissing: false, isSelected: record.id == presentedID, kindSymbol: "exclamationmark.triangle")
             }
             return RailSectionModel(
                 id: workstream.id,

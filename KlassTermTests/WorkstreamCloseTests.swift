@@ -1105,7 +1105,7 @@ struct WorkstreamCloseTests {
     /// Production edit that makes this fail: reuse "Closing…" for `.stop`.
     @Test func aStoppingPaneReadsStopping() {
         #expect(PaneSessionState.terminating(intent: .stop).displayText == "Stopping\u{2026}")
-        #expect(PaneRowView.badge(for: .terminating(intent: .stop)) == "Stopping\u{2026}")
+        #expect(RailPaneStatus(terminalState: .terminating(intent: .stop)).text == "Stopping\u{2026}")
     }
 
     // MARK: - C20, C21: the reopen list

@@ -129,6 +129,67 @@ struct RailSectionModel: Equatable, Identifiable {
     }
 }
 
+struct RailPaneStatus: Equatable {
+    nonisolated enum Tint: Equatable, Sendable {
+        case green, yellow, red, gray
+        case unclassified
+    }
+
+    let text: String
+    let tint: Tint
+
+    static let unavailable = RailPaneStatus(text: "Unavailable", tint: .unclassified)
+
+    private init(text: String, tint: Tint) {
+        self.text = text
+        self.tint = tint
+    }
+
+    init(terminalState: PaneSessionState) {
+        tint = .unclassified
+        switch terminalState {
+        case .idle:
+            text = "Idle"
+        case .awaitingGeometry:
+            text = "Starting…"
+        case .running:
+            text = "Running"
+        case .terminating(let intent):
+            switch intent {
+            case .close: text = "Closing…"
+            case .restart: text = "Restarting…"
+            case .stop: text = "Stopping…"
+            }
+        case .exited(let rawWaitStatus):
+            text = "Exited (\(WaitStatus.describe(rawWaitStatus)))"
+        case .ioError:
+            text = "IO error"
+        case .preflightFailed:
+            text = "Failed to start"
+        case .closed:
+            text = "Closed"
+        case .dormant:
+            text = "Not resumed"
+        case .resumeFailed:
+            text = "Conversation not found"
+        }
+    }
+
+    init(chatState: APIChatSessionState, hasUnseenReply: Bool) {
+        tint = .unclassified
+        switch chatState {
+        case .ready: text = hasUnseenReply ? "Reply ready" : "Ready"
+        case .preparing: text = "Preparing…"
+        case .sending: text = "Sending…"
+        case .failed: text = "Failed"
+        case .interrupted: text = "Interrupted"
+        case .unsavedResponse: text = "Not saved"
+        case .unavailable: text = Self.unavailable.text
+        case .closed: text = "Closed"
+        }
+    }
+}
+
 struct RailRowModel: Equatable, Identifiable {
     let id: PaneID
     /// This window's Cmd-1...Cmd-9 ordinal, or 0 when the pane holds none
@@ -140,7 +201,8 @@ struct RailRowModel: Equatable, Identifiable {
     /// The display name beneath the title, only when a session title is
     /// shown above it.
     let subtitle: String?
-    let stateBadge: String
+    let status: RailPaneStatus
+    var stateBadge: String { status.text }
     /// Background Agent Attention (2026-09-25): the one indicator the row's
     /// badge slot shows, if any. The four names below are derived from it.
     let attentionIndicator: RailAttentionIndicator?

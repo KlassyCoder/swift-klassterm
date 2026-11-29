@@ -23,6 +23,13 @@ struct RailModelTests {
                 projects: projects
             )
         )
+        return try makeWorkspace(projectStore: projectStore, workstreamStore: workstreamStore)
+    }
+
+    private func makeWorkspace(
+        projectStore: StubProjectRegistryStore,
+        workstreamStore: FakeWorkstreamStore
+    ) throws -> PaneWorkspace {
         let workspace = try PaneWorkspace(
             registryStore: projectStore,
             workstreamStore: workstreamStore,
@@ -151,6 +158,40 @@ struct RailModelTests {
         #expect(blockedRow.branch == "feature/rail")
     }
 
+    /// S1. Using one status for every terminal row or deriving the tint
+    /// from attention instead of the terminal state fails.
+    @Test func railProjectsRunningAndRestoredDormantTerminalStatus() throws {
+        let store = FakeWorkstreamStore()
+        let workstream = try store.createWorkstream(name: "Terminal status")
+        let saved = PaneRecord(
+            workstreamId: workstream.id,
+            projectId: nil,
+            folderPath: F.makeTempDirectory(),
+            displayName: "Saved terminal",
+            cli: .claude,
+            ordinal: 0
+        )
+        try store.insertPane(saved)
+        let workspace = try F.makeWorkspace(workstreamStore: store)
+        workspace.loadPersistedState()
+        let window = F.openWindow(workspace, hosting: [workstream.id], key: true)
+        let running = try F.openRunningPane(workspace, "Running terminal", in: workstream.id)
+        try F.raise(running, promptID: "terminal-status")
+        let restored = try #require(workspace.panes.first { $0.id == saved.id })
+        try #require(restored.state == .dormant, "premise: the saved terminal was restored dormant")
+        try #require(running.state == .running, "premise: raised attention leaves the child running")
+
+        let projectedRows = rows(workspace.railModel(inWindow: window))
+        let runningRow = try #require(projectedRows.first { $0.id == running.id })
+        let dormantRow = try #require(projectedRows.first { $0.id == saved.id })
+        #expect(runningRow.status.text == "Running")
+        #expect(runningRow.status.tint == .green)
+        #expect(runningRow.attentionBadge == "Needs you")
+        #expect(dormantRow.status.text == "Not resumed")
+        #expect(dormantRow.status.tint == .gray)
+        #expect(dormantRow.attentionBadge == nil)
+    }
+
     /// **The working indicator and the interrupt keystroke (2026-09-24,
     /// badge half rewritten 2026-09-25).** A mid-turn pane's row carries
     /// `isWorking` and, since Background Agent Attention decision 3, the
@@ -275,14 +316,12 @@ struct RailModelTests {
         source.range(of: #"\bList\s*\([^)]*selection\s*:"#, options: .regularExpression) != nil
     }
 
-    /// **R2/R6, rail projection.** Project choices are built once in
-    /// registry order, duplicate display names remain distinguishable by
-    /// their independently supplied paths, and the hosted section carries
-    /// its current default UUID.
+    /// **R2/R6, rail projection characterization.** Projects with equal
+    /// display names retain registry order and include their own paths.
+    /// The hosted section carries its current default UUID.
     ///
     /// Production edit that makes this fail: leave the rail stub's empty
-    /// choices/nil default, sort choices by name, omit the path, or rebuild
-    /// choices inside each section.
+    /// choices/nil default, change tie order, or omit the path.
     @Test func railModelCarriesOrderedProjectChoicesAndTheSectionDefault() throws {
         let first = ProjectRecord(folderPath: "/tmp/project-choice-a", displayName: "App")
         let second = ProjectRecord(folderPath: "/tmp/project-choice-b", displayName: "App")
@@ -301,6 +340,129 @@ struct RailModelTests {
         ])
         let section = try #require(model.sections.first, "the hosted workstream produced no section")
         #expect(section.defaultProjectID == first.id)
+    }
+
+    /// P1. Keeping registry order, comparing lexically or case-sensitively,
+    /// or sorting by folder path yields a different order. The default
+    /// remains the same UUID even after it changes menu position.
+    @Test func railSortsProjectChoicesByDisplayNameIgnoringCaseAndComparingNumbers() throws {
+        let ten = ProjectRecord(folderPath: "/tmp/project-path-b", displayName: "Project 10")
+        let two = ProjectRecord(folderPath: "/tmp/project-path-d", displayName: "project 2")
+        let zeta = ProjectRecord(folderPath: "/tmp/project-path-a", displayName: "Zeta")
+        let alpha = ProjectRecord(folderPath: "/tmp/project-path-e", displayName: "alpha")
+        let upperTwo = ProjectRecord(folderPath: "/tmp/project-path-c", displayName: "PROJECT 2")
+        let projectStore = StubProjectRegistryStore(
+            snapshot: ProjectRegistrySnapshot(
+                schemaVersion: ProjectRegistrySnapshot.supportedSchemaVersion,
+                projects: [ten, two, zeta, alpha, upperTwo]
+            )
+        )
+        let store = FakeWorkstreamStore()
+        let workspace = try makeWorkspace(projectStore: projectStore, workstreamStore: store)
+        let workstream = try F.createWorkstream(workspace, "Project menu")
+        try store.setDefaultProject(workstreamID: workstream, projectID: ten.id)
+        workspace.workstreams.load()
+        let window = F.openWindow(workspace, hosting: [workstream])
+        try #require(workspace.registry.projects.map(\.id) == [ten.id, two.id, zeta.id, alpha.id, upperTwo.id],
+                     "premise: registry order differs from name and path order")
+        try #require(workspace.workstreams.defaultProjectID(for: workstream) == ten.id)
+
+        let model = workspace.railModel(inWindow: window)
+        #expect(model.projectChoices.map(\.id) == [alpha.id, two.id, upperTwo.id, ten.id, zeta.id])
+        #expect(model.projectChoices.map(\.title) == [
+            "alpha - /tmp/project-path-e",
+            "project 2 - /tmp/project-path-d",
+            "PROJECT 2 - /tmp/project-path-c",
+            "Project 10 - /tmp/project-path-b",
+            "Zeta - /tmp/project-path-a",
+        ])
+        let section = try #require(model.sections.first { $0.id == workstream })
+        #expect(section.defaultProjectID == ten.id)
+
+        // Both tie orders distinguish case folding from a consistent
+        // upper-first or lower-first collation.
+        try projectStore.save(ProjectRegistrySnapshot(
+            schemaVersion: ProjectRegistrySnapshot.supportedSchemaVersion,
+            projects: [ten, upperTwo, zeta, alpha, two]
+        ))
+        workspace.registry.load()
+        try #require(workspace.registry.projects.map(\.id) == [ten.id, upperTwo.id, zeta.id, alpha.id, two.id],
+                     "premise: the registry now returns the opposite case tie order")
+        #expect(workspace.railModel(inWindow: window).projectChoices.map(\.id) == [
+            alpha.id, upperTwo.id, two.id, ten.id, zeta.id,
+        ])
+    }
+
+    /// P2. Caching by project count or UUIDs leaves a stale order after
+    /// the rename and a stale title after the folder edit. Keeping a cached
+    /// default after deletion leaves a check for a missing entry.
+    @Test func railRebuildsProjectChoicesAfterProjectEditsDeletionAndRestore() throws {
+        let edited = ProjectRecord(folderPath: "/tmp/project-menu-original", displayName: "Alpha")
+        let stable = ProjectRecord(folderPath: "/tmp/project-menu-stable", displayName: "Middle")
+        let stableChoice = WorkstreamProjectChoice(id: stable.id, title: "Middle - /tmp/project-menu-stable")
+        let projectStore = StubProjectRegistryStore(
+            snapshot: ProjectRegistrySnapshot(
+                schemaVersion: ProjectRegistrySnapshot.supportedSchemaVersion,
+                projects: [edited, stable]
+            )
+        )
+        let store = FakeWorkstreamStore()
+        let workspace = try makeWorkspace(projectStore: projectStore, workstreamStore: store)
+        let workstream = try F.createWorkstream(workspace, "Project menu")
+        try store.setDefaultProject(workstreamID: workstream, projectID: edited.id)
+        workspace.workstreams.load()
+        let window = F.openWindow(workspace, hosting: [workstream])
+
+        let before = workspace.railModel(inWindow: window)
+        #expect(before.projectChoices == [
+            WorkstreamProjectChoice(id: edited.id, title: "Alpha - /tmp/project-menu-original"),
+            stableChoice,
+        ])
+        let initialSection = try #require(before.sections.first { $0.id == workstream })
+        #expect(initialSection.defaultProjectID == edited.id)
+
+        let rename = workspace.renameProject(id: edited.id, to: "Zulu")
+        try #require(rename == .applied, "premise: the rename applied")
+        try #require(workspace.registry.projects.map(\.id) == [edited.id, stable.id],
+                     "premise: the rename kept the same IDs and registry order")
+        let renamed = workspace.railModel(inWindow: window)
+        #expect(renamed.projectChoices == [
+            stableChoice,
+            WorkstreamProjectChoice(id: edited.id, title: "Zulu - /tmp/project-menu-original"),
+        ])
+        let renamedSection = try #require(renamed.sections.first { $0.id == workstream })
+        #expect(renamedSection.defaultProjectID == edited.id)
+
+        let movedPath = URL(fileURLWithPath: F.makeTempDirectory()).standardizedFileURL.path
+        let move = workspace.changeProjectFolder(id: edited.id, to: movedPath)
+        try #require(move == .applied, "premise: the folder change applied")
+        try #require(workspace.registry.record(id: edited.id)?.folderPath == movedPath,
+                     "premise: the registry now holds the new path")
+        let moved = workspace.railModel(inWindow: window)
+        #expect(moved.projectChoices.map(\.id) == [stable.id, edited.id])
+        #expect(moved.projectChoices.first { $0.id == edited.id }?.title == "Zulu - \(movedPath)")
+
+        let deletion = workspace.deleteProject(id: edited.id)
+        try #require(deletion == .applied, "premise: deletion applied")
+        try #require(workspace.registry.record(id: edited.id) == nil)
+        let deleted = workspace.railModel(inWindow: window)
+        #expect(deleted.projectChoices == [stableChoice])
+        let deletedSection = try #require(deleted.sections.first { $0.id == workstream })
+        #expect(deletedSection.defaultProjectID == nil)
+
+        var restored = edited
+        restored.displayName = "Beta"
+        restored.folderPath = "/tmp/project-menu-restored"
+        try projectStore.save(ProjectRegistrySnapshot(
+            schemaVersion: ProjectRegistrySnapshot.supportedSchemaVersion,
+            projects: [stable, restored]
+        ))
+        workspace.registry.load()
+        try #require(workspace.registry.projects == [stable, restored], "premise: the restored catalog loaded")
+        #expect(workspace.railModel(inWindow: window).projectChoices == [
+            WorkstreamProjectChoice(id: edited.id, title: "Beta - /tmp/project-menu-restored"),
+            stableChoice,
+        ])
     }
 
     /// **R6.** Because choices resolve the registered project at model
