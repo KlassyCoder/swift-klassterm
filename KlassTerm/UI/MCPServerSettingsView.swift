@@ -419,13 +419,13 @@ final class MCPServerSettingsModel {
 
     @ObservationIgnored private let projects: ProjectRegistry
     @ObservationIgnored private let workstreams: WorkstreamRegistry
-    @ObservationIgnored private let affectedRunningPaneIDs: (MCPServerScope) -> Set<PaneID>
+    @ObservationIgnored private let affectedRunningPaneIDs: (MCPServerScope, UUID?) -> Set<PaneID>?
 
     init(
         registry: MCPServerRegistry,
         projects: ProjectRegistry,
         workstreams: WorkstreamRegistry,
-        affectedRunningPaneIDs: @escaping (MCPServerScope) -> Set<PaneID>
+        affectedRunningPaneIDs: @escaping (MCPServerScope, UUID?) -> Set<PaneID>?
     ) {
         self.registry = registry
         self.projects = projects
@@ -575,9 +575,9 @@ final class MCPServerSettingsModel {
         let oldScope = editor.existingServerID.flatMap { id in registry.servers.first(where: { $0.id == id })?.scope }
         guard case .saved(let record) = editor.save() else { return }
         self.editor = nil
-        var affected = affectedRunningPaneIDs(record.scope)
+        var affected = affectedRunningPaneIDs(record.scope, nil) ?? []
         if let oldScope, oldScope != record.scope {
-            affected.formUnion(affectedRunningPaneIDs(oldScope))
+            affected.formUnion(affectedRunningPaneIDs(oldScope, nil) ?? [])
         }
         message = restartMessage(prefix: "Saved \(record.name).", affectedCount: affected.count)
     }
@@ -589,7 +589,7 @@ final class MCPServerSettingsModel {
         let outcome = registry.setEnabled(id: id, enabled)
         switch outcome {
         case .saved(let record):
-            let affected = affectedRunningPaneIDs(record.scope)
+            let affected = affectedRunningPaneIDs(record.scope, nil) ?? []
             let verb = enabled ? "Enabled" : "Disabled"
             message = restartMessage(prefix: "\(verb) \(record.name).", affectedCount: affected.count)
         case .savedWithoutSecrets:
@@ -616,7 +616,7 @@ final class MCPServerSettingsModel {
         guard let scope = registry.servers.first(where: { $0.id == id })?.scope else { return }
         switch registry.remove(id: id) {
         case .saved(let record):
-            let affected = affectedRunningPaneIDs(scope)
+            let affected = affectedRunningPaneIDs(scope, nil) ?? []
             message = restartMessage(prefix: "Deleted \(record.name).", affectedCount: affected.count)
         case .savedWithoutSecrets:
             break
@@ -662,7 +662,7 @@ struct MCPServerSettingsView: View {
     let registry: MCPServerRegistry
     let projects: ProjectRegistry
     let workstreams: WorkstreamRegistry
-    let affectedRunningPaneIDs: (MCPServerScope) -> Set<PaneID>
+    let affectedRunningPaneIDs: (MCPServerScope, UUID?) -> Set<PaneID>?
 
     @State private var settings: MCPServerSettingsModel
 
@@ -670,7 +670,7 @@ struct MCPServerSettingsView: View {
         registry: MCPServerRegistry,
         projects: ProjectRegistry,
         workstreams: WorkstreamRegistry,
-        affectedRunningPaneIDs: @escaping (MCPServerScope) -> Set<PaneID>
+        affectedRunningPaneIDs: @escaping (MCPServerScope, UUID?) -> Set<PaneID>?
     ) {
         self.registry = registry
         self.projects = projects

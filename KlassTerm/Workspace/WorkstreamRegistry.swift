@@ -213,6 +213,10 @@ final class WorkstreamRegistry {
         throw PaneMCPSelectionStoreError.stubNotImplemented
     }
 
+    func readMCPSelectionImpact(serverID: UUID?) throws -> (customized: Set<PaneID>, assigned: Set<PaneID>) {
+        throw PaneMCPSelectionStoreError.stubNotImplemented
+    }
+
     private func failClosed(after error: Error) {
         workstreams = []
         panesByWorkstream = [:]

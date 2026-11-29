@@ -81,7 +81,7 @@ struct KlassTermApp: App {
                 },
                 mcpServers: appDelegate.workspace.mcpServers,
                 workstreams: appDelegate.workspace.workstreams,
-                affectedRunningMCPPaneIDs: { scope in
+                affectedRunningMCPPaneIDs: { scope, _ in
                     appDelegate.workspace.mcpServers.affectedRunningPaneIDs(scope: scope, livePanes: appDelegate.workspace.panes)
                 },
                 messages: appDelegate.workspace.messages,

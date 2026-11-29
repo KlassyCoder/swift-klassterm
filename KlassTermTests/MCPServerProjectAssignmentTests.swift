@@ -347,7 +347,7 @@ struct MCPServerProjectAssignmentTests {
     private func settingsModel(_ r: Rig, _ projects: ProjectRegistry) -> MCPServerSettingsModel {
         let workstreams = WorkstreamRegistry(store: FakeWorkstreamStore())
         workstreams.load()
-        return MCPServerSettingsModel(registry: r.registry, projects: projects, workstreams: workstreams, affectedRunningPaneIDs: { _ in [] })
+        return MCPServerSettingsModel(registry: r.registry, projects: projects, workstreams: workstreams, affectedRunningPaneIDs: { _, _ in [] })
     }
 
     /// P18, SP8 (fixture 6.1). The Settings editor opened on X `{B}`; the

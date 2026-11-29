@@ -51,6 +51,7 @@ final class PaneWorkspace {
 
     /// Per-pane settings, read live for each Codex spawn.
     let codexAutoCompactionStore: any CodexAutoCompactionStore
+    @ObservationIgnored let sessionMCPRestartPreference: SessionMCPRestartPreference?
 
     /// P4: the worktree lifecycle's teardown-record store - `WorktreesSheet`'s
     /// source, and what `WorktreeTeardownCoordinator`/`WorktreeReconciler`
@@ -715,7 +716,8 @@ final class PaneWorkspace {
         // Native Codex peer wake; tests opt in with a recording runner.
         codexPeerQueueRunner: (@MainActor @Sendable (CodexPeerQueueRequest) async -> CodexPeerQueueOutcome)? = nil,
         codexPeerQueueTerminationScope: ProcessRunner.TerminationScope = ProcessRunner.TerminationScope(),
-        codexAutoCompactionStore: (any CodexAutoCompactionStore)? = nil
+        codexAutoCompactionStore: (any CodexAutoCompactionStore)? = nil,
+        sessionMCPRestartPreference: SessionMCPRestartPreference? = nil
     ) {
         // P-5 (2026-09-20 Flaky Suite Repair): computed once, ahead of
         // `registry`'s own construction, so `ProjectRegistry` and this
@@ -856,6 +858,7 @@ final class PaneWorkspace {
         self.mcpServers = MCPServerRegistry(store: resolvedMCPServerStore, secureStore: resolvedMCPSecureStore, isReadOnly: database.isReadOnly)
         self.codexConfigReader = codexConfigReader
         self.mcpHomeDirectory = mcpHomeDirectory
+        self.sessionMCPRestartPreference = sessionMCPRestartPreference
         self.apiChatStore = apiChatStore ?? GRDBAPIChatStore(queue: database.queue, isReadOnly: database.isReadOnly)
         self.apiChatClient = APIChatClient(
             transport: apiChatTransport ?? BoundedURLSessionChatTransport(),

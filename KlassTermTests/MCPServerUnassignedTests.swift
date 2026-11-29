@@ -320,7 +320,7 @@ struct MCPServerUnassignedTests {
         projects.load()
         let workstreams = WorkstreamRegistry(store: FakeWorkstreamStore())
         workstreams.load()
-        let settings = MCPServerSettingsModel(registry: r.registry, projects: projects, workstreams: workstreams, affectedRunningPaneIDs: { _ in [] })
+        let settings = MCPServerSettingsModel(registry: r.registry, projects: projects, workstreams: workstreams, affectedRunningPaneIDs: { _, _ in [] })
         settings.presentEdit(id: i.x)
         let editor = try #require(settings.editor)
         try #require(editor.selectedProjectIDs == [i.a])

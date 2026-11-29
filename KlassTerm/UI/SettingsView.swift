@@ -36,7 +36,7 @@ struct SettingsView: View {
     /// MCP Server Definitions (plan section 5.11).
     let mcpServers: MCPServerRegistry
     let workstreams: WorkstreamRegistry
-    let affectedRunningMCPPaneIDs: (MCPServerScope) -> Set<PaneID>
+    let affectedRunningMCPPaneIDs: (MCPServerScope, UUID?) -> Set<PaneID>?
     /// Auto-Deliver Default Setting (plan step 6): the message center and
     /// the one write route for the global default, as values, so this file
     /// never touches the workspace (SP-AD8).

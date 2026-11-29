@@ -32,7 +32,7 @@ struct MCPServerSettingsModelTests {
         projectRegistry.load()
         let workstreams = WorkstreamRegistry(store: FakeWorkstreamStore())
         workstreams.load()
-        let settings = MCPServerSettingsModel(registry: registry, projects: projectRegistry, workstreams: workstreams, affectedRunningPaneIDs: { _ in affected })
+        let settings = MCPServerSettingsModel(registry: registry, projects: projectRegistry, workstreams: workstreams, affectedRunningPaneIDs: { _, _ in affected })
         return Fixture(settings: settings, registry: registry, store: store, projects: projectRegistry, workstreams: workstreams)
     }
 
@@ -156,7 +156,7 @@ struct MCPServerSettingsModelTests {
         let x = X.stdio("x", scope: .project(project.id))
         store.seed(x)
         registry.load()
-        let settings = MCPServerSettingsModel(registry: registry, projects: projects, workstreams: workstreams, affectedRunningPaneIDs: { scope in
+        let settings = MCPServerSettingsModel(registry: registry, projects: projects, workstreams: workstreams, affectedRunningPaneIDs: { scope, _ in
             switch scope {
             case .projects(let ids) where ids == [project.id]: return [inProject]
             case .workstream(let id) where id == workstream: return [inWorkstream]
@@ -325,7 +325,7 @@ struct MCPServerSettingsModelTests {
             mcpSecureValueStore: FakeSecureValueStore()
         )
         workspace.loadPersistedState()
-        let settings = MCPServerSettingsModel(registry: workspace.mcpServers, projects: workspace.registry, workstreams: workspace.workstreams, affectedRunningPaneIDs: { _ in [] })
+        let settings = MCPServerSettingsModel(registry: workspace.mcpServers, projects: workspace.registry, workstreams: workspace.workstreams, affectedRunningPaneIDs: { _, _ in [] })
         try #require(settings.scopeChoices.contains { $0.scope == .project(project.id) }, "premise: the project is offered as a scope")
 
         settings.presentAdd()
@@ -378,7 +378,7 @@ struct MCPServerSettingsModelTests {
         registry.load()
         let projects = ProjectRegistry(store: StubProjectRegistryStore())
         let workstreams = WorkstreamRegistry(store: FakeWorkstreamStore())
-        let settings = MCPServerSettingsModel(registry: registry, projects: projects, workstreams: workstreams, affectedRunningPaneIDs: { _ in [] })
+        let settings = MCPServerSettingsModel(registry: registry, projects: projects, workstreams: workstreams, affectedRunningPaneIDs: { _, _ in [] })
 
         settings.presentAdd()
         let editor = try #require(settings.editor, "presentAdd presented nothing")
@@ -438,7 +438,7 @@ struct MCPServerSettingsModelTests {
         let secure = ScriptedMCPSecureStore()
         let registry = MCPServerRegistry(store: store, secureStore: secure, isReadOnly: false)
         registry.load()
-        let settings = MCPServerSettingsModel(registry: registry, projects: ProjectRegistry(store: StubProjectRegistryStore()), workstreams: WorkstreamRegistry(store: FakeWorkstreamStore()), affectedRunningPaneIDs: { _ in [] })
+        let settings = MCPServerSettingsModel(registry: registry, projects: ProjectRegistry(store: StubProjectRegistryStore()), workstreams: WorkstreamRegistry(store: FakeWorkstreamStore()), affectedRunningPaneIDs: { _, _ in [] })
 
         settings.presentAdd()
         let editor = try #require(settings.editor, "presentAdd presented nothing")
@@ -521,7 +521,7 @@ struct MCPServerSettingsModelTests {
         let secure = ScriptedMCPSecureStore()
         let registry = MCPServerRegistry(store: store, secureStore: secure, isReadOnly: false)
         registry.load()
-        let settings = MCPServerSettingsModel(registry: registry, projects: ProjectRegistry(store: StubProjectRegistryStore()), workstreams: WorkstreamRegistry(store: FakeWorkstreamStore()), affectedRunningPaneIDs: { _ in [] })
+        let settings = MCPServerSettingsModel(registry: registry, projects: ProjectRegistry(store: StubProjectRegistryStore()), workstreams: WorkstreamRegistry(store: FakeWorkstreamStore()), affectedRunningPaneIDs: { _, _ in [] })
 
         settings.presentAdd()
         let editor = try #require(settings.editor, "presentAdd presented nothing")

@@ -35,4 +35,23 @@ extension PaneWorkspace {
     ) -> Result<PaneID, PaneMCPSelectionError> {
         .failure(.chooserStub)
     }
+
+    func beginSessionMCPEdit(
+        paneID: PaneID,
+        inWindow windowID: WindowID
+    ) -> Result<SessionMCPEditTarget, PaneMCPSelectionError> {
+        .failure(.editorStub)
+    }
+
+    func applySessionMCPSelection(
+        _ target: SessionMCPEditTarget,
+        draft: SessionMCPSelectionDraft,
+        authorization: SessionMCPRestartAuthorization
+    ) -> Result<SessionMCPEditOutcome, PaneMCPSelectionError> {
+        .failure(.editorStub)
+    }
+
+    func affectedRunningMCPPaneIDs(scope: MCPServerScope, serverID: UUID?) -> Set<PaneID>? {
+        nil
+    }
 }

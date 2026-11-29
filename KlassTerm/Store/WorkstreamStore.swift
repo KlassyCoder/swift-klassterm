@@ -66,6 +66,7 @@ protocol WorkstreamStore {
     func insertPane(_ pane: PaneRecord, mcpSelection: PaneMCPSelection) throws -> WorkstreamStoreSnapshot
     func readMCPSelection(paneID: PaneID) throws -> PaneMCPSelection
     func replaceMCPSelection(paneID: PaneID, expected: PaneMCPSelection, selection: PaneMCPSelection) throws
+    func readMCPSelectionImpact(serverID: UUID?) throws -> (customized: Set<PaneID>, assigned: Set<PaneID>)
     /// The child row and authoritative snapshot join the same transaction.
     func insertAPIChatPane(pane: PaneRecord, chat: APIChatPaneRecord) throws -> WorkstreamStoreSnapshot
     /// Deletes the pane row and densely renumbers the SURVIVING panes in the
@@ -113,6 +114,10 @@ protocol WorkstreamStore {
 extension WorkstreamStore {
     func insertPane(_ pane: PaneRecord) throws -> WorkstreamStoreSnapshot {
         try insertPane(pane, mcpSelection: .inherited)
+    }
+
+    func readMCPSelectionImpact(serverID: UUID?) throws -> (customized: Set<PaneID>, assigned: Set<PaneID>) {
+        throw PaneMCPSelectionStoreError.stubNotImplemented
     }
 }
 

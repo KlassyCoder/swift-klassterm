@@ -58,7 +58,7 @@ struct MCPServerMultiProjectTests {
         let (r, store) = registry([initial])
         let projects = ProjectRegistry(store: StubProjectRegistryStore(snapshot: ProjectRegistrySnapshot(schemaVersion: ProjectRegistrySnapshot.supportedSchemaVersion, projects: [])))
         projects.load()
-        let settings = MCPServerSettingsModel(registry: r, projects: projects, workstreams: w, affectedRunningPaneIDs: { _ in [] })
+        let settings = MCPServerSettingsModel(registry: r, projects: projects, workstreams: w, affectedRunningPaneIDs: { _, _ in [] })
         settings.presentEdit(id: initial.id)
         let editor = try #require(settings.editor)
         try #require(!editor.isClosed && editor.draft.scope == .workstream(second.id))
@@ -316,7 +316,7 @@ struct MCPServerMultiProjectTests {
         let (r, _) = registry([X.stdio("x", scope: .projects([i.a, i.b]), id: i.server)])
         let workstreams = WorkstreamRegistry(store: FakeWorkstreamStore())
         workstreams.load()
-        let settings = MCPServerSettingsModel(registry: r, projects: projects, workstreams: workstreams, affectedRunningPaneIDs: { _ in [] })
+        let settings = MCPServerSettingsModel(registry: r, projects: projects, workstreams: workstreams, affectedRunningPaneIDs: { _, _ in [] })
         settings.presentEdit(id: i.server)
         let editor = try #require(settings.editor)
         try #require(projects.projects.count == 2 && editor.selectedProjectIDs == [i.a, i.b])
@@ -422,7 +422,7 @@ struct MCPServerMultiProjectTests {
         let w = WorkstreamRegistry(store: FakeWorkstreamStore())
         w.load()
         let pa = PaneID(), pb = PaneID(), pc = PaneID()
-        let settings = MCPServerSettingsModel(registry: r, projects: projects, workstreams: w, affectedRunningPaneIDs: { scope in
+        let settings = MCPServerSettingsModel(registry: r, projects: projects, workstreams: w, affectedRunningPaneIDs: { scope, _ in
             guard case .projects(let ids) = scope else { return [] }
             var panes: Set<PaneID> = []
             if ids.contains(i.a) { panes.insert(pa) }

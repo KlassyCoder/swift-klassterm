@@ -141,7 +141,7 @@ struct ProjectSettingsModelTests {
         }
 
         func settingsModel() -> MCPServerSettingsModel {
-            MCPServerSettingsModel(registry: mcp, projects: projects, workstreams: workstreams, affectedRunningPaneIDs: { _ in [] })
+            MCPServerSettingsModel(registry: mcp, projects: projects, workstreams: workstreams, affectedRunningPaneIDs: { _, _ in [] })
         }
     }
 

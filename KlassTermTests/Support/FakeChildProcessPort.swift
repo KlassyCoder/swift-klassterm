@@ -106,6 +106,7 @@ final class FakeChildProcessPort: ChildProcessPort {
     /// observable. See `PaneWorkspaceTests`'s quit-sweep discriminator test
     /// for the one caller.
     var terminatesAfterSignal: TimeInterval?
+    var onSignal: ((Int32) -> Void)?
 
     /// Records `(signal, generation)`. By default DELIBERATELY does not
     /// flip `isRunning` to false - this is what makes the fake act as a
@@ -133,6 +134,7 @@ final class FakeChildProcessPort: ChildProcessPort {
     @discardableResult
     func signalProcessGroup(_ signal: Int32) -> Int32 {
         signals.append((signal: signal, generation: currentGeneration))
+        onSignal?(signal)
         if signal == SIGTERM, let terminatesAfterSignal {
             let timer = Timer(timeInterval: terminatesAfterSignal, repeats: false) { [weak self] _ in
                 // The closure runs on whichever run loop/mode the timer was

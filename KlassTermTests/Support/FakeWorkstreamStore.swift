@@ -62,6 +62,7 @@ final class FakeWorkstreamStore: WorkstreamStore {
     private(set) var reorderWorkstreamsCallCount = 0
     private(set) var setDefaultProjectCallCount = 0
     private(set) var apiChatPanes: [PaneID: APIChatPaneRecord] = [:]
+    private var explicitMCPSelections: [PaneID: Set<UUID>] = [:]
 
     /// Pane Actions slice 5: every SUCCESSFUL `updatePaneSessionID` write,
     /// in order, so a test can assert exactly which ids were adopted.
@@ -110,6 +111,9 @@ final class FakeWorkstreamStore: WorkstreamStore {
         deleteWorkstreamCallCount += 1
         if let deleteWorkstreamError { throw deleteWorkstreamError }
         workstreams.removeAll { $0.id == id }
+        for pane in panes where pane.workstreamId == id {
+            explicitMCPSelections.removeValue(forKey: pane.id)
+        }
         panes.removeAll { $0.workstreamId == id }
         defaultProjectIDs[id] = nil
         renumberWorkstreams()
@@ -155,9 +159,10 @@ final class FakeWorkstreamStore: WorkstreamStore {
     }
 
     func insertPane(_ pane: PaneRecord, mcpSelection: PaneMCPSelection) throws -> WorkstreamStoreSnapshot {
-        guard mcpSelection == .inherited else { throw PaneMCPSelectionStoreError.stubNotImplemented }
         if let insertPaneError { throw insertPaneError }
         let panesBefore = panes
+        let selectionsBefore = explicitMCPSelections
+        try setMCPSelection(mcpSelection, for: pane)
         var pane = pane
         pane.ordinal = panes.filter { $0.workstreamId == pane.workstreamId }.count
         panes.append(pane)
@@ -165,16 +170,39 @@ final class FakeWorkstreamStore: WorkstreamStore {
             return try loadAll()
         } catch {
             panes = panesBefore
+            explicitMCPSelections = selectionsBefore
             throw WorkstreamStoreInsertError.snapshot(error)
         }
     }
 
     func readMCPSelection(paneID: PaneID) throws -> PaneMCPSelection {
-        .inherited
+        explicitMCPSelections[paneID].map(PaneMCPSelection.explicit) ?? .inherited
     }
 
     func replaceMCPSelection(paneID: PaneID, expected: PaneMCPSelection, selection: PaneMCPSelection) throws {
-        throw PaneMCPSelectionStoreError.stubNotImplemented
+        guard let pane = panes.first(where: { $0.id == paneID }),
+              pane.kind == .terminal, pane.cli.carriesConversation else {
+            throw PaneMCPSelectionStoreError.unsupportedPane
+        }
+        guard try readMCPSelection(paneID: paneID) == expected else { throw PaneMCPSelectionStoreError.stale }
+        try setMCPSelection(selection, for: pane)
+    }
+
+    func readMCPSelectionImpact(serverID: UUID?) throws -> (customized: Set<PaneID>, assigned: Set<PaneID>) {
+        let assigned = serverID.map { id in Set(explicitMCPSelections.compactMap { $0.value.contains(id) ? $0.key : nil }) } ?? []
+        return (Set(explicitMCPSelections.keys), assigned)
+    }
+
+    private func setMCPSelection(_ selection: PaneMCPSelection, for pane: PaneRecord) throws {
+        switch selection {
+        case .inherited:
+            explicitMCPSelections.removeValue(forKey: pane.id)
+        case .explicit(let ids):
+            guard pane.kind == .terminal, pane.cli.carriesConversation else { throw PaneMCPSelectionStoreError.unsupportedPane }
+            guard ids.count <= 64 else { throw PaneMCPSelectionStoreError.selectionTooLarge }
+            // The independent in-memory catalog does not share SQL foreign keys.
+            explicitMCPSelections[pane.id] = ids
+        }
     }
 
     func insertAPIChatPane(pane: PaneRecord, chat: APIChatPaneRecord) throws -> WorkstreamStoreSnapshot {
@@ -198,6 +226,7 @@ final class FakeWorkstreamStore: WorkstreamStore {
         if let removePaneError { throw removePaneError }
         guard let pane = panes.first(where: { $0.id == id }) else { return }
         panes.removeAll { $0.id == id }
+        explicitMCPSelections.removeValue(forKey: id)
         renumberPanes(workstreamID: pane.workstreamId)
     }
 
