@@ -39,6 +39,10 @@ nonisolated enum MCPServerSpawnFailure: Error, Equatable, Sendable {
     case codexConfigNameClash(server: String, path: String)
     case tooLarge(limit: Int, measured: Int)
     case configWriteFailed(String)
+    case selectionUnavailable
+    case selectionCatalogUnavailable
+    case conflictingSelectedNames(String)
+    case sessionSelectionStub
 
     /// Plan section 5.6's literal texts, verbatim.
     var preflightReason: String {
@@ -52,6 +56,14 @@ nonisolated enum MCPServerSpawnFailure: Error, Equatable, Sendable {
             return "This pane's MCP servers need \(measured) bytes on the command line and in the environment, over the \(limit)-byte limit. Remove or shorten servers in Settings > MCP Servers, then Restart."
         case .configWriteFailed(let description):
             return "Could not write this pane's MCP server configuration: \(description). Restart to try again, or disable its MCP servers in Settings > MCP Servers."
+        case .selectionUnavailable:
+            return "Could not read this pane's MCP server selection."
+        case .selectionCatalogUnavailable:
+            return "Could not load the selected MCP servers."
+        case .conflictingSelectedNames(let name):
+            return "Multiple selected MCP servers use the name \(name)."
+        case .sessionSelectionStub:
+            return "SESSION_MCP_SPAWN_STUB"
         }
     }
 }

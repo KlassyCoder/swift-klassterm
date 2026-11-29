@@ -2210,8 +2210,8 @@ final class PaneWorkspace {
     /// Opens a pane against `record`, the ordinary production entry point
     /// (`ProjectChooserSheet`'s "New Pane...").
     @discardableResult
-    func openPane(record: ProjectRecord, workstreamID: WorkstreamID, cli: CLIKind = .claude, select: Bool = true) -> PaneSession {
-        openPane(projectID: record.id, folderPath: record.folderPath, displayName: record.displayName, workstreamID: workstreamID, cli: cli, select: select)
+    func openPane(record: ProjectRecord, workstreamID: WorkstreamID, cli: CLIKind = .claude, select: Bool = true, mcpSelection: PaneMCPSelection = .inherited) -> PaneSession {
+        openPane(projectID: record.id, folderPath: record.folderPath, displayName: record.displayName, workstreamID: workstreamID, cli: cli, select: select, mcpSelection: mcpSelection)
     }
 
     /// Creates the base pane and its chat selection atomically before a
@@ -2300,7 +2300,7 @@ final class PaneWorkspace {
     /// reads, and the two must never disagree. Defaulted `.claude` on
     /// `PaneSession.init`'s own precedent: every existing call site
     /// describes a Claude pane and says nothing about a CLI.
-    func openPane(projectID: UUID?, folderPath: String, displayName: String, workstreamID: WorkstreamID, cli: CLIKind = .claude, select: Bool = true) -> PaneSession {
+    func openPane(projectID: UUID?, folderPath: String, displayName: String, workstreamID: WorkstreamID, cli: CLIKind = .claude, select: Bool = true, mcpSelection: PaneMCPSelection = .inherited) -> PaneSession {
         let identity = PaneIdentity(folderPath: folderPath)
         let session = PaneSession(
             identity: identity,
@@ -2326,7 +2326,7 @@ final class PaneWorkspace {
             displayName: displayName,
             cli: cli,
             ordinal: 0 // recomputed by the store - see `WorkstreamStore.insertPane`'s own doc comment
-        ))
+        ), mcpSelection: mcpSelection)
 
         // `didPersistPane` is the registry's primary, explicit result. The
         // membership assertion remains a defensive check over its applied

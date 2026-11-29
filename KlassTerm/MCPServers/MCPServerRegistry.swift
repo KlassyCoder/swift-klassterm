@@ -419,8 +419,10 @@ final class MCPServerRegistry {
     func resolveForSpawn(
         projectID: UUID?,
         workstreamID: WorkstreamID?,
+        selection: PaneMCPSelection = .inherited,
         describeScope: (MCPServerScope) -> String
     ) -> Result<MCPSpawnInputs, MCPServerSpawnFailure> {
+        guard selection == .inherited else { return .failure(.sessionSelectionStub) }
         // R19, SP-M6: a failed load never refuses a spawn - it starts the
         // pane with no MCP servers at all.
         guard loadFailure == nil else { return .success(.empty) }
