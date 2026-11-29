@@ -279,10 +279,14 @@ final class WorkstreamRailDragAdapter: NSObject, NSDraggingSource {
         in geometry: WorkstreamRailDragController.Geometry
     ) -> CGRect? {
         guard let frame = geometry.headers[target.id] else { return nil }
+        let viewport = geometry.viewport
+        let visibleFrame = frame.intersection(viewport)
+        guard !visibleFrame.isEmpty else { return nil }
+
         let edge = target.position == .before ? frame.minY : frame.maxY
-        let line = CGRect(x: frame.minX, y: edge - 1, width: frame.width, height: 2)
-        let visibleLine = line.intersection(geometry.viewport)
-        return visibleLine.isEmpty ? nil : visibleLine
+        let height = min(2, viewport.height)
+        let originY = min(max(edge - height / 2, viewport.minY), viewport.maxY - height)
+        return CGRect(x: visibleFrame.minX, y: originY, width: visibleFrame.width, height: height)
     }
 }
 
