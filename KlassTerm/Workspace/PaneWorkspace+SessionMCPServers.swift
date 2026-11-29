@@ -253,7 +253,7 @@ extension PaneWorkspace {
     }
 
     private func sessionMCPServerChoice(_ record: MCPServerRecord) -> SessionMCPServerChoice {
-        SessionMCPServerChoice(id: record.id, name: record.name, scopeLabel: describeMCPScope(record.scope),
+        SessionMCPServerChoice(id: record.id, name: record.name, scope: record.scope, scopeLabel: describeMCPScope(record.scope),
                                isEligible: MCPServerResolution.isEligible(record), updatedAt: record.updatedAt)
     }
 

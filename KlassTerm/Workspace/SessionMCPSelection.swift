@@ -3,9 +3,13 @@ import Foundation
 nonisolated struct SessionMCPServerChoice: Identifiable, Equatable, Sendable {
     let id: UUID
     let name: String
+    let scope: MCPServerScope
     let scopeLabel: String
     let isEligible: Bool
     let updatedAt: Date
+    var definitionIDLabel: String? = nil
+
+    var accessibilityName: String { name }
 }
 
 nonisolated struct SessionMCPSelectionDraft: Equatable, Sendable {

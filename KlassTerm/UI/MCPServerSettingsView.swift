@@ -25,6 +25,9 @@ nonisolated struct MCPServerRowSummary: Identifiable, Equatable, Sendable {
     let canToggleEnabled: Bool
     let canEdit: Bool
     let canDelete: Bool
+    var definitionIDLabel: String? = nil
+
+    var accessibilityName: String { name }
 
     /// `notAppliedReason` is the single source of truth for whether this row
     /// may be mutated at all (edited or toggled) - `MCPServerRegistry
@@ -37,7 +40,8 @@ nonisolated struct MCPServerRowSummary: Identifiable, Equatable, Sendable {
         projectName: (UUID) -> String?,
         workstreamName: (WorkstreamID) -> String?,
         isReadOnly: Bool,
-        notAppliedReason: String?
+        notAppliedReason: String?,
+        definitionIDLabel: String? = nil
     ) -> MCPServerRowSummary {
         let transportTag: String
         switch record.transport {

@@ -158,6 +158,202 @@ struct SessionMCPSpawnTests {
         }
     }
 
+    /// B3 review finding 3. Return an empty duplicate-label projection or
+    /// truncate the distinguishing UUID suffix. The two rows have the same
+    /// name and scope while their child payloads are observably different.
+    @Test func duplicateUnassignedDefinitionsCorrelateWithSettingsAndLaunchTheirOwnPayload() throws {
+        let fixture = try SessionMCPWorkspaceFixture(useDatabaseCatalog: true)
+        defer { fixture.closeAll() }
+        let workspace = fixture.workspace
+        let project = try fixture.registerProject("Duplicate definitions")
+        let workstream = try W.createWorkstream(workspace, "Consumers")
+        let window = W.openWindow(workspace, hosting: [workstream])
+        workspace.setProjectChooserTarget(inWindow: window, to: workstream)
+        workspace.setProjectChooserPresented(inWindow: window, to: true)
+        let firstID = try #require(UUID(uuidString: "12345678-1234-4123-8123-123456789AB1"))
+        let secondID = try #require(UUID(uuidString: "12345678-1234-4123-8123-123456789AB2"))
+        let first = X.stdio("shared", scope: .projects([]), command: "/fixture/first", id: firstID)
+        let second = X.stdio("shared", scope: .projects([]), command: "/fixture/second", id: secondID)
+        let unique = X.stdio("unique", scope: .projects([]), command: "/fixture/unique")
+        try fixture.addDefinitions([first, second, unique])
+        let firstLabel = "Definition ID 12345678-1234-4123-8123-123456789AB1"
+        let secondLabel = "Definition ID 12345678-1234-4123-8123-123456789AB2"
+        let loaded = workspace.mcpServers.servers.filter { $0.name == "shared" }
+        try #require(Set(loaded.map(\.id)) == [firstID, secondID])
+        try #require(loaded.allSatisfy { $0.scope == .projects([]) && $0.isEnabled })
+        try #require(Set(loaded.compactMap(\.command)) == ["/fixture/first", "/fixture/second"])
+        let settings = MCPServerSettingsModel(
+            registry: workspace.mcpServers, projects: workspace.registry, workstreams: workspace.workstreams,
+            affectedRunningPaneIDs: { _, _ in [] }
+        )
+        let rows = settings.rows
+        let picker = workspace.chooserMCPServerChoices(projectID: project.id, workstreamID: workstream)
+        let firstChoice = try #require(picker.first { $0.id == firstID })
+        let secondChoice = try #require(picker.first { $0.id == secondID })
+        let uniqueChoice = try #require(picker.first { $0.id == unique.id })
+        let uniqueRow = try #require(rows.first { $0.id == unique.id })
+        try #require(firstChoice.name == "shared" && secondChoice.name == "shared")
+        try #require(firstChoice.scope == .projects([]) && secondChoice.scope == firstChoice.scope)
+        try #require(firstChoice.scopeLabel == "no projects assigned" && secondChoice.scopeLabel == firstChoice.scopeLabel)
+        try #require(firstChoice.isEligible && secondChoice.isEligible && uniqueChoice.isEligible)
+        #expect(workspace.mcpServers.duplicateDefinitionLabels == [firstID: firstLabel, secondID: secondLabel])
+        #expect(uniqueChoice.definitionIDLabel == nil && uniqueRow.definitionIDLabel == nil)
+        #expect(uniqueChoice.accessibilityName == "unique, no projects assigned")
+        #expect(uniqueRow.accessibilityName == "unique")
+
+        func openPane(_ draft: SessionMCPSelectionDraft) throws -> PaneID {
+            try workspace.openPaneFromWorkstreamChooser(
+                projectID: project.id, expectedFolderPath: project.folderPath, workstreamID: workstream,
+                cli: .claude, draft: draft, inWindow: window
+            ).get()
+        }
+
+        let baseline = workspace.chooserMCPSelectionDraft(projectID: project.id, workstreamID: workstream)
+        try #require(baseline.selection == .inherited && baseline.checkedIDs.isEmpty)
+        let expected: [(choice: SessionMCPServerChoice, label: String, command: String)] = [
+            (firstChoice, firstLabel, "/fixture/first"), (secondChoice, secondLabel, "/fixture/second")
+        ]
+        var paneIDs: [PaneID] = []
+        for (choice, label, command) in expected {
+            let row = try #require(rows.first { $0.id == choice.id })
+            try #require(row.name == "shared" && row.detail == command && row.canToggleEnabled)
+            #expect(choice.definitionIDLabel == label)
+            #expect(choice.accessibilityName == "shared, no projects assigned, \(label)")
+            #expect(row.definitionIDLabel == label)
+            #expect(row.accessibilityName == "shared, \(label)")
+
+            var draft = baseline
+            if choice.id == secondID {
+                draft.setSelected(true, choice: firstChoice)
+                try #require(draft.checkedIDs == [firstID])
+            }
+            draft.setSelected(true, choice: choice)
+            let paneID = try openPane(draft)
+            paneIDs.append(paneID)
+            try #require(draft.checkedIDs == [choice.id])
+            #expect(try fixture.rawLinks(paneID) == [choice.id.uuidString.lowercased()])
+            let pane = try #require(workspace.panes.first { $0.id == paneID && $0.state == .running })
+            let request = try #require(try W.port(for: pane).startedRequests.first)
+            #expect(try servers(request) == ["shared": .init(command: command)])
+
+            let target = try workspace.beginSessionMCPEdit(paneID: paneID, inWindow: window).get()
+            let editorChoices = workspace.sessionMCPServerChoices(for: target)
+            let editorRow = try #require(editorChoices.first { $0.id == choice.id })
+            #expect(editorRow.definitionIDLabel == label)
+            #expect(editorRow.accessibilityName == "shared, no projects assigned, \(label)")
+        }
+        let secondPaneID = try #require(paneIDs.last)
+        try #require(paneIDs.count == 2)
+        // The active picker no longer offers the disabled alternative,
+        // but the same complete-catalog labels stay in Settings and in
+        // the attachment shown by the second pane's editor.
+        settings.setEnabled(id: secondID, false)
+        let disabledRecord = try #require(workspace.mcpServers.servers.first { $0.id == secondID })
+        try #require(!disabledRecord.isEnabled)
+        let activeChoices = workspace.chooserMCPServerChoices(projectID: project.id, workstreamID: workstream)
+        try #require(Set(activeChoices.map(\.id)) == [firstID, unique.id])
+        #expect(activeChoices.first { $0.id == firstID }?.definitionIDLabel == firstLabel)
+        #expect(settings.rows.first { $0.id == secondID }?.definitionIDLabel == secondLabel)
+        let target = try workspace.beginSessionMCPEdit(paneID: secondPaneID, inWindow: window).get()
+        let disabledChoice = try #require(workspace.sessionMCPServerChoices(for: target).first { $0.id == secondID })
+        try #require(!disabledChoice.isEligible)
+        #expect(disabledChoice.definitionIDLabel == secondLabel)
+        #expect(disabledChoice.accessibilityName == "shared, no projects assigned, \(secondLabel), Disabled")
+    }
+
+    /// B3/C1 review finding 6 characterization, green by design. Make
+    /// setSelected a no-op, retain two choices with one name, or allow a
+    /// disabled attachment to be rechecked. The draft must produce the
+    /// matching durable links and child configuration after Open and Save.
+    @Test func checklistDraftChangesReachOpenAndRestartThenRestoreInheritance() async throws {
+        let fixture = try SessionMCPWorkspaceFixture(useDatabaseCatalog: true)
+        defer { fixture.closeAll() }
+        let workspace = fixture.workspace
+        let project = try fixture.registerProject("Checklist changes")
+        let workstream = try W.createWorkstream(workspace, "Consumers")
+        let window = W.openWindow(workspace, hosting: [workstream])
+        workspace.setProjectChooserTarget(inWindow: window, to: workstream)
+        workspace.setProjectChooserPresented(inWindow: window, to: true)
+        let inherited = X.stdio("shared", command: "/fixture/inherited")
+        let alternate = X.stdio("shared", scope: .projects([]), command: "/fixture/alternate")
+        let removable = X.stdio("removable", scope: .projects([]), command: "/fixture/removable")
+        try fixture.addDefinitions([inherited, alternate, removable])
+        let choices = workspace.chooserMCPServerChoices(projectID: project.id, workstreamID: workstream)
+        let inheritedChoice = try #require(choices.first { $0.id == inherited.id })
+        let alternateChoice = try #require(choices.first { $0.id == alternate.id })
+        let removableChoice = try #require(choices.first { $0.id == removable.id })
+        try #require(inheritedChoice.name == "shared" && alternateChoice.name == "shared")
+        try #require(inheritedChoice.isEligible && alternateChoice.isEligible && removableChoice.isEligible)
+        var draft = workspace.chooserMCPSelectionDraft(projectID: project.id, workstreamID: workstream)
+        try #require(draft.selection == .inherited && draft.checkedIDs == [inherited.id])
+        draft.setSelected(true, choice: alternateChoice)
+        #expect(draft.checkedIDs == [alternate.id])
+        #expect(draft.selectedDefinitions.map(\.id) == [alternate.id])
+
+        var revertedBeforeOpening = draft
+        revertedBeforeOpening.setSelected(true, choice: inheritedChoice)
+        #expect(revertedBeforeOpening.selection == .inherited)
+        #expect(revertedBeforeOpening.checkedIDs == [inherited.id])
+        draft.setSelected(true, choice: removableChoice)
+        #expect(draft.selection == .explicit([alternate.id, removable.id]))
+        #expect(draft.checkedIDs == [alternate.id, removable.id])
+        let paneID = try workspace.openPaneFromWorkstreamChooser(
+            projectID: project.id, expectedFolderPath: project.folderPath, workstreamID: workstream,
+            cli: .claude, draft: draft, inWindow: window
+        ).get()
+        let pane = try #require(workspace.panes.first { $0.id == paneID && $0.state == .running })
+        let port = try W.port(for: pane)
+        let originalConversation = try #require(pane.claudeSessionID)
+        try #require(port.startedRequests.count == 1)
+        #expect(try fixture.rawLinks(paneID) == [alternate.id.uuidString.lowercased(), removable.id.uuidString.lowercased()])
+        #expect(try servers(port.startedRequests.first) == [
+            "shared": .init(command: "/fixture/alternate"), "removable": .init(command: "/fixture/removable")
+        ])
+
+        let disable = workspace.mcpServers.setEnabled(id: removable.id, false)
+        guard case .saved(let disabledRecord) = disable else {
+            Issue.record("Disabling the attached definition must persist: \(disable)")
+            return
+        }
+        try #require(disabledRecord.id == removable.id && !disabledRecord.isEnabled)
+        try #require(pane.state == .running && port.startedRequests.count == 1 && port.signals.isEmpty)
+        let target = try workspace.beginSessionMCPEdit(paneID: paneID, inWindow: window).get()
+        let attached = try #require(workspace.sessionMCPServerChoices(for: target).first { $0.id == removable.id })
+        var editorDraft = workspace.sessionMCPSelectionDraft(for: target)
+        try #require(!attached.isEligible)
+        try #require(editorDraft.checkedIDs == [alternate.id, removable.id])
+        editorDraft.setSelected(false, choice: attached)
+        #expect(editorDraft.checkedIDs == [alternate.id])
+        editorDraft.setSelected(true, choice: attached)
+        #expect(editorDraft.checkedIDs == [alternate.id])
+        #expect(editorDraft.selectedDefinitions.map(\.id) == [alternate.id])
+        #expect(workspace.applySessionMCPSelection(target, draft: editorDraft, authorization: .request) == .success(.confirmationRequired))
+        #expect(port.signals.isEmpty)
+        #expect(try fixture.rawLinks(paneID) == [alternate.id.uuidString.lowercased(), removable.id.uuidString.lowercased()])
+        #expect(workspace.applySessionMCPSelection(target, draft: editorDraft, authorization: .confirmed(hideWarning: false)) == .success(.restartRequested))
+        #expect(try fixture.rawLinks(paneID) == [alternate.id.uuidString.lowercased()])
+        try #require(port.signals.count == 1)
+        port.simulateTermination(generation: pane.generation, rawWaitStatus: 0)
+        await pane.restartTaskForTesting?.value
+        try #require(port.startedRequests.count == 2)
+        #expect(try servers(port.startedRequests.last) == ["shared": .init(command: "/fixture/alternate")])
+        #expect(pane.claudeSessionID == originalConversation)
+
+        let reloaded = try workspace.beginSessionMCPEdit(paneID: paneID, inWindow: window).get()
+        let restored = workspace.sessionMCPInheritedDraft(for: reloaded)
+        try #require(restored.selection == .inherited && restored.checkedIDs == [inherited.id])
+        #expect(workspace.applySessionMCPSelection(reloaded, draft: restored, authorization: .request) == .success(.confirmationRequired))
+        #expect(port.signals.count == 1)
+        #expect(workspace.applySessionMCPSelection(reloaded, draft: restored, authorization: .confirmed(hideWarning: false)) == .success(.restartRequested))
+        #expect(try GRDBWorkstreamStore(queue: fixture.queue).readMCPSelection(paneID: paneID) == .inherited)
+        try #require(port.signals.count == 2)
+        port.simulateTermination(generation: pane.generation, rawWaitStatus: 0)
+        await pane.restartTaskForTesting?.value
+        #expect(port.startedRequests.count == 3)
+        #expect(try servers(port.startedRequests.last) == ["shared": .init(command: "/fixture/inherited")])
+        #expect(pane.claudeSessionID == originalConversation)
+    }
+
     /// A2. Open a child after the explicit link transaction failed, leave a
     /// partial row or marker, or bypass the selection when retrying Open.
     @Test func failedLinkWriteKeepsWorkspaceAndPortEmptyThenOpenRetries() throws {

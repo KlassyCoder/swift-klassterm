@@ -18,6 +18,7 @@ final class MCPServerRegistry {
     private(set) var servers: [MCPServerRecord] = []
     private(set) var isReadOnly: Bool
     private(set) var loadFailure: String?
+    var duplicateDefinitionLabels: [UUID: String] { [:] }
 
     @ObservationIgnored private let store: any MCPServerStore
     @ObservationIgnored private let secureStore: any SecureValueStore

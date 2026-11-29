@@ -136,7 +136,7 @@ struct SessionMCPSurfaceTests {
         try fixture.addDefinitions([oldWinner, choice])
         let draft = SessionMCPSelectionDraft(
             selection: .explicit([choice.id]), inheritedBaseline: [oldWinner.id],
-            selectedDefinitions: [.init(id: choice.id, name: "choice", scopeLabel: "no projects assigned", isEligible: true, updatedAt: choice.updatedAt)]
+            selectedDefinitions: [.init(id: choice.id, name: "choice", scope: choice.scope, scopeLabel: "no projects assigned", isEligible: true, updatedAt: choice.updatedAt)]
         )
         let before = try fixture.persistedPanes()
         try #require(before.isEmpty)
@@ -181,7 +181,7 @@ struct SessionMCPSurfaceTests {
         #expect(workspace.panes.isEmpty)
         let refreshed = SessionMCPSelectionDraft(
             selection: .explicit([choice.id]), inheritedBaseline: [nextWinner],
-            selectedDefinitions: [.init(id: choice.id, name: choice.name, scopeLabel: "no projects assigned", isEligible: true, updatedAt: choice.updatedAt)]
+            selectedDefinitions: [.init(id: choice.id, name: choice.name, scope: choice.scope, scopeLabel: "no projects assigned", isEligible: true, updatedAt: choice.updatedAt)]
         )
         let permit = open(nextProject, in: nextWorkstream, window: origin, workspace: workspace, draft: refreshed)
         let paneID = try requireOpened(permit)
@@ -333,7 +333,7 @@ struct SessionMCPSurfaceTests {
         #expect(choices.first { $0.id == server.id }?.scopeLabel != choices.first { $0.id == fallback.id }?.scopeLabel)
         let draft = SessionMCPSelectionDraft(
             selection: .explicit([server.id]), inheritedBaseline: [fallback.id],
-            selectedDefinitions: [.init(id: server.id, name: "fixture", scopeLabel: "no projects assigned", isEligible: true, updatedAt: server.updatedAt)]
+            selectedDefinitions: [.init(id: server.id, name: "fixture", scope: server.scope, scopeLabel: "no projects assigned", isEligible: true, updatedAt: server.updatedAt)]
         )
         let claude = open(project, in: workstream, window: window, workspace: workspace, draft: draft)
         let codex = open(project, in: workstream, window: window, workspace: workspace, cli: .codex, draft: draft)
@@ -384,6 +384,150 @@ struct SessionMCPSurfaceTests {
         try #require(FileManager.default.fileExists(atPath: file.path))
         let text = LaunchWiringSourceScanTests.strippingComments(try String(contentsOf: file, encoding: .utf8))
         return try #require(declaration(name, in: text), "Scan must locate the \(name) view declaration")
+    }
+
+    private func compact(_ source: String) -> String {
+        source.components(separatedBy: .whitespacesAndNewlines).joined()
+    }
+
+    private func checklistToggle(in checklist: String) -> (implementation: String, label: String)? {
+        guard let body = S.bracedBody(after: "var body: some View", in: checklist),
+              let rows = S.bracedBody(after: "ForEach(choices)", in: body.body),
+              S.balancedArguments(of: "choiceToggle(", in: rows.body).map(compact) == ["choice"],
+              let toggle = S.bracedBody(after: "func choiceToggle(", in: checklist),
+              let bindings = S.balancedArguments(of: "Toggle(", in: toggle.body).first,
+              let label = S.bracedBody(after: "Toggle(" + bindings + ")", in: toggle.body) else { return nil }
+        return (toggle.body, label.body)
+    }
+
+    private func rendersFullDefinitionID(model: String, in source: String) -> Bool {
+        guard let optionalCaption = S.bracedBody(after: "if let definitionIDLabel = \(model).definitionIDLabel", in: source) else {
+            return false
+        }
+        return S.balancedArguments(of: "Text(", in: optionalCaption.body).map(compact).contains("verbatim:definitionIDLabel")
+    }
+
+    /// V2 review finding 3. Truncate either rendered definition ID, or make
+    /// a picker or Settings control announce only the shared server name.
+    @Test func duplicateDefinitionLabelsAreRenderedAndSpokenInBothPickersAndSettings() throws {
+        let sample = "if let definitionIDLabel = row.definitionIDLabel { Text(verbatim: definitionIDLabel) }"
+        try #require(rendersFullDefinitionID(model: "row", in: sample))
+        try #require(!rendersFullDefinitionID(model: "row", in: sample.replacingOccurrences(
+            of: "verbatim: definitionIDLabel", with: "verbatim: String(definitionIDLabel.prefix(13))"
+        )))
+        try #require(declaration("SessionMCPServerChecklist", in: "struct MisnamedChecklist: View {}") == nil)
+        try #require(checklistToggle(in: "var body: some View { ForEach(choices) { _ in Text(\"Unwired\") } }") == nil)
+
+        let chooser = try source("ProjectChooserSheet.swift", declaring: "ProjectChooserSheet")
+        let chooserControls = try #require(S.bracedBody(after: "var sessionMCPControls: some View", in: chooser))
+        let reset = try #require(S.bracedBody(after: "func resetMCPDraft()", in: chooser))
+        let chooserCall = try #require(S.balancedArguments(of: "SessionMCPServerChecklist(", in: chooserControls.body).first)
+        try #require(compact(chooserCall).contains("choices:mcpChoices,draft:$mcpDraft"))
+        try #require(reset.body.contains("workspace.chooserMCPServerChoices("))
+
+        let editor = try source("SessionMCPServersEditorSheet.swift", declaring: "SessionMCPServersEditorSheet")
+        let editorContent = try #require(S.bracedBody(after: "var editor: some View", in: editor))
+        let initBody = try #require(S.bracedBody(after: "init(workspace: PaneWorkspace", in: editor))
+        let refresh = try #require(S.bracedBody(after: "func refreshChoices()", in: editor))
+        let editorCall = try #require(S.balancedArguments(of: "SessionMCPServerChecklist(", in: editorContent.body).first)
+        try #require(compact(editorCall).contains("choices:choices,draft:$draft"))
+        try #require(initBody.body.contains("workspace.sessionMCPServerChoices(for: target)"))
+        try #require(refresh.body.contains("workspace.sessionMCPServerChoices(for: target)"))
+
+        let checklist = try source("SessionMCPServersEditorSheet.swift", declaring: "SessionMCPServerChecklist")
+        let toggle = try #require(checklistToggle(in: checklist))
+        try #require(toggle.label.contains("Text(choice.name)") && toggle.label.contains("Text(choice.scopeLabel)"))
+        #expect(rendersFullDefinitionID(model: "choice", in: toggle.label))
+        #expect(S.balancedArguments(of: ".accessibilityLabel(", in: toggle.implementation).map(compact)
+            == ["Text(verbatim:choice.accessibilityName)"])
+
+        let settings = try source("MCPServerSettingsView.swift", declaring: "MCPServerRowView")
+        let body = try #require(S.bracedBody(after: "var body: some View", in: settings))
+        let enabled = try #require(S.bracedBody(after: "var enabledToggle: some View", in: settings))
+        let actions = try #require(S.bracedBody(after: "var actionsMenu: some View", in: settings))
+        try #require(body.body.contains("Text(row.name)") && body.body.contains("Text(row.detail)"))
+        try #require(body.body.contains("enabledToggle") && body.body.contains("actionsMenu"))
+        try #require(enabled.body.contains(#"Toggle("Enabled""#) && enabled.body.contains("settings.setEnabled(id: row.id"))
+        try #require(actions.body.contains("Menu {") && actions.body.contains("editButton") && actions.body.contains("deleteButton"))
+        #expect(rendersFullDefinitionID(model: "row", in: body.body))
+        let enabledLabel = try #require(S.balancedArguments(of: ".accessibilityLabel(", in: enabled.body).first)
+        let actionsLabel = try #require(S.balancedArguments(of: ".accessibilityLabel(", in: actions.body).first)
+        #expect(enabledLabel.contains("row.accessibilityName"))
+        #expect(actionsLabel.contains("row.accessibilityName"))
+    }
+
+    /// B3/V2 review finding 6 characterization, green by design. Bind
+    /// checked state to a name or suppress the mutator in the actual
+    /// Toggle setter. A disabled attachment must remain detachable.
+    @Test func sharedChecklistToggleReadsAndMutatesTheDraftByDefinitionID() throws {
+        let sample = """
+        var body: some View { ForEach(choices) { choice in choiceToggle(choice) } }
+        func choiceToggle(_ choice: SessionMCPServerChoice) -> some View {
+            Toggle(isOn: Binding(get: { false }, set: { _ in })) { Text(choice.name) }
+        }
+        """
+        try #require(checklistToggle(in: sample)?.label.contains("Text(choice.name)") == true)
+        try #require(checklistToggle(in: sample.replacingOccurrences(of: "choiceToggle(choice)", with: "Text(choice.name)")) == nil)
+        let checklist = try source("SessionMCPServersEditorSheet.swift", declaring: "SessionMCPServerChecklist")
+        let toggle = try #require(checklistToggle(in: checklist))
+        let bindings = try #require(S.balancedArguments(of: "Toggle(", in: toggle.implementation).first)
+        let binding = try #require(S.balancedArguments(of: "Binding(", in: bindings).first)
+        let getter = try #require(S.bracedBody(after: "get:", in: binding))
+        let setter = try #require(S.bracedBody(after: "set:", in: binding))
+        #expect(compact(getter.body) == "draft.checkedIDs.contains(choice.id)")
+        #expect(compact(setter.body) == "draft.setSelected($0,choice:choice)")
+        #expect(compact(toggle.implementation).contains("letisChecked=draft.checkedIDs.contains(choice.id)"))
+        #expect(S.balancedArguments(of: ".disabled(", in: toggle.implementation).map(compact) == ["!choice.isEligible&&!isChecked"])
+    }
+
+    private func requestsRestart(_ action: String) -> Bool {
+        let code = compact(action)
+        let draftAndAuthorization = ",draft:draft,authorization:.request)"
+        return code == "save(target:target" + draftAndAuthorization
+            || code == "save(target:workspace.sessionMCPSaveTarget(forRequest:target)" + draftAndAuthorization
+            || code == "letrequestTarget=workspace.sessionMCPSaveTarget(forRequest:target)save(target:requestTarget" + draftAndAuthorization
+    }
+
+    /// C1/C5/V2 review finding 6 characterization, green by design.
+    /// Submit confirmed authorization from visible Save, make warning
+    /// Cancel save or discard the draft, or confirm against mutable
+    /// editor state instead of the target and draft shown in the warning.
+    @Test func editorRoutesVisibleSaveAndConfirmationThroughSeparateAuthorizations() throws {
+        let positive = "save(target: target, draft: draft, authorization: .request)"
+        let bypass = "save(target: target, draft: draft, authorization: .confirmed(hideWarning: hideRestartWarning))"
+        try #require(requestsRestart(positive))
+        try #require(!requestsRestart(bypass))
+        try #require(!requestsRestart(""))
+
+        let sheet = try source("SessionMCPServersEditorSheet.swift", declaring: "SessionMCPServersEditorSheet")
+        let body = try #require(S.bracedBody(after: "var body: some View", in: sheet))
+        let presentedWarning = try #require(S.bracedBody(after: "if let pendingRestart", in: body.body))
+        try #require(presentedWarning.body.contains("restartConfirmation(pendingRestart)"))
+        let editor = try #require(S.bracedBody(after: "var editor: some View", in: sheet))
+        try #require(editor.body.contains("SessionMCPServerChecklist("))
+        let request = try #require(S.bracedBody(after: #"Button("Save")"#, in: editor.body))
+        #expect(requestsRestart(request.body))
+
+        let warning = try #require(S.bracedBody(after: "func restartConfirmation(", in: sheet))
+        try #require(warning.body.contains(#"Text("Restart this session?")"#))
+        let checkbox = try #require(S.balancedArguments(of: "Toggle(", in: warning.body).first)
+        #expect(compact(checkbox) == #""Hidethismessage",isOn:$hideRestartWarning"#)
+        #expect(sheet.contains("@State private var hideRestartWarning = false"))
+        #expect(!warning.body.contains(".onChange(") && !warning.body.contains("workspace.applySessionMCPSelection("))
+        let cancel = try #require(S.bracedBody(after: #"Button("Cancel")"#, in: warning.body))
+        #expect(compact(cancel.body) == "pendingRestart=nilhideRestartWarning=false")
+        let confirm = try #require(S.bracedBody(after: #"Button("Save and Restart")"#, in: warning.body))
+        #expect(compact(confirm.body) == "save(target:pending.target,draft:pending.draft,authorization:.confirmed(hideWarning:hideRestartWarning))")
+
+        let save = try #require(S.bracedBody(after: "func save(", in: sheet))
+        let apply = try #require(S.balancedArguments(of: "workspace.applySessionMCPSelection(", in: save.body).first)
+        #expect(compact(apply) == "target,draft:draft,authorization:authorization")
+        let warningResult = try #require(save.body.range(of: "case .success(.confirmationRequired):"))
+        let afterResult = String(save.body[warningResult.upperBound...])
+        let nextCase = try #require(afterResult.range(of: #"(?m)^h*cases"#, options: .regularExpression))
+        let capture = compact(String(afterResult[..<nextCase.lowerBound]))
+        #expect(capture.contains("pendingRestart=PendingRestart(target:target,draft:draft)"))
+        #expect(capture.contains("hideRestartWarning=false"))
     }
 
     private func registeredFolderBranches(in sheet: String) -> (targeted: String, untargeted: String)? {

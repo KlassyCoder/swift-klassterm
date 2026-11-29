@@ -169,7 +169,7 @@ struct SessionMCPEditorTests {
             SessionMCPSelectionDraft(
                 selection: .explicit(Set(selected.map(\.id))), inheritedBaseline: inherited ? [oldServer.id] : nil,
                 selectedDefinitions: selected.map {
-                    SessionMCPServerChoice(id: $0.id, name: $0.name, scopeLabel: "Fixture scope",
+                    SessionMCPServerChoice(id: $0.id, name: $0.name, scope: $0.scope, scopeLabel: "Fixture scope",
                                            isEligible: $0.isEnabled, updatedAt: $0.updatedAt)
                 }
             )
