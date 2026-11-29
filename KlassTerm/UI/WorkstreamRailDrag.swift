@@ -267,7 +267,8 @@ final class WorkstreamRailDragAdapter: NSObject, NSDraggingSource {
         destinationBounds: CGRect,
         destinationVisibleBounds: CGRect
     ) -> CGRect {
-        clipBounds.intersection(destinationVisibleBounds)
+        // AppKit can report a visible rect that extends beyond the destination's bounds.
+        clipBounds.intersection(destinationBounds).intersection(destinationVisibleBounds)
     }
 
     private func topDown(_ rect: CGRect, in clip: NSClipView) -> CGRect {
