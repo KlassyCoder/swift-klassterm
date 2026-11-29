@@ -1,29 +1,83 @@
 # KlassTerm
 
-KlassTerm is a native macOS app for running Claude Code, Codex, and shell sessions in terminal panes. Organize panes into workstreams across repositories and Git worktrees, and return to saved conversations from the same workspace.
+KlassTerm is a native macOS terminal workspace for Claude Code, Codex, and your login shell. A workstream groups the panes for one task, even when those panes belong to different repositories or Git worktrees. For example, you can keep a Codex session in a frontend worktree, a Claude Code session in a backend repository, and a shell for running tests in the same workstream.
+
+## Features
+
+- **Workstreams and panes.** Register project folders, group related panes by task, and move workstreams between windows. Each terminal pane has its own working directory and runs in an embedded pseudoterminal.
+- **Saved sessions.** Reopen a workstream and resume a Claude Code or Codex conversation when its CLI session is still available. Reopened shell panes start a fresh login shell in the saved folder.
+- **Attention and usage.** See when an agent pane needs input or has finished. Check available Claude Code and Codex usage limits from the workspace.
+- **Peer messaging.** Agents in KlassTerm can discover workstreams and sessions, exchange messages, and check usage through the built-in `klassterm` MCP server. KlassTerm also supports configuring other MCP servers for projects.
+- **API chat.** Open a chat pane with an enabled provider and model configured in **Settings → AI Providers**. API chat has its own saved conversations.
+
+## First run
+
+KlassTerm requires macOS 14 or later. For an agent pane, install the CLI you want to use, sign in through that CLI, and make sure it runs in your terminal. Shell panes work without either CLI. [Claude Code setup](https://code.claude.com/docs/en/quickstart) · [Codex CLI setup](https://developers.openai.com/codex/cli)
+
+1. Launch KlassTerm and choose **Workstream → New Workstream…** or click the toolbar’s **+** button.
+2. Choose **Pane → New Pane…** (`⌘T`). Select the workstream and choose **Claude Code**, **Codex**, or **Terminal** for the new terminal pane.
+3. Open a registered project or use **Add Folder…** to register a folder and open a pane there. Repeat for the other repositories, worktrees, or shells you want in the workstream.
+4. Use **Open Workstream** in the toolbar to return to saved work. In a dormant agent pane, choose **Resume** to continue its saved conversation.
+
+| Shortcut | Action |
+| --- | --- |
+| `⇧⌘N` | Create a workstream |
+| `⌘T` | Open a new pane |
+| `⌘1`–`⌘9` | Select a pane by its sidebar position |
+| `⇧⌘]` / `⇧⌘[` | Cycle through panes |
+
+### Moving from Flightdeck
+
+The one-time importer copies projects, workstreams, panes, saved session IDs, and supported preferences into the regular KlassTerm app. Start with the dry run and follow the instructions before opening KlassTerm for the first time. [Flightdeck migration guide](docs/import-flightdeck.md)
+
+### Local data
+
+KlassTerm stores its workspace in a local SQLite database under `~/Library/Application Support/com.klassconcepts.KlassTerm/`. Debug builds use a separate `com.klassconcepts.KlassTerm.debug` location. Secure values managed in KlassTerm are stored in the macOS Keychain. The CLIs keep their own conversation histories, which KlassTerm uses when resuming their sessions. API chat sends prompts to the provider configured for that pane.
 
 ## Build from source
 
-KlassTerm runs on macOS 14 or later. The build was verified with Xcode 27.2 on Apple silicon. Install the Metal Toolchain from Xcode Settings or with `xcodebuild -downloadComponent MetalToolchain`.
-
-Open `KlassTerm.xcodeproj`, select the shared `KlassTerm` scheme, and run it on My Mac. Review the SwiftTerm build tool plugin if Xcode prompts for approval. The project supports local ad-hoc signing, which needs no Apple Developer team.
-
-From a checkout whose path contains no symlinks, you can also build and test from the command line. Approve the plugin in Xcode first.
+The build was verified with Xcode 27.2 on Apple silicon. Use full Xcode and install its **Metal Toolchain** from Xcode Settings or by running `xcodebuild -downloadComponent MetalToolchain`. Clone into a directory whose path contains no symlinks so the source-scanning tests can locate their fixtures.
 
 ```sh
-xcodebuild -project KlassTerm.xcodeproj -scheme KlassTerm -configuration Debug -destination 'platform=macOS,arch=arm64' -onlyUsePackageVersionsFromResolvedFile build
-xcodebuild -project KlassTerm.xcodeproj -scheme KlassTerm -configuration Debug -destination 'platform=macOS,arch=arm64' -onlyUsePackageVersionsFromResolvedFile test -only-testing:KlassTermTests -parallel-testing-enabled NO
+git clone https://github.com/KlassyCoder/swift-klassterm.git
+cd swift-klassterm
+open KlassTerm.xcodeproj
 ```
 
-Install and authenticate the Claude Code or Codex CLI to run its sessions. Shell panes work independently of either CLI. If you already use Flightdeck, see the [local migration guide](docs/import-flightdeck.md).
+Select the shared **KlassTerm** scheme and run it on **My Mac**. On the first build, review and approve SwiftTerm’s build tool plugin if Xcode prompts. Local builds can use ad-hoc signing without an Apple Developer team.
+
+### Command-line build and tests
+
+```sh
+xcodebuild -project KlassTerm.xcodeproj -scheme KlassTerm -configuration Debug \
+  -destination 'platform=macOS,arch=arm64' -onlyUsePackageVersionsFromResolvedFile build
+
+xcodebuild -project KlassTerm.xcodeproj -scheme KlassTerm -configuration Debug \
+  -destination 'platform=macOS,arch=arm64' -onlyUsePackageVersionsFromResolvedFile \
+  test -only-testing:KlassTermTests -parallel-testing-enabled NO
+
+python3 -B -m unittest discover -s scripts -p test_import_flightdeck.py
+```
+
+### Local preview DMG
+
+Run `scripts/release.sh` from a signed-in macOS desktop to build `build/Release/KlassTerm-Preview.dmg`. The preview uses ad-hoc signing and is intended for local testing. macOS may ask your terminal for permission to control Finder while laying out the DMG. [Developer ID signing and distribution guide](docs/release.md)
+
+## Source layout
+
+| Directory | Contents |
+| --- | --- |
+| [`KlassTerm/App`](KlassTerm/App/) and [`KlassTerm/UI`](KlassTerm/UI/) | App lifecycle, menus, workstream sidebar, and settings |
+| [`KlassTerm/Session`](KlassTerm/Session/) and [`KlassTerm/Terminal`](KlassTerm/Terminal/) | CLI launch and resume, terminal rendering, and child process ownership |
+| [`KlassTerm/Workspace`](KlassTerm/Workspace/) and [`KlassTerm/Store`](KlassTerm/Store/) | Workspace state, project and worktree records, and SQLite storage |
+| [`KlassTerm/Attention`](KlassTerm/Attention/) and [`KlassTerm/Messaging`](KlassTerm/Messaging/) | CLI hooks, attention status, peer messages, and MCP tools |
+| [`KlassTermTests`](KlassTermTests/) and [`KlassTermUITests`](KlassTermUITests/) | Unit and UI tests |
 
 ## Contributing
 
-Open an issue with your macOS and Xcode versions, steps to reproduce, and the expected behavior. Keep session transcripts, credentials, and personal paths out of reports. For changes, open a pull request with the affected behavior and what you verified.
+For a bug report, include your macOS and Xcode versions, the pane type and CLI version when relevant, steps to reproduce, and what you expected to happen. Use synthetic examples in place of session transcripts, credentials, and personal paths. For pull requests, describe the user-visible change and the build, tests, or manual checks you ran. [GitHub issues](https://github.com/KlassyCoder/swift-klassterm/issues)
 
-Report vulnerabilities privately through **Security → Report a vulnerability** in the GitHub repository.
-
-See the [macOS release guide](docs/release.md) for Developer ID signing and DMG packaging.
+Report security vulnerabilities privately through **Report a vulnerability** on the repository’s Security page. [GitHub security advisories](https://github.com/KlassyCoder/swift-klassterm/security/advisories)
 
 ## License and branding
 
