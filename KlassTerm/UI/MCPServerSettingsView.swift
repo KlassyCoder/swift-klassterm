@@ -972,7 +972,7 @@ struct MCPServerEditorSheet: View {
                 Text("No projects available.").font(.caption).foregroundStyle(.secondary)
             }
             if model.isAssignedToNoProject {
-                Text("No projects selected. The server is saved but applies to no pane until you check a project.")
+                Text("No projects selected. Enabled servers can still be attached to individual sessions.")
                     .font(.caption).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
