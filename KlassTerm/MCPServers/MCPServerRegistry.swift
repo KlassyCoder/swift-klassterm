@@ -213,12 +213,6 @@ final class MCPServerRegistry {
 
     // MARK: - Test Connection
 
-    private static let probeOwnedHeaders: Set<String> = [
-        "accept", "connection", "content-length", "content-type", "expect", "host",
-        "keep-alive", "mcp-protocol-version", "mcp-session-id", "proxy-connection",
-        "te", "trailer", "transfer-encoding", "upgrade",
-    ]
-
     func connectionTestConfiguration(
         for draft: MCPServerDraft,
         editingID: UUID?,
@@ -245,7 +239,7 @@ final class MCPServerRegistry {
         if draft.transport == .http {
             guard let components = URLComponents(string: draft.url), components.user == nil, components.password == nil,
                   let url = components.url,
-                  !entries.contains(where: { Self.probeOwnedHeaders.contains($0.name.lowercased()) })
+                  !entries.contains(where: { MCPConnectionTestConfiguration.probeOwnedHTTPHeaders.contains($0.name.lowercased()) })
             else { return .failure(.invalidConfiguration) }
             endpoint = url
             command = ""
