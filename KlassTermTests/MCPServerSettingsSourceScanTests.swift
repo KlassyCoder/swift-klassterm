@@ -361,15 +361,22 @@ struct MCPServerSettingsSourceScanTests {
 
     private static func hasLabeledProgress(in spans: [String]) -> Bool {
         spans.contains { span in
-            let compact = span.filter { !$0.isWhitespace }
-            guard compact.contains("model.connectionTestStatus==.testing") || compact.contains("model.isConnectionTestInFlight") else { return false }
-            return M.balancedArguments(of: "ProgressView(", in: compact).contains { $0.hasPrefix("\"") && $0 != "\"\"" }
-                || (compact.contains("ProgressView().accessibilityLabel(\"") && !compact.contains("ProgressView().accessibilityLabel(\"\")"))
+            let condition = #"\bif\s+model\.(?:connectionTestStatus\s*==\s*\.testing|isConnectionTestInFlight)\s*\{"#
+            guard let head = span.range(of: condition, options: .regularExpression),
+                  let testing = M.bracedBody(after: String(span[head].dropLast()), in: span)?.body
+            else { return false }
+            let compact = testing.filter { !$0.isWhitespace }
+            guard compact.hasPrefix("ProgressView("),
+                  let title = M.balancedArguments(of: "ProgressView(", in: compact).first
+            else { return false }
+            return title.range(of: #"^"[^"]+"(?:,|$)"#, options: .regularExpression) != nil
+                || compact.range(of: #"^ProgressView\(\)\.accessibilityLabel\("[^"]+"\)"#, options: .regularExpression) != nil
         }
     }
 
     /// V1. Removing the actual footer Test action, moving feedback to a
-    /// dead helper, or disabling Save on a probe result breaks this scan.
+    /// dead helper, unlabeling the testing branch's ProgressView while
+    /// retaining its status message, or disabling Save on a probe result breaks this scan.
     @Test func connectionTestAndFeedbackAreReachableFromTheSettingsFooter() throws {
         let label = "\"Test Connection\""
         let action = "model.testConnection()"
@@ -396,7 +403,14 @@ struct MCPServerSettingsSourceScanTests {
         try #require(Self.hasRenderedTestFeedback(in: [sampleFeedback]))
         try #require(Self.hasLabeledProgress(in: [sampleFeedback]))
         try #require(!Self.hasRenderedTestFeedback(in: ["Text(\"Failure\")", "let message = model.connectionTestStatus.message"]))
-        try #require(!Self.hasLabeledProgress(in: ["if model.isConnectionTestInFlight { ProgressView() }"]))
+        let unlabeledTesting = """
+            if model.connectionTestStatus == .testing { ProgressView() }
+            else { ProgressView("Testing connection") }
+            """
+        try #require(!Self.hasLabeledProgress(in: [unlabeledTesting, "case .testing: return \"Testing connection\""]))
+        try #require(Self.hasLabeledProgress(in: [#"if model.isConnectionTestInFlight { ProgressView().accessibilityLabel("Testing connection") }"#]))
+        try #require(!Self.hasLabeledProgress(in: [#"if model.isConnectionTestInFlight { let unused = ProgressView("Testing connection"); ProgressView() }"#]))
+        try #require(!Self.hasLabeledProgress(in: [#"if model.isConnectionTestInFlight { ProgressView("", value: 0.5) }"#]))
 
         let sheet = try Self.body(of: "struct MCPServerEditorSheet", in: Self.settingsSource())
         let body = try Self.body(of: "var body: some View", in: sheet)
@@ -406,7 +420,7 @@ struct MCPServerSettingsSourceScanTests {
         let save = try #require(rendered.first { Self.footerButton("model.saveButtonTitle", calls: "settings.saveEditor(ifCurrentIs:model.presentationID)", in: [$0]) }, "The footer reaches the existing Add/Save action")
         #expect(Self.footerButton(label, calls: action, in: rendered), "The rendered Test Connection button must call the current editor action")
         #expect(Self.hasRenderedTestFeedback(in: rendered), "The footer renders bound status copy")
-        #expect(Self.hasLabeledProgress(in: rendered) || MCPConnectionTestStatus.testing.message?.isEmpty == false, "The footer can show progress with an accessible label")
+        #expect(Self.hasLabeledProgress(in: rendered), "The footer's testing branch renders progress with an accessible label")
         #expect(save.contains(".keyboardShortcut(.defaultAction)"))
         #expect(!M.balancedArguments(of: ".disabled(", in: save).contains { $0.contains("connectionTestStatus") || $0.contains("isConnectionTestInFlight") })
         #expect(footer.contains(".keyboardShortcut(.cancelAction)"))

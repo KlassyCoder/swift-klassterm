@@ -13,6 +13,7 @@ nonisolated enum MCPConnectionTestConfiguration: Sendable {
 
 nonisolated enum MCPConnectionTestFailure: Error, Equatable, Sendable {
     case invalidConfiguration
+    case unsupportedHTTPHeaderValue
     case missingCredential
     case credentialDestinationChanged
     case settingsChanged
@@ -40,6 +41,7 @@ nonisolated enum MCPConnectionTestStatus: Equatable, Sendable {
         case .testing: return "Testing connection"
         case .connected: return "Connection successful"
         case .failed(.invalidConfiguration): return "Check the connection fields and try again."
+        case .failed(.unsupportedHTTPHeaderValue): return nil
         case .failed(.missingCredential): return "Enter the missing secure value and try again."
         case .failed(.credentialDestinationChanged): return "Re-enter the secure values to test this destination."
         case .failed(.settingsChanged): return "The saved settings changed. Reopen the editor to test them."

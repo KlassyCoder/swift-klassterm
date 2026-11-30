@@ -81,6 +81,49 @@ struct MCPServerConnectionHTTPTests {
         }
     }
 
+    enum HeaderValue: CaseIterable, Sendable {
+        case ascii, han, emoji, latin1, leadingSpace, trailingSpace, interiorTab
+
+        var value: String {
+            switch self {
+            case .ascii: "A! ~  z"
+            case .han: "漢"
+            case .emoji: "🙂"
+            case .latin1: "é"
+            case .leadingSpace: " leading"
+            case .trailingSpace: "trailing "
+            case .interiorTab: "in\tside"
+            }
+        }
+    }
+
+    /// C1/B5. Dropping the HTTP transport's value check lets a permissive peer report success without the configured header.
+    @Test(arguments: HeaderValue.allCases)
+    func refusesLossyHeaderValuesBeforeOpeningConnection(_ header: HeaderValue) async throws {
+        let server = try MCPLoopbackHTTP { request, peer in
+            Self.respondToHealthyProbe(request, peer)
+        }
+        defer { server.stop() }
+        let endpoint = "/probe?draft=1"
+        let url = try await server.url(endpoint)
+        let tester = MCPServerConnectionTester(timeout: .seconds(3))
+        let attempt = MCPProbeAttempt(tester, .http(url: url, headers: ["Authorization": Self.authorization, "X-MCP-Fixture": header.value]))
+        defer { attempt.cancel() }
+
+        if header == .ascii {
+            try await attempt.requireOutcome(.success)
+            let requests = server.requests
+            #expect(requests.count == 2)
+            try assertInitialize(try #require(requests.first), endpoint: endpoint)
+            try assertNotification(try #require(requests.last), endpoint: endpoint)
+            #expect(requests.map { $0.headers["x-mcp-fixture"] } == ["A! ~  z", "A! ~  z"])
+        } else {
+            try await attempt.requireOutcome(.failure(.unsupportedHTTPHeaderValue))
+            #expect(server.requests.isEmpty)
+            #expect(server.peers.value.isEmpty, "A connection is observable even before the fixture can parse a request")
+        }
+    }
+
     enum StreamReply: CaseIterable, Sendable {
         case complete, missingDelimiter, truncated, junkAfterJSON, invalidUTF8
     }
@@ -223,6 +266,58 @@ struct MCPServerConnectionHTTPTests {
         #expect(retryRequests.count == 2)
     }
 
+    enum RejectedSession: CaseIterable, Sendable {
+        case malformedWithSession, unsupportedVersionWithSession, malformedWithoutSession, malformedWithInvalidSession
+
+        var assignsUsableID: Bool { self == .malformedWithSession || self == .unsupportedVersionWithSession }
+    }
+
+    /// C3. Losing the validated ID on initialize failure skips DELETE. Using the offered or rejected version changes the cleanup header.
+    @Test(arguments: RejectedSession.allCases)
+    func endsAssignedSessionWhenInitializeFails(_ reply: RejectedSession) async throws {
+        let sessionID = "fixture-rejected-session"
+        let server = try MCPLoopbackHTTP { request, peer in
+            if request.method == "DELETE" {
+                if reply != .malformedWithSession { peer.reply(405) }
+                return
+            }
+            guard request.rpcMethod == "initialize", let id = request.encodedID else {
+                peer.reply(202)
+                return
+            }
+            var headers = ["Content-Type": "application/json"]
+            if reply.assignsUsableID { headers["MCP-Session-Id"] = sessionID }
+            if reply == .malformedWithInvalidSession { headers["MCP-Session-Id"] = "fixture invalid-session" }
+            let initialize: InitializeReply = reply == .unsupportedVersionWithSession ? .unsupportedVersion : .malformed
+            peer.reply(200, headers: headers, body: initialize.body(for: id))
+        }
+        defer { server.stop() }
+
+        let endpoint = "/probe?draft=1"
+        let tester = MCPServerConnectionTester(timeout: .seconds(8))
+        let attempt = try await probe(server, endpoint: endpoint, tester: tester)
+        defer { attempt.cancel() }
+        let expected: MCPProbeOutcome = reply == .unsupportedVersionWithSession ? .failure(.unsupportedVersion) : .failure(.protocolError)
+        try await attempt.requireOutcome(expected, within: .seconds(3))
+        let requests = server.requests
+        try assertInitialize(try #require(requests.first), endpoint: endpoint)
+        let expectedMethods = reply.assignsUsableID ? ["POST", "DELETE"] : ["POST"]
+        try #require(requests.map(\.method) == expectedMethods)
+        guard reply.assignsUsableID else { return }
+
+        let cleanup = try #require(requests.last)
+        #expect(cleanup.endpoint == endpoint)
+        #expect(cleanup.headers["authorization"] == Self.authorization)
+        #expect(cleanup.headers["mcp-session-id"] == sessionID)
+        #expect(cleanup.headers["mcp-protocol-version"] == "2025-03-26")
+        #expect(cleanup.body.isEmpty)
+        if reply == .malformedWithSession {
+            let held = try #require(server.peers.value.dropFirst().first)
+            #expect(!held.fixtureSentEOF.value)
+            #expect(await probeEventually { held.clientDisconnected.value })
+        }
+    }
+
     enum Redirect: CaseIterable, Sendable {
         case crossOrigin302, crossOrigin307, crossOrigin308, sameOrigin307
 
@@ -325,10 +420,11 @@ struct MCPServerConnectionHTTPTests {
     }
 
     /// C6 HTTP. Comparing with >=, budgeting accepted frames only or resetting the stream count breaks this boundary.
+    /// Rejecting the last available byte only in the SSE collector blocks the LF that dispatches the exact-limit event.
     @Test(arguments: BudgetReply.allCases)
     func countsConsumedResponseBytesIncludingUnusedPrefix(_ reply: BudgetReply) async throws {
         let limit = 512
-        let measuredBytes = MCPFixtureValue(0)
+        let sentPrefix = MCPFixtureValue<Data?>(nil)
         let withheldMatch = MCPFixtureValue<Data?>(nil)
         let server = try MCPLoopbackHTTP { request, peer in
             guard request.rpcMethod == "initialize", let id = request.encodedID else {
@@ -340,22 +436,22 @@ struct MCPServerConnectionHTTPTests {
             case .jsonAtLimit, .jsonOverLimit:
                 let length = limit + (reply.fits ? 0 : 1)
                 let padding = String(repeating: " ", count: max(0, length - matching.utf8.count))
-                measuredBytes.update { $0 = padding.utf8.count + matching.utf8.count }
+                sentPrefix.update { $0 = Data((padding + matching).utf8) }
                 peer.stream([Data(padding.utf8), Data(matching.utf8)], finish: true, contentType: "application/json")
-            case .streamAtLimit, .streamOverLimit:
-                let skipped = "data: \(Self.unrelatedNotification)\r\n\r\n"
-                let match = "data: \(matching)\r\n\r\n"
-                let chunks: [String]
-                if reply.fits {
-                    let padding = String(repeating: "p", count: max(0, limit - skipped.utf8.count - match.utf8.count - 3))
-                    chunks = [skipped, ":" + padding + "\r\n", match]
-                } else {
-                    let unfinished = "data: " + String(repeating: "p", count: limit + 1 - skipped.utf8.count - 6)
-                    chunks = [skipped, unfinished]
-                    withheldMatch.update { $0 = Data(("\r\n\r\n" + match).utf8) }
-                }
-                measuredBytes.update { $0 = chunks.reduce(0) { $0 + $1.utf8.count } }
+            case .streamAtLimit:
+                let skipped = "data: \(Self.unrelatedNotification)\n\n"
+                let match = "data: \(matching)\n\n"
+                let padding = String(repeating: "p", count: max(0, limit - skipped.utf8.count - match.utf8.count - 2))
+                let comment = ":" + padding + "\n"
+                let chunks = [skipped, comment, String(match.dropLast()), "\n"]
+                sentPrefix.update { $0 = Data((skipped + comment + match).utf8) }
                 peer.stream(chunks.map { Data($0.utf8) }, finish: false)
+            case .streamOverLimit:
+                let skipped = "data: \(Self.unrelatedNotification)\r\n\r\n"
+                let unfinished = "data: " + String(repeating: "p", count: limit + 1 - skipped.utf8.count - 6)
+                withheldMatch.update { $0 = Data(("\r\n\r\ndata: \(matching)\r\n\r\n").utf8) }
+                sentPrefix.update { $0 = Data((skipped + unfinished).utf8) }
+                peer.stream([Data(skipped.utf8), Data(unfinished.utf8)], finish: false)
             }
         }
         defer {
@@ -366,13 +462,24 @@ struct MCPServerConnectionHTTPTests {
         let tester = MCPServerConnectionTester(timeout: .seconds(3), responseByteLimit: limit)
         let attempt = try await probe(server, tester: tester)
         defer { attempt.cancel() }
+        try await attempt.requireEntry("The fixture built the response bytes for the received initialize") { sentPrefix.value != nil }
+        let prefix = try #require(sentPrefix.value)
+        try #require(prefix.count == limit + (reply.fits ? 0 : 1))
+        if reply == .streamAtLimit {
+            try #require(prefix.range(of: Data("\n:p".utf8)) != nil, "A nonempty SSE comment fills the difference")
+            try #require(!prefix.contains(0x0d), "Only LF can end a line in this fixture")
+            try #require(prefix.suffix(2).elementsEqual([0x0a, 0x0a]), "The blank line dispatches the matching event on byte 512")
+        }
         let expected: MCPProbeOutcome = reply.fits ? .success : .failure(.responseTooLarge)
         try await attempt.requireOutcome(expected)
         try assertInitialize(try #require(server.requests.first), endpoint: "/probe?draft=1")
-        #expect(measuredBytes.value == limit + (reply.fits ? 0 : 1))
         if reply.fits {
             try assertNotification(try #require(server.requests.last))
             #expect(server.requests.count == 2)
+            if reply == .streamAtLimit {
+                let stream = try #require(server.peers.value.first)
+                #expect(!stream.fixtureSentEOF.value)
+            }
         } else {
             #expect(server.requests.count == 1)
         }

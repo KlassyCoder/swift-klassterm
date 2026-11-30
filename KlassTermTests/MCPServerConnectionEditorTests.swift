@@ -242,6 +242,70 @@ struct MCPServerConnectionEditorTests {
         #expect(fixture.secrets.writeCount == 1 && fixture.secrets.deleteCount == 0)
     }
 
+    /// B5. Skipping probe-only validation forwards a typed or retained value to the tester. Applying it to Save blocks the ordinary catalog writes.
+    @Test func lossyHTTPHeadersRefuseTestingAndAllowSave() async throws {
+        let endpoint = "https://fixture-header-endpoint.test/mcp"
+        let headerName = "X-Fixture-Header"
+        let value = "fixture-漢-value"
+        let ascii = "A! ~  z"
+        let expectedCopy = "Use printable ASCII in HTTP header values, with spaces only between characters."
+
+        func checkRefusal(_ editor: MCPServerEditorModel, in fixture: Fixture) async throws {
+            let task = editor.testConnection()
+            #expect(editor.connectionTestStatus == .failed(.unsupportedHTTPHeaderValue))
+            #expect(task == nil)
+            #expect(!editor.isConnectionTestInFlight)
+            let message = editor.connectionTestStatus.message
+            #expect(message == expectedCopy)
+            #expect(message?.contains(endpoint) == false)
+            #expect(message?.contains(headerName) == false)
+            #expect(message?.contains(value) == false)
+            if let task { try await finish(task) }
+            #expect(await fixture.tester.calls.isEmpty)
+            #expect(fixture.store.totalWrites == 0 && fixture.secrets.writeCount == 0)
+        }
+
+        let plain = makeFixture()
+        let typedHeader = X.entryDraft(headerName, value)
+        let adding = try add(X.httpDraft("typed-header", url: endpoint, headers: [typedHeader]), in: plain)
+        try #require(adding.draft.headers.first?.value == value)
+        try await checkRefusal(adding, in: plain)
+        expectReads(plain, accounts: [])
+        plain.settings.saveEditor(ifCurrentIs: adding.presentationID)
+        #expect(plain.settings.editor == nil)
+        #expect(plain.store.insertCount == 1)
+        let inserted = try #require(plain.store.rows.first)
+        #expect(inserted.headers.map(\.value) == [value])
+
+        let stored = X.secure(.header, headerName, valueBytes: value.utf8.count)
+        let account = X.account(stored.id)
+        let row = X.http("retained-header", url: endpoint, headers: [stored])
+        let secure = makeFixture([row], secrets: [account: value])
+        let editing = try edit(row, in: secure)
+        let retained = try #require(editing.draft.headers.first)
+        try #require(retained.value.isEmpty && retained.isSecure && retained.existingEntryID == stored.id)
+        try #require(editing.draft.url == endpoint && secure.secrets.items[account] == value)
+        editing.draft.name = "renamed-retained-header"
+        try await checkRefusal(editing, in: secure)
+        expectReads(secure, accounts: [account])
+        secure.settings.saveEditor(ifCurrentIs: editing.presentationID)
+        #expect(secure.settings.editor == nil)
+        #expect(secure.store.updateCount == 1)
+        let saved = try #require(secure.store.row(id: row.id))
+        #expect(saved.name == "renamed-retained-header" && saved.headers == [stored])
+        #expect(secure.secrets.items[account] == value && secure.secrets.writeCount == 0)
+
+        let reopened = try edit(saved, in: secure)
+        let savedHeader = try #require(reopened.draft.headers.first)
+        let callsBeforeReplacement = await secure.tester.calls.count
+        reopened.setEntryValue(kind: .header, id: savedHeader.id, ascii)
+        try await run(reopened)
+        let calls = await secure.tester.calls
+        #expect(calls.count == callsBeforeReplacement + 1)
+        try requireHTTP(calls.last, url: endpoint, headers: [headerName: ascii])
+        expectReads(secure, accounts: [account])
+    }
+
     /// B2. Looking up retained credentials by draft UUID, name, or another
     /// definition, enabling Keychain interaction, or preferring stored bytes
     /// over typed bytes changes the read log or captured request.
@@ -766,8 +830,8 @@ struct MCPServerConnectionEditorTests {
     }
 
     /// C7. An exclusive ceiling rejects the exact limit. Ignoring any used
-    /// field or framing byte, or counting the final é as one byte, forwards
-    /// the otherwise-valid draft that exceeds the limit by exactly one.
+    /// field or framing byte, or counting the final stdio é as one byte,
+    /// forwards the otherwise-valid draft that exceeds the limit by exactly one.
     @Test(arguments: RequestKind.allCases)
     func requestBudgetIncludesEveryActiveFieldAndUTF8Byte(_ kind: RequestKind) async throws {
         let endpoint = "https://x.test/mcp"
@@ -793,7 +857,7 @@ struct MCPServerConnectionEditorTests {
         }
         let tail = String(repeating: "t", count: exactTailBytes - 1)
         let exact = tail + "t"
-        let over = tail + "é"
+        let over = kind == .http ? exact + "t" : tail + "é"
         #expect(exact.utf8.count == exactTailBytes && over.utf8.count == exactTailBytes + 1)
         let entries = names.enumerated().map { X.entryDraft($0.element, $0.offset == 3 ? exact : large) }
         #expect(entries.count == 4 && entries.allSatisfy { $0.value.utf8.count <= 32_768 })
