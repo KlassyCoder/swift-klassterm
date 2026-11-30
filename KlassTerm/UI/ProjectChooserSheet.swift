@@ -47,7 +47,6 @@ struct ProjectChooserSheet: View {
     @State private var selectedProject: ProjectRecord?
     @State private var mcpDraft = SessionMCPSelectionDraft()
     @State private var mcpChoices: [SessionMCPServerChoice] = []
-    @State private var mcpCatalogUnavailable = false
     @State private var canReloadMCPServers = false
 
     /// Which CLI a pane opened from this sheet runs (plan section 4.1: "the
@@ -275,6 +274,10 @@ struct ProjectChooserSheet: View {
         isTargetedWorkstreamChooser && !opensAPIChat && selectedCLI.carriesConversation
     }
 
+    private var mcpCatalogUnavailable: Bool {
+        workspace.sessionMCPCatalogIsUnavailable()
+    }
+
     private var currentProject: ProjectRecord? {
         guard let selectedProject,
               workspace.registry.record(id: selectedProject.id)?.folderPath == selectedProject.folderPath
@@ -318,18 +321,24 @@ struct ProjectChooserSheet: View {
         guard showsSessionMCPServers, let project = currentProject, let workstreamID = effectiveSelection else {
             mcpDraft = SessionMCPSelectionDraft()
             mcpChoices = []
-            mcpCatalogUnavailable = false
             return
         }
         mcpDraft = workspace.chooserMCPSelectionDraft(projectID: project.id, workstreamID: workstreamID)
         mcpChoices = workspace.chooserMCPServerChoices(projectID: project.id, workstreamID: workstreamID)
-        mcpCatalogUnavailable = workspace.sessionMCPCatalogIsUnavailable()
     }
 
     private var sessionMCPControls: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("MCP Servers").font(.headline)
             SessionMCPServerChecklist(choices: mcpChoices, draft: $mcpDraft, catalogUnavailable: mcpCatalogUnavailable)
+            Button("Use Inherited Servers") {
+                guard let project = currentProject, let workstreamID = effectiveSelection else { return }
+                mcpDraft = workspace.chooserMCPInheritedDraft(projectID: project.id, workstreamID: workstreamID)
+                mcpChoices = workspace.chooserMCPServerChoices(projectID: project.id, workstreamID: workstreamID)
+                openError = nil
+                canReloadMCPServers = false
+            }
+            .disabled(mcpCatalogUnavailable || mcpDraft.selection == .inherited)
             if canReloadMCPServers {
                 Button("Reload MCP Servers") {
                     selectProject(selectedProjectID: selectedProject?.id)

@@ -13,7 +13,6 @@ struct SessionMCPServersEditorSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var draft: SessionMCPSelectionDraft
     @State private var choices: [SessionMCPServerChoice]
-    @State private var catalogUnavailable: Bool
     @State private var pendingRestart: PendingRestart?
     @State private var hideRestartWarning = false
     @State private var error: PaneMCPSelectionError?
@@ -24,7 +23,6 @@ struct SessionMCPServersEditorSheet: View {
         self.displayName = displayName
         _draft = State(initialValue: workspace.sessionMCPSelectionDraft(for: target))
         _choices = State(initialValue: workspace.sessionMCPServerChoices(for: target))
-        _catalogUnavailable = State(initialValue: workspace.sessionMCPCatalogIsUnavailable())
     }
 
     var body: some View {
@@ -44,6 +42,10 @@ struct SessionMCPServersEditorSheet: View {
         }
         .padding(24)
         .frame(width: 500)
+    }
+
+    private var catalogUnavailable: Bool {
+        workspace.sessionMCPCatalogIsUnavailable()
     }
 
     private var editor: some View {
@@ -67,7 +69,7 @@ struct SessionMCPServersEditorSheet: View {
                     draft = workspace.sessionMCPInheritedDraft(for: target)
                     refreshChoices()
                 }
-                .disabled(draft.selection == .inherited)
+                .disabled(catalogUnavailable || draft.selection == .inherited)
                 Spacer()
                 Button("Cancel") {
                     dismiss()
@@ -106,7 +108,6 @@ struct SessionMCPServersEditorSheet: View {
 
     private func refreshChoices() {
         choices = workspace.sessionMCPServerChoices(for: target)
-        catalogUnavailable = workspace.sessionMCPCatalogIsUnavailable()
         error = nil
     }
 

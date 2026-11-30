@@ -734,7 +734,19 @@ nonisolated enum KlassTermSchema {
                 """)
         }
 
-        migrator.registerMigration("v19_default_session_mcp_selection_empty") { _ in }
+        // Panes without a marker used inheritance in v18, including those
+        // that deliberately returned to it. Convert that state once.
+        migrator.registerMigration("v19_default_session_mcp_selection_empty") { db in
+            try db.execute(sql: """
+                INSERT INTO paneMCPSelection (paneId)
+                SELECT p.id
+                FROM pane AS p
+                WHERE p.kind = 'terminal' AND p.cli IN (?, ?)
+                  AND NOT EXISTS (
+                      SELECT 1 FROM paneMCPSelection AS s WHERE s.paneId = p.id
+                  )
+                """, arguments: [CLIKind.claude.rawValue, CLIKind.codex.rawValue])
+        }
 
         return migrator
     }

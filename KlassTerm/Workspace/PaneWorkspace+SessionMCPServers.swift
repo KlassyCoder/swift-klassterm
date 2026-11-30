@@ -34,11 +34,11 @@ extension PaneWorkspace {
     }
 
     func chooserMCPSelectionDraft(projectID: UUID, workstreamID: WorkstreamID) -> SessionMCPSelectionDraft {
-        inheritedMCPSelectionDraft(projectID: projectID, workstreamID: workstreamID)
+        SessionMCPSelectionDraft()
     }
 
     func chooserMCPInheritedDraft(projectID: UUID, workstreamID: WorkstreamID) -> SessionMCPSelectionDraft {
-        SessionMCPSelectionDraft(selection: .explicit([]))
+        inheritedMCPSelectionDraft(projectID: projectID, workstreamID: workstreamID)
     }
 
     func isTargetedChooserWorkstream(_ workstreamID: WorkstreamID, inWindow windowID: WindowID) -> Bool {
@@ -61,7 +61,7 @@ extension PaneWorkspace {
                                                        workstreamID: workstreamID, inWindow: inWindow)
             let selection = cli.carriesConversation ? draft.selection : .inherited
             if cli.carriesConversation {
-                try validateMCPSelectionDraft(draft, original: .inherited, projectID: projectID, workstreamID: workstreamID)
+                try validateMCPSelectionDraft(draft, original: .explicit([]), projectID: projectID, workstreamID: workstreamID)
             }
             let pane = openPane(record: project, workstreamID: workstreamID, cli: cli, mcpSelection: selection)
             guard panes.contains(where: { $0.id == pane.id }) else { return .failure(.openFailed) }
@@ -272,9 +272,9 @@ extension PaneWorkspace {
     }
 
     private func inheritedMCPSelectionDraft(projectID: UUID?, workstreamID: WorkstreamID) -> SessionMCPSelectionDraft {
-        guard !sessionMCPCatalogIsUnavailable() else { return SessionMCPSelectionDraft() }
+        guard !sessionMCPCatalogIsUnavailable() else { return SessionMCPSelectionDraft(selection: .inherited) }
         let definitions = MCPServerResolution.effective(mcpServers.servers, projectID: projectID, workstreamID: workstreamID)
-        return SessionMCPSelectionDraft(inheritedBaseline: Set(definitions.map(\.id)),
+        return SessionMCPSelectionDraft(selection: .inherited, inheritedBaseline: Set(definitions.map(\.id)),
                                         selectedDefinitions: definitions.map { sessionMCPServerChoice($0) })
     }
 
@@ -298,23 +298,24 @@ extension PaneWorkspace {
     private func validateMCPSelectionDraft(
         _ draft: SessionMCPSelectionDraft, original: PaneMCPSelection, projectID: UUID?, workstreamID: WorkstreamID
     ) throws {
-        guard case .explicit(let ids) = draft.selection else { return }
-        guard ids.count <= MCPServerLimits.maxServers else { throw PaneMCPSelectionError.ineligibleSelection }
-        if let expected = draft.inheritedBaseline {
+        if draft.selection == .inherited || draft.inheritedBaseline != nil {
             guard !sessionMCPCatalogIsUnavailable() else { throw PaneMCPSelectionError.catalogUnavailable }
+            guard let expected = draft.inheritedBaseline else { throw PaneMCPSelectionError.staleDraft }
             let live = MCPServerResolution.effective(mcpServers.servers, projectID: projectID, workstreamID: workstreamID)
             guard Set(live.map(\.id)) == expected else { throw PaneMCPSelectionError.staleDraft }
-        } else if original == .inherited {
-            throw PaneMCPSelectionError.staleDraft
+            let preview = draft.selection == .inherited ? draft.selectedDefinitions : draft.inheritedDefinitions
+            if let preview {
+                try validateMCPDefinitionPreviews(preview, live: live)
+            }
         }
+        guard case .explicit(let ids) = draft.selection else { return }
+        guard ids.count <= MCPServerLimits.maxServers else { throw PaneMCPSelectionError.ineligibleSelection }
         guard !ids.isEmpty else { return }
         guard !sessionMCPCatalogIsUnavailable() else { throw PaneMCPSelectionError.catalogUnavailable }
 
         let liveDefinitions = mcpServers.servers.filter { ids.contains($0.id) }
-        guard liveDefinitions.count == ids.count,
-              draft.selectedDefinitions.count == ids.count,
-              Set(draft.selectedDefinitions.map(\.id)) == ids else { throw PaneMCPSelectionError.staleDraft }
-        let previews = Dictionary(uniqueKeysWithValues: draft.selectedDefinitions.map { ($0.id, $0) })
+        guard liveDefinitions.count == ids.count else { throw PaneMCPSelectionError.staleDraft }
+        try validateMCPDefinitionPreviews(draft.selectedDefinitions, live: liveDefinitions)
         let retained: Set<UUID>
         switch original {
         case .inherited: retained = []
@@ -322,17 +323,29 @@ extension PaneWorkspace {
         }
         var names: Set<String> = []
         for record in liveDefinitions {
-            let eligible = MCPServerResolution.isEligible(record)
+            guard MCPServerResolution.isEligible(record)
+                    || (!record.isEnabled && retained.contains(record.id)
+                        && MCPServerResolution.isSupportedDefinition(record)),
+                  names.insert(record.name).inserted else { throw PaneMCPSelectionError.ineligibleSelection }
+        }
+    }
+
+    private func validateMCPDefinitionPreviews(
+        _ definitions: [SessionMCPServerChoice], live: [MCPServerRecord]
+    ) throws {
+        guard definitions.count == live.count, Set(definitions.map(\.id)).count == definitions.count else {
+            throw PaneMCPSelectionError.staleDraft
+        }
+        let previews = Dictionary(uniqueKeysWithValues: definitions.map { ($0.id, $0) })
+        for record in live {
             // Deleting a project can change membership without updating the
             // definition revision. Renaming a project only changes the label.
             guard let preview = previews[record.id], preview.name == record.name,
                   preview.scope == record.scope,
-                  preview.updatedAt == record.updatedAt, preview.isEligible == eligible else {
+                  preview.updatedAt == record.updatedAt,
+                  preview.isEligible == MCPServerResolution.isEligible(record) else {
                 throw PaneMCPSelectionError.staleDraft
             }
-            guard eligible || (!record.isEnabled && retained.contains(record.id)
-                               && MCPServerResolution.isSupportedDefinition(record)),
-                  names.insert(record.name).inserted else { throw PaneMCPSelectionError.ineligibleSelection }
         }
     }
 }

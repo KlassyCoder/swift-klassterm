@@ -17,9 +17,10 @@ nonisolated struct SessionMCPServerChoice: Identifiable, Equatable, Sendable {
 }
 
 nonisolated struct SessionMCPSelectionDraft: Equatable, Sendable {
-    var selection: PaneMCPSelection = .inherited
+    var selection: PaneMCPSelection = .explicit([])
     var inheritedBaseline: Set<UUID>? = nil
     var selectedDefinitions: [SessionMCPServerChoice] = []
+    private(set) var inheritedDefinitions: [SessionMCPServerChoice]? = nil
 
     var checkedIDs: Set<UUID> {
         switch selection {
@@ -29,15 +30,22 @@ nonisolated struct SessionMCPSelectionDraft: Equatable, Sendable {
     }
 
     mutating func setSelected(_ isSelected: Bool, choice: SessionMCPServerChoice) {
+        var ids = checkedIDs
+        guard ids.contains(choice.id) != isSelected, !isSelected || choice.isEligible else { return }
+        if selection == .inherited, inheritedBaseline != nil {
+            // Keep the preview intact while the explicit choices are edited.
+            inheritedDefinitions = selectedDefinitions
+        }
         if isSelected {
-            guard choice.isEligible else { return }
+            ids.subtract(selectedDefinitions.lazy.filter { $0.name == choice.name }.map(\.id))
+            ids.insert(choice.id)
             selectedDefinitions.removeAll { $0.name == choice.name }
             selectedDefinitions.append(choice)
         } else {
+            ids.remove(choice.id)
             selectedDefinitions.removeAll { $0.id == choice.id }
         }
-        let ids = Set(selectedDefinitions.map(\.id))
-        selection = ids == inheritedBaseline ? .inherited : .explicit(ids)
+        selection = .explicit(ids)
     }
 }
 
