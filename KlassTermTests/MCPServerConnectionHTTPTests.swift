@@ -580,7 +580,7 @@ private nonisolated final class MCPLoopbackHTTP: @unchecked Sendable {
         listener = try NWListener(using: parameters)
         listener.stateUpdateHandler = { [weak self] state in
             guard let self, case .ready = state else { return }
-            port.update { $0 = listener.port?.rawValue }
+            port.update { $0 = self.listener.port?.rawValue }
         }
         listener.newConnectionHandler = { [weak self] connection in
             guard let self, !stopped.value else {
