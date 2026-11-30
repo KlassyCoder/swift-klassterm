@@ -25,10 +25,10 @@ struct PaneRowView: View {
 
     var body: some View {
         HStack(spacing: 8) {
-            VStack(spacing: 3) {
+            VStack(spacing: 9) {
                 Circle()
                     .fill(Self.statusColor(for: row.status.tint))
-                    .frame(width: 6, height: 6)
+                    .frame(width: 12, height: 12)
                     .accessibilityHidden(true)
                 Image(systemName: row.kindSymbol)
                     .foregroundStyle(row.kindTint.color ?? (row.isSelected ? Color.primary : Color.secondary))
@@ -39,6 +39,7 @@ struct PaneRowView: View {
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 4) {
                     Text(row.title)
+                        .fontWeight(.semibold)
                         .lineLimit(1)
                         .truncationMode(.middle)
                     if row.isMissing {
@@ -50,7 +51,7 @@ struct PaneRowView: View {
                 }
                 if let subtitle = row.subtitle {
                     Text(subtitle)
-                        .font(.caption2)
+                        .font(.caption2.weight(.regular))
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                         .truncationMode(.middle)
@@ -116,7 +117,7 @@ struct PaneRowView: View {
                     }
                     if let branch = row.branch {
                         Text("· " + branch)
-                            .font(.caption2)
+                            .font(.caption2.weight(.regular))
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
                             .truncationMode(.middle)
@@ -176,7 +177,7 @@ struct PaneRowView: View {
         case .green: return .green
         case .yellow: return .yellow
         case .red: return .red
-        case .gray: return .gray
+        case .gray: return .gray.opacity(0.65)
         }
     }
 

@@ -91,7 +91,18 @@ struct WorkstreamRailView: View {
                                             // and `RailRowModel` stay untouched.
                                             PeerWaitingBadge(count: model.waitingMessages[row.id] ?? 0, blockedReason: model.waitingBlockedReasons[row.id])
                                         }
-                                        .listRowInsets(EdgeInsets(top: 1, leading: 4, bottom: 1, trailing: 4))
+                                        .padding(.bottom, 2)
+                                        .overlay(alignment: .bottom) {
+                                            if row.id != section.rows.last?.id {
+                                                Rectangle()
+                                                    .fill(Color.primary.opacity(0.09))
+                                                    .frame(height: 1)
+                                                    .padding(.horizontal, 32)
+                                                    .allowsHitTesting(false)
+                                                    .accessibilityHidden(true)
+                                            }
+                                        }
+                                        .listRowInsets(EdgeInsets(top: 2, leading: 4, bottom: 2, trailing: 4))
                                         .contextMenu {
                                             PaneActionMenuItems(workspace: workspace, paneID: row.id, windowID: windowID)
                                             CodexAutoCompactionMenuItem(workspace: workspace, paneID: row.id, onOpen: onSetCodexAutoCompaction)
