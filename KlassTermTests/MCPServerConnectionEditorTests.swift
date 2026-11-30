@@ -827,10 +827,15 @@ struct MCPServerConnectionEditorTests {
     }
 }
 
-private actor ConnectionEditorTester: MCPServerConnectionTesting {
+private nonisolated final class ConnectionEditorTester: MCPServerConnectionTesting, @unchecked Sendable {
     private let outcome: Result<Void, MCPConnectionTestFailure>
     private let gates: [EditorProbeGate]
-    private(set) var calls: [MCPConnectionTestConfiguration] = []
+    private let lock = NSLock()
+    private var recordedCalls: [MCPConnectionTestConfiguration] = []
+
+    var calls: [MCPConnectionTestConfiguration] {
+        get async { lock.withLock { recordedCalls } }
+    }
 
     init(outcome: Result<Void, MCPConnectionTestFailure> = .success(()), gates: [EditorProbeGate] = []) {
         self.outcome = outcome
@@ -838,8 +843,11 @@ private actor ConnectionEditorTester: MCPServerConnectionTesting {
     }
 
     func test(_ configuration: MCPConnectionTestConfiguration) async -> Result<Void, MCPConnectionTestFailure> {
-        let gate = gates.dropFirst(calls.count).first
-        calls.append(configuration)
+        let gate = lock.withLock {
+            let gate = gates.dropFirst(recordedCalls.count).first
+            recordedCalls.append(configuration)
+            return gate
+        }
         await gate?.wait()
         return outcome
     }
