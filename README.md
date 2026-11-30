@@ -7,7 +7,8 @@ KlassTerm is a native macOS terminal workspace for Claude Code, Codex, and your 
 - **Workstreams and panes.** Register project folders, group related panes by task, and move workstreams between windows. Each terminal pane has its own working directory and runs in an embedded pseudoterminal.
 - **Saved sessions.** Reopen a workstream and resume a Claude Code or Codex conversation when its CLI session is still available. Reopened shell panes start a fresh login shell in the saved folder.
 - **Attention and usage.** See when an agent pane needs input or has finished. Check available Claude Code and Codex usage limits from the workspace.
-- **Peer messaging.** Agents in KlassTerm can discover workstreams and sessions, exchange messages, and check usage through the built-in `klassterm` MCP server. KlassTerm also supports configuring other MCP servers for projects.
+- **Peer messaging.** Agents in KlassTerm can discover workstreams and sessions, exchange messages, and check usage through the built-in `klassterm` MCP server.
+- **Session MCP servers.** New Claude Code and Codex panes start with no servers selected from the KlassTerm catalog. Choose individual servers or **Use Inherited Servers** in a workstream’s **New Pane…** dialog or by choosing **MCP Servers…** from a pane’s menu. When adding or editing a stdio or Streamable HTTP server in **Settings → MCP Servers**, **Test Connection** tries the MCP handshake with your current draft. You can save a valid draft even if the test fails.
 - **API chat.** Open a chat pane with an enabled provider and model configured in **Settings → AI Providers**. API chat has its own saved conversations.
 
 ## First run
