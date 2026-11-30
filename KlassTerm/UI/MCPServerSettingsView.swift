@@ -119,17 +119,22 @@ nonisolated enum MCPServerEditorSaveResult: Equatable, Sendable {
 @MainActor
 @Observable
 final class MCPServerEditorModel: Identifiable {
-    var draft: MCPServerDraft
+    var draft: MCPServerDraft {
+        didSet { invalidateConnectionTest() }
+    }
     let presentationID: UUID
     private(set) var existingServerID: UUID?
     private(set) var isClosed: Bool = false
     private(set) var saveMessage: String?
     private(set) var connectionTestStatus: MCPConnectionTestStatus = .idle
-    var isConnectionTestInFlight: Bool { false }
+    var isConnectionTestInFlight: Bool { connectionTestTask != nil }
 
     nonisolated var id: UUID { presentationID }
 
     @ObservationIgnored private let registry: MCPServerRegistry
+    @ObservationIgnored private let connectionTester: any MCPServerConnectionTesting
+    @ObservationIgnored private var connectionTestID: UUID?
+    private var connectionTestTask: Task<Void, Never>?
     /// R59: read fresh at `save()` time, never captured once at presentation
     /// - the registry itself holds no project/workstream reference to check
     /// this, so the settings model (which does) supplies it live.
@@ -162,17 +167,67 @@ final class MCPServerEditorModel: Identifiable {
         self.liveWorkstreamIDs = liveWorkstreamIDs
         self.presentationID = presentationID
         self.baseline = baseline
+        self.connectionTester = connectionTester
     }
 
     @discardableResult
     func testConnection() -> Task<Void, Never>? {
+        guard !isClosed, !isConnectionTestInFlight else { return nil }
+        if firstBlankFailedSecretName() != nil {
+            connectionTestStatus = .failed(.missingCredential)
+            return nil
+        }
+
         switch registry.connectionTestConfiguration(for: draft, editingID: existingServerID, baseline: baseline) {
         case .failure(let failure):
             connectionTestStatus = .failed(failure)
-        case .success:
-            connectionTestStatus = .failed(.notImplemented)
+            return nil
+        case .success(let configuration):
+            let attemptID = UUID()
+            let editingID = existingServerID
+            let expectedRecord = baseline
+            connectionTestID = attemptID
+            connectionTestStatus = .testing
+            let task = Task { [weak self, connectionTester] in
+                let cancelledBeforeStart = Task.isCancelled
+                let transport = Task<Result<Void, MCPConnectionTestFailure>, Never>.detached(priority: .userInitiated) {
+                    guard !cancelledBeforeStart, !Task.isCancelled else { return .failure(.cancelled) }
+                    return await connectionTester.test(configuration)
+                }
+                let result = await withTaskCancellationHandler {
+                    await transport.value
+                } onCancel: {
+                    transport.cancel()
+                }
+
+                guard let self else { return }
+                // Keep the slot occupied until the transport has finished
+                // cleanup, even if this draft has invalidated publication.
+                self.connectionTestTask = nil
+                guard !self.isClosed, self.connectionTestID == attemptID else { return }
+                self.connectionTestID = nil
+                if let editingID, self.registry.servers.first(where: { $0.id == editingID }) != expectedRecord {
+                    self.connectionTestStatus = .failed(.settingsChanged)
+                    return
+                }
+                if Task.isCancelled {
+                    self.connectionTestStatus = .failed(.cancelled)
+                    return
+                }
+                switch result {
+                case .success: self.connectionTestStatus = .connected
+                case .failure(let failure): self.connectionTestStatus = .failed(failure)
+                }
+            }
+            connectionTestTask = task
+            return task
         }
-        return nil
+    }
+
+    private func invalidateConnectionTest() {
+        connectionTestID = nil
+        connectionTestTask?.cancel()
+        connectionTestStatus = .idle
     }
 
     /// Amendment 1 finding 2: whether the entry draft `id` (of `kind`)
@@ -190,6 +245,7 @@ final class MCPServerEditorModel: Identifiable {
     /// of these outright rather than silently committing a secure row that
     /// can never be read back.
     func keepsStoredSecureValue(kind: MCPEntryKind, id: UUID) -> Bool {
+        guard kind == draft.transport.usedEntryKind else { return false }
         let drafts = kind == .environment ? draft.environment : draft.headers
         guard let entryDraft = drafts.first(where: { $0.id == id }) else { return false }
         let matchID = entryDraft.existingEntryID ?? entryDraft.id
@@ -257,6 +313,7 @@ final class MCPServerEditorModel: Identifiable {
     /// dismissed Add sheet leaves no secret sitting in memory.
     func close() {
         isClosed = true
+        invalidateConnectionTest()
         for index in draft.environment.indices where draft.environment[index].isSecure {
             draft.environment[index].value = ""
         }
@@ -271,13 +328,11 @@ final class MCPServerEditorModel: Identifiable {
     /// its last write actually failed (no Keychain item exists for it) -
     /// `nil` when no such entry is being saved blank.
     private func firstBlankFailedSecretName() -> String? {
-        for entry in draft.environment where entry.isSecure && entry.value.isEmpty {
-            if failedSecretEntryIDs.contains(entry.existingEntryID ?? entry.id) { return entry.name }
-        }
-        for entry in draft.headers where entry.isSecure && entry.value.isEmpty {
-            if failedSecretEntryIDs.contains(entry.existingEntryID ?? entry.id) { return entry.name }
-        }
-        return nil
+        guard let kind = draft.transport.usedEntryKind else { return nil }
+        let entries = kind == .environment ? draft.environment : draft.headers
+        return entries.first {
+            $0.isSecure && $0.value.isEmpty && failedSecretEntryIDs.contains($0.existingEntryID ?? $0.id)
+        }?.name
     }
 
     func save() -> MCPServerEditorSaveResult {
@@ -327,6 +382,7 @@ final class MCPServerEditorModel: Identifiable {
             close()
             return .saved(record)
         case .savedWithoutSecrets(let record, let names):
+            invalidateConnectionTest()
             // The row committed under a new id (add mode) or the same id
             // (edit mode); either way this editor now edits that row, so a
             // retry updates it instead of inserting a duplicate.
@@ -350,7 +406,9 @@ final class MCPServerEditorModel: Identifiable {
             return stayOpen(error.mcpServerSettingsMessage)
         case .saveFailed(let reason):
             if existingServerID != nil {
-                baseline = registry.servers.first(where: { $0.id == existingServerID })
+                let current = registry.servers.first(where: { $0.id == existingServerID })
+                if current != baseline { invalidateConnectionTest() }
+                baseline = current
             }
             return stayOpen("Could not save: \(reason).")
         }
@@ -761,10 +819,7 @@ struct MCPServerSettingsView: View {
         .padding()
         .sheet(item: Binding(
             get: { settings.editor },
-            set: { newValue in
-                guard newValue == nil, let presentationID = settings.editor?.presentationID else { return }
-                settings.dismissEditor(ifCurrentIs: presentationID)
-            }
+            set: { _ in } // The sheet content dismisses its own presentation in onDisappear.
         )) { editor in
             MCPServerEditorSheet(settings: settings, model: editor)
         }
@@ -951,7 +1006,15 @@ struct MCPServerEditorSheet: View {
                 if let saveMessage = model.saveMessage {
                     Text(saveMessage).font(.caption).foregroundStyle(.orange)
                 }
+                if model.connectionTestStatus == .testing {
+                    ProgressView("Testing connection")
+                        .controlSize(.small)
+                } else if let message = model.connectionTestStatus.message {
+                    Text(message).font(.caption)
+                }
                 HStack {
+                    Button("Test Connection") { model.testConnection() }
+                        .disabled(model.isConnectionTestInFlight)
                     Spacer()
                     Button("Cancel", role: .cancel) { settings.dismissEditor(ifCurrentIs: model.presentationID) }
                         .keyboardShortcut(.cancelAction)
@@ -961,6 +1024,7 @@ struct MCPServerEditorSheet: View {
             .padding()
         }
         .frame(minWidth: 480, minHeight: 520)
+        .onDisappear { settings.dismissEditor(ifCurrentIs: model.presentationID) }
     }
 
     private var defaultWorkstreamID: WorkstreamID? {

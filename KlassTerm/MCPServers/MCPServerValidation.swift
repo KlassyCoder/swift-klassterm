@@ -75,13 +75,19 @@ nonisolated enum MCPServerValidation {
                 if entry.isSecure, oldByID[matchID]?.isSecure == true { continue }
                 return .missingValue(entry.name)
             }
-            if containsNUL(entry.value) { return .containsNUL }
-            guard entry.value.utf8.count <= MCPServerLimits.maxValueBytes else { return .valueTooLarge(entry.name) }
-            if kind == .header {
-                for scalar in entry.value.unicodeScalars {
-                    if scalar == "\t" { continue }
-                    if scalar.value < 0x20 || scalar.value == 0x7F { return .headerValueNotAllowed(entry.name) }
-                }
+            if let error = validateEntryValue(entry.value, name: entry.name, kind: kind) { return error }
+        }
+        return nil
+    }
+
+    static func validateEntryValue(_ value: String, name: String, kind: MCPEntryKind) -> MCPServerValidationError? {
+        guard !value.isEmpty else { return .missingValue(name) }
+        if containsNUL(value) { return .containsNUL }
+        guard value.utf8.count <= MCPServerLimits.maxValueBytes else { return .valueTooLarge(name) }
+        if kind == .header {
+            for scalar in value.unicodeScalars {
+                if scalar == "\t" { continue }
+                if scalar.value < 0x20 || scalar.value == 0x7F { return .headerValueNotAllowed(name) }
             }
         }
         return nil
@@ -190,6 +196,24 @@ nonisolated enum MCPServerValidation {
             return .serverLimitReached
         }
 
+        if let error = validateConnection(draft, oldRecord: oldRecord) { return error }
+
+        let existingSecureCount = existing.filter { $0.id != editingID }.reduce(0) { $0 + secureEntryCount(in: $1) }
+        if existingSecureCount + secureEntryCount(in: draft) > MCPServerLimits.maxSecureEntriesTotal {
+            return .tooManySecureEntries
+        }
+
+        let measured = measurementRecord(draft, editingID: editingID, oldRecord: oldRecord)
+        let afterRecords = existing.filter { $0.id != editingID } + [measured]
+        let total = saveTimeBytes(afterRecords)
+        if total > MCPServerLimits.maxSpawnBytes {
+            return .totalTooLarge(limit: MCPServerLimits.maxSpawnBytes, measured: total)
+        }
+
+        return nil
+    }
+
+    static func validateConnection(_ draft: MCPServerDraft, oldRecord: MCPServerRecord?) -> MCPServerValidationError? {
         switch draft.transport {
         case .stdio:
             let trimmedCommand = draft.command.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -223,18 +247,6 @@ nonisolated enum MCPServerValidation {
         let usedKind = draft.transport.usedEntryKind
         if let error = validateEntries(usedKind == .environment ? draft.environment : [], kind: .environment, oldEntries: oldRecord?.environment ?? []) { return error }
         if let error = validateEntries(usedKind == .header ? draft.headers : [], kind: .header, oldEntries: oldRecord?.headers ?? []) { return error }
-
-        let existingSecureCount = existing.filter { $0.id != editingID }.reduce(0) { $0 + secureEntryCount(in: $1) }
-        if existingSecureCount + secureEntryCount(in: draft) > MCPServerLimits.maxSecureEntriesTotal {
-            return .tooManySecureEntries
-        }
-
-        let measured = measurementRecord(draft, editingID: editingID, oldRecord: oldRecord)
-        let afterRecords = existing.filter { $0.id != editingID } + [measured]
-        let total = saveTimeBytes(afterRecords)
-        if total > MCPServerLimits.maxSpawnBytes {
-            return .totalTooLarge(limit: MCPServerLimits.maxSpawnBytes, measured: total)
-        }
 
         return nil
     }

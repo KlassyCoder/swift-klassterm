@@ -211,12 +211,128 @@ final class MCPServerRegistry {
         )
     }
 
+    // MARK: - Test Connection
+
+    private static let probeOwnedHeaders: Set<String> = [
+        "accept", "connection", "content-length", "content-type", "expect", "host",
+        "keep-alive", "mcp-protocol-version", "mcp-session-id", "proxy-connection",
+        "te", "trailer", "transfer-encoding", "upgrade",
+    ]
+
     func connectionTestConfiguration(
         for draft: MCPServerDraft,
         editingID: UUID?,
         baseline: MCPServerRecord?
     ) -> Result<MCPConnectionTestConfiguration, MCPConnectionTestFailure> {
-        .failure(.notImplemented)
+        if let editingID {
+            guard baseline?.id == editingID, servers.first(where: { $0.id == editingID }) == baseline else {
+                return .failure(.settingsChanged)
+            }
+        }
+        guard let kind = draft.transport.usedEntryKind else { return .failure(.invalidConfiguration) }
+        let entries = kind == .environment ? draft.environment : draft.headers
+        let oldRecord = editingID != nil && baseline?.transport == draft.transport ? baseline : nil
+        if let error = MCPServerValidation.validateConnection(draft, oldRecord: oldRecord) {
+            if case .missingValue(let name) = error, entries.contains(where: { $0.name == name && $0.isSecure }) {
+                return .failure(.missingCredential)
+            }
+            return .failure(.invalidConfiguration)
+        }
+
+        let endpoint: URL?
+        let command: String
+        var requestBytes: Int
+        if draft.transport == .http {
+            guard let components = URLComponents(string: draft.url), components.user == nil, components.password == nil,
+                  let url = components.url,
+                  !entries.contains(where: { Self.probeOwnedHeaders.contains($0.name.lowercased()) })
+            else { return .failure(.invalidConfiguration) }
+            endpoint = url
+            command = ""
+            requestBytes = draft.url.utf8.count + 1
+        } else {
+            endpoint = nil
+            command = draft.command.trimmingCharacters(in: .whitespacesAndNewlines)
+            requestBytes = draft.command.utf8.count + 1
+            for argument in draft.arguments {
+                requestBytes += argument.utf8.count + 1
+            }
+        }
+        // Each configured name/value includes a separator and a terminator.
+        // Blanks contribute their actual UTF-8 byte count once resolved below.
+        for entry in entries {
+            requestBytes += entry.name.utf8.count + entry.value.utf8.count + 2
+        }
+        guard requestBytes <= MCPServerLimits.maxSpawnBytes else { return .failure(.invalidConfiguration) }
+
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        let defaultPath = ChildEnvironment.pathEntries(homeDirectory: home.path).joined(separator: ":")
+        var resolved = entries
+        if entries.contains(where: { $0.value.isEmpty }) {
+            guard let oldRecord else { return .failure(.missingCredential) }
+            let oldEntries = kind == .environment ? oldRecord.environment : oldRecord.headers
+            let retainedIDs = entries.filter { $0.value.isEmpty }.map { $0.existingEntryID ?? $0.id }
+            guard retainedIDs.allSatisfy({ id in oldEntries.contains { $0.id == id && $0.kind == kind && $0.isSecure } })
+            else { return .failure(.missingCredential) }
+            guard Self.probeDestinationMatches(draft, command: command, stored: oldRecord, defaultPath: defaultPath) else {
+                return .failure(.credentialDestinationChanged)
+            }
+
+            var retainedValues: [UUID: String] = [:]
+            for index in resolved.indices where resolved[index].value.isEmpty {
+                let entry = resolved[index]
+                let id = entry.existingEntryID ?? entry.id
+                let value: String
+                if let cached = retainedValues[id] {
+                    value = cached
+                } else {
+                    guard case .success(let storedValue) = secureStore.read(account: Self.account(forEntry: id), allowUserInteraction: false),
+                          !storedValue.isEmpty
+                    else { return .failure(.missingCredential) }
+                    guard MCPServerValidation.validateEntryValue(storedValue, name: entry.name, kind: kind) == nil else {
+                        return .failure(.invalidConfiguration)
+                    }
+                    value = storedValue
+                    retainedValues[id] = value
+                }
+                requestBytes += value.utf8.count
+                guard requestBytes <= MCPServerLimits.maxSpawnBytes else { return .failure(.invalidConfiguration) }
+                resolved[index].value = value
+            }
+        }
+
+        let values = Dictionary(uniqueKeysWithValues: resolved.map { ($0.name, $0.value) })
+        if let endpoint { return .success(.http(url: endpoint, headers: values)) }
+        let environment = ["HOME": home.path, "PATH": defaultPath].merging(values) { _, configured in configured }
+        return .success(.stdio(command: command, arguments: draft.arguments, environment: environment, workingDirectory: home))
+    }
+
+    private static func probeDestinationMatches(_ draft: MCPServerDraft, command: String, stored: MCPServerRecord, defaultPath: String) -> Bool {
+        if draft.transport == .http {
+            guard let storedURL = stored.url, let old = URLComponents(string: storedURL),
+                  let new = URLComponents(string: draft.url), let scheme = old.scheme?.lowercased(),
+                  scheme == new.scheme?.lowercased(), old.host?.lowercased() == new.host?.lowercased()
+            else { return false }
+            let defaultPort = scheme == "https" ? 443 : 80
+            return (old.port ?? defaultPort) == (new.port ?? defaultPort)
+        }
+
+        guard let oldCommand = stored.command?.trimmingCharacters(in: .whitespacesAndNewlines),
+              command.utf8.elementsEqual(oldCommand.utf8),
+              draft.arguments.elementsEqual(stored.arguments, by: { $0.utf8.elementsEqual($1.utf8) })
+        else { return false }
+
+        let oldPath = stored.environment.first { $0.name == "PATH" }
+        let newPath = draft.environment.first { $0.name == "PATH" }
+        if oldPath?.isSecure == true {
+            // The same retained PATH is compatible without reading any
+            // Keychain item before the destination decision.
+            guard let newPath, newPath.isSecure, newPath.value.isEmpty else { return false }
+            return (newPath.existingEntryID ?? newPath.id) == oldPath?.id
+        }
+        let oldValue = oldPath?.value ?? defaultPath
+        if newPath?.isSecure == true, newPath?.value.isEmpty == true { return false }
+        return (newPath?.value ?? defaultPath).utf8.elementsEqual(oldValue.utf8)
     }
 
     // MARK: - Mutations
