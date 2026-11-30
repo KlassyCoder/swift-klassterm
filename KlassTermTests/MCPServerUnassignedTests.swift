@@ -195,7 +195,8 @@ struct MCPServerUnassignedTests {
         let w = try F.createWorkstream(workspace, "W")
         F.openWindow(workspace, hosting: [w])
         func spawnRequest(projectID: UUID?, folder: String) throws -> ChildSpawnRequest {
-            let pane = workspace.openPane(projectID: projectID, folderPath: folder, displayName: "P", workstreamID: w, cli: cli, select: false)
+            let pane = workspace.openPane(projectID: projectID, folderPath: folder, displayName: "P",
+                                          workstreamID: w, cli: cli, select: false, mcpSelection: .inherited)
             try #require(pane.projectID == projectID && pane.cli == cli)
             return try #require(try F.port(for: pane).startedRequests.first, "the pane must spawn")
         }

@@ -214,9 +214,11 @@ struct SessionMCPSurfaceTests {
         try catalog.insert(global)
         workspace.mcpServers.load()
         let storedID = shared.id.uuidString.lowercased()
+        let baseline = workspace.openPane(record: project, workstreamID: workstream, select: false, mcpSelection: .inherited)
+        let baselineTarget = try workspace.beginSessionMCPEdit(paneID: baseline.id, inWindow: window).get()
 
         func selectingOnlyShared() throws -> SessionMCPSelectionDraft {
-            var draft = workspace.chooserMCPSelectionDraft(projectID: project.id, workstreamID: workstream)
+            var draft = workspace.sessionMCPInheritedDraft(for: baselineTarget)
             try #require(draft.inheritedBaseline == [shared.id, global.id])
             let globalChoice = try #require(draft.selectedDefinitions.first { $0.id == global.id })
             draft.setSelected(false, choice: globalChoice)
@@ -236,11 +238,11 @@ struct SessionMCPSurfaceTests {
         try #require(workspace.mcpServers.servers.first { $0.id == shared.id } == surviving)
         try #require(try fixture.rawLinks(initial) == [storedID])
         let beforeAttempt = try fixture.persistedPanes()
-        try #require(beforeAttempt.map(\.id) == [initial])
+        try #require(Set(beforeAttempt.map(\.id)) == [baseline.id, initial])
 
         #expect(open(project, in: workstream, window: window, workspace: workspace, draft: staleDraft) == .failure(.staleDraft))
         #expect(try fixture.persistedPanes() == beforeAttempt)
-        #expect(workspace.panes.map(\.id) == [initial])
+        #expect(Set(workspace.panes.map(\.id)) == [baseline.id, initial])
 
         let refreshed = try selectingOnlyShared()
         let refreshedPreview = try #require(refreshed.selectedDefinitions.first)
@@ -258,6 +260,171 @@ struct SessionMCPSurfaceTests {
         let pane = try #require(workspace.panes.first { $0.id == opened })
         let port = try W.port(for: pane)
         #expect(pane.state == .running && port.startedRequests.count == 1)
+    }
+
+    /// A4. Use a different chooser project for the inherited preview, suppress
+    /// that opt-in, or infer inheritance from manually matching all winners.
+    @Test func chooserDistinguishesExplicitMatchesFromDeliberateInheritance() throws {
+        let fixture = try SessionMCPWorkspaceFixture()
+        defer { fixture.closeAll() }
+        let workspace = fixture.workspace
+        let first = try fixture.registerProject("Initial project")
+        let displayed = try fixture.registerProject("Displayed project")
+        let workstream = try W.createWorkstream(workspace, "Target")
+        let window = W.openWindow(workspace, hosting: [workstream])
+        workspace.setProjectChooserTarget(inWindow: window, to: workstream)
+        workspace.setProjectChooserPresented(inWindow: window, to: true)
+        try #require(workspace.workstreams.setDefaultProject(id: workstream, projectID: first.id))
+        try #require(workspace.defaultProjectForWorkstreamChooser(workstreamID: workstream, inWindow: window) == first.id)
+        let firstTool = MCPFixture.stdio("first", scope: .project(first.id), command: "/fixture/first")
+        let displayedTool = MCPFixture.stdio("displayed", scope: .project(displayed.id), command: "/fixture/displayed")
+        try fixture.addDefinitions([firstTool, displayedTool])
+        let choices = workspace.chooserMCPServerChoices(projectID: displayed.id, workstreamID: workstream)
+        let choice = try #require(choices.first { $0.id == displayedTool.id && $0.isEligible })
+        try #require(choices.contains { $0.id == firstTool.id })
+
+        let inherited = workspace.chooserMCPInheritedDraft(projectID: displayed.id, workstreamID: workstream)
+        #expect(inherited.selection == .inherited)
+        #expect(inherited.inheritedBaseline == [displayedTool.id])
+        #expect(inherited.checkedIDs == [displayedTool.id])
+        let disk = GRDBWorkstreamStore(queue: fixture.queue)
+        let inheritedResult = open(displayed, in: workstream, window: window, workspace: workspace, draft: inherited)
+        switch inheritedResult {
+        case .success(let inheritedID):
+            #expect(try disk.readMCPSelection(paneID: inheritedID) == .inherited)
+            #expect(try fixture.persistedPanes().first { $0.id == inheritedID }?.projectId == displayed.id)
+        case .failure(let failure):
+            Issue.record("Deliberate inheritance should open the displayed project: \(failure)")
+        }
+
+        var chosen = workspace.chooserMCPSelectionDraft(projectID: displayed.id, workstreamID: workstream)
+        // Both implementations can uncheck then select the visible definition.
+        // A redeployed automatic-inheritance policy still collapses this edit.
+        chosen.setSelected(false, choice: choice)
+        chosen.setSelected(true, choice: choice)
+        #expect(chosen.selection == .explicit([displayedTool.id]))
+        let selectedID = try requireOpened(open(displayed, in: workstream, window: window, workspace: workspace, draft: chosen))
+        #expect(try disk.readMCPSelection(paneID: selectedID) == .explicit([displayedTool.id]))
+        #expect(try fixture.rawLinks(selectedID) == [displayedTool.id.uuidString.lowercased()])
+        let selectedPane = try #require(workspace.panes.first { $0.id == selectedID })
+        try #require(try W.port(for: selectedPane).startedRequests.count == 1)
+    }
+
+    private enum InheritedChange: CaseIterable {
+        case revision, rename, disable, replacement, rescope, emptyWinnerSet
+    }
+
+    /// A4. Accept a stale inherited preview after the resolved winner or its
+    /// metadata changes, including an empty baseline that gains a winner.
+    @Test(arguments: InheritedChange.allCases)
+    private func chooserRefusesChangedInheritedPreviewAndAcceptsRefresh(change: InheritedChange) throws {
+        let fixture = try SessionMCPWorkspaceFixture(useDatabaseCatalog: true)
+        defer { fixture.closeAll() }
+        let workspace = fixture.workspace
+        let project = try fixture.registerProject("Displayed project")
+        let other = try fixture.registerProject("Different scope")
+        let workstream = try W.createWorkstream(workspace, "Target")
+        let window = W.openWindow(workspace, hosting: [workstream])
+        workspace.setProjectChooserTarget(inWindow: window, to: workstream)
+        workspace.setProjectChooserPresented(inWindow: window, to: true)
+        var tool = MCPFixture.stdio("winner", scope: .project(project.id), command: "/fixture/initial")
+        if change == .emptyWinnerSet { tool.scope = .project(other.id) }
+        try fixture.addDefinitions([tool])
+        let sibling = workspace.openPane(record: project, workstreamID: workstream, select: false, mcpSelection: .explicit([]))
+        let siblingPort = try W.port(for: sibling)
+        let siblingTarget = try workspace.beginSessionMCPEdit(paneID: sibling.id, inWindow: window).get()
+        // The editor and chooser use the same preview builder. The editor is
+        // already available at the red checkpoint and supplies a real preview.
+        let stale = workspace.sessionMCPInheritedDraft(for: siblingTarget)
+        let winnerIDs: Set<UUID> = change == .emptyWinnerSet ? [] : [tool.id]
+        try #require(stale.selection == .inherited && stale.inheritedBaseline == winnerIDs)
+        try #require(Set(stale.selectedDefinitions.map(\.id)) == winnerIDs)
+        try #require(siblingPort.startedRequests.count == 1 && siblingPort.signals.isEmpty)
+        let first = try requireOpened(open(project, in: workstream, window: window, workspace: workspace, draft: stale))
+        let disk = GRDBWorkstreamStore(queue: fixture.queue)
+        try #require(try disk.readMCPSelection(paneID: first) == .inherited)
+        let before = try fixture.persistedPanes()
+        let catalog = GRDBMCPServerStore(queue: fixture.queue)
+        let previous = tool
+        var live = tool
+        switch change {
+        case .revision: live.command = "/fixture/new-revision"
+        case .rename: live.name = "renamed"
+        case .disable: live.isEnabled = false
+        case .replacement:
+            live = MCPFixture.stdio(tool.name, scope: tool.scope, command: "/fixture/same-name")
+            try catalog.delete(id: tool.id, tombstoning: [])
+            try catalog.insert(live)
+        case .rescope: live.scope = .project(other.id)
+        case .emptyWinnerSet: live.scope = .project(project.id)
+        }
+        if change != .replacement {
+            live.updatedAt = previous.updatedAt.addingTimeInterval(60)
+            try catalog.update(live, tombstoning: [], checkpointWAL: false)
+        }
+        workspace.mcpServers.load()
+        let refreshed = workspace.sessionMCPInheritedDraft(for: siblingTarget)
+        let latest = try #require(workspace.mcpServers.servers.first { $0.id == live.id })
+        try #require(latest != previous)
+        switch change {
+        case .revision, .rename:
+            try #require(refreshed.inheritedBaseline == winnerIDs && refreshed.selectedDefinitions != stale.selectedDefinitions)
+        case .disable, .rescope:
+            try #require(refreshed.inheritedBaseline == [])
+        case .replacement:
+            try #require(latest.name == previous.name && latest.id != previous.id)
+            try #require(refreshed.inheritedBaseline == [latest.id])
+        case .emptyWinnerSet:
+            try #require(refreshed.inheritedBaseline == [tool.id])
+        }
+
+        #expect(open(project, in: workstream, window: window, workspace: workspace, draft: stale) == .failure(.staleDraft))
+        #expect(try fixture.persistedPanes() == before)
+        #expect(Set(workspace.panes.map(\.id)) == [sibling.id, first])
+        #expect(try disk.readMCPSelection(paneID: sibling.id) == .explicit([]))
+        #expect(siblingPort.startedRequests.count == 1 && siblingPort.signals.isEmpty)
+        let retry = try requireOpened(open(project, in: workstream, window: window, workspace: workspace, draft: refreshed))
+        #expect(try disk.readMCPSelection(paneID: retry) == .inherited)
+        let retryPane = try #require(workspace.panes.first { $0.id == retry })
+        #expect(try W.port(for: retryPane).startedRequests.count == 1)
+    }
+
+    /// A4. Treat an unavailable inherited preview as checked-and-current or
+    /// block a fresh explicit empty pane on the same unavailable catalog.
+    @Test func chooserCanOpenExplicitEmptyWhenCatalogBecomesUnavailable() throws {
+        let fixture = try SessionMCPWorkspaceFixture()
+        defer { fixture.closeAll() }
+        let workspace = fixture.workspace
+        let project = try fixture.registerProject("Catalog availability")
+        let workstream = try W.createWorkstream(workspace, "Target")
+        let window = W.openWindow(workspace, hosting: [workstream])
+        workspace.setProjectChooserTarget(inWindow: window, to: workstream)
+        workspace.setProjectChooserPresented(inWindow: window, to: true)
+        let tool = MCPFixture.stdio("winner")
+        try fixture.addDefinitions([tool])
+        let sibling = workspace.openPane(record: project, workstreamID: workstream, select: false, mcpSelection: .explicit([]))
+        let siblingTarget = try workspace.beginSessionMCPEdit(paneID: sibling.id, inWindow: window).get()
+        let staged = workspace.sessionMCPInheritedDraft(for: siblingTarget)
+        try #require(staged.selection == .inherited && staged.checkedIDs == [tool.id])
+        let beforePanes = try fixture.persistedPanes()
+        let port = try W.port(for: sibling)
+        try #require(beforePanes.count == 1 && port.startedRequests.count == 1)
+        fixture.catalog.loadError = CocoaError(.fileReadUnknown)
+        workspace.mcpServers.load()
+        try #require(workspace.sessionMCPCatalogIsUnavailable())
+        let unavailable = workspace.sessionMCPInheritedDraft(for: siblingTarget)
+        #expect(unavailable.selection == .inherited && unavailable.inheritedBaseline == nil)
+        #expect(open(project, in: workstream, window: window, workspace: workspace, draft: staged) == .failure(.catalogUnavailable))
+        #expect(open(project, in: workstream, window: window, workspace: workspace, draft: unavailable) == .failure(.catalogUnavailable))
+        #expect(try fixture.persistedPanes() == beforePanes)
+
+        let draft = workspace.chooserMCPSelectionDraft(projectID: project.id, workstreamID: workstream)
+        #expect(draft.selection == .explicit([]) && draft.checkedIDs.isEmpty)
+        let opened = try requireOpened(open(project, in: workstream, window: window, workspace: workspace, draft: draft))
+        #expect(try GRDBWorkstreamStore(queue: fixture.queue).readMCPSelection(paneID: opened) == .explicit([]))
+        let pane = try #require(workspace.panes.first { $0.id == opened })
+        #expect(try W.port(for: pane).startedRequests.count == 1)
+        #expect(port.startedRequests.count == 1 && port.signals.isEmpty)
     }
 
     /// B2 characterization, green by design. Dropping the second eligibility
@@ -616,6 +783,45 @@ struct SessionMCPSurfaceTests {
         #expect(branches.targeted.contains(selectProject))
         #expect(branches.untargeted.contains(openProject))
         #expect(!branches.targeted.contains("open("))
+    }
+
+    private func chooserInheritanceAction(in controls: String) -> (body: String, remainder: String)? {
+        S.bracedBody(after: #"Button("Use Inherited Servers")"#, in: controls)
+    }
+
+    /// V1 chooser wiring. Remove or detach the inheritance button, send a
+    /// different context to its handler, or bypass the edited draft at Open.
+    @Test func targetedChooserRendersInheritanceForItsActualOpenContext() throws {
+        let example = #"Button("Use Inherited Servers") { mcpDraft = sentinel }"#
+        try #require(chooserInheritanceAction(in: example)?.body.contains("mcpDraft = sentinel") == true)
+        try #require(chooserInheritanceAction(in: example.replacingOccurrences(of: "Button(", with: "Text(")) == nil)
+        let sheet = try source("ProjectChooserSheet.swift", declaring: "ProjectChooserSheet")
+        let body = try #require(S.bracedBody(after: "var body: some View", in: sheet)?.body)
+        let controls = try #require(S.bracedBody(after: "var sessionMCPControls: some View", in: sheet)?.body)
+        try #require(body.contains("sessionMCPControls") && controls.contains("SessionMCPServerChecklist("))
+        let visible = try #require(S.bracedBody(after: "var showsSessionMCPServers: Bool", in: sheet)?.body)
+        #expect(compact(visible).contains("isTargetedWorkstreamChooser&&!opensAPIChat&&selectedCLI.carriesConversation"))
+        let reset = try #require(S.bracedBody(after: "func resetMCPDraft()", in: sheet)?.body)
+        let projectPicker = try #require(S.bracedBody(after: "func selectProject(", in: sheet)?.body)
+        let workstreamPicker = try #require(S.bracedBody(after: "func selectWorkstream(", in: sheet)?.body)
+        #expect(projectPicker.contains("resetMCPDraft()") && workstreamPicker.contains("selectProject("))
+        #expect(compact(reset).contains("mcpDraft=workspace.chooserMCPSelectionDraft(projectID:project.id,workstreamID:workstreamID)"))
+        let openButton = try #require(S.bracedBody(after: "func targetedOpenButton(", in: sheet)?.body)
+        let open = try #require(S.bracedBody(after: "func open(project: ProjectRecord,", in: sheet)?.body)
+        #expect(compact(openButton).contains("open(project:project,workstreamID:workstreamID)"))
+        #expect(compact(open).contains("workspace.openPaneFromWorkstreamChooser(projectID:project.id,"))
+        #expect(compact(open).contains("cli:selectedCLI,draft:mcpDraft,inWindow:windowID"))
+
+        let inherit = chooserInheritanceAction(in: controls)
+        #expect(inherit != nil, "The targeted checklist must render the deliberate opt-in")
+        guard let inherit else { return }
+        let action = compact(inherit.body)
+        #expect(action.contains("letproject=currentProject") && action.contains("letworkstreamID=effectiveSelection"))
+        #expect(action.contains("mcpDraft=workspace.chooserMCPInheritedDraft(projectID:project.id,workstreamID:workstreamID)"))
+        let tail = try #require(inherit.remainder.components(separatedBy: #"Button("Use Inherited Servers")"#).last)
+        let modifiers = compact(try #require(tail.components(separatedBy: "if canReloadMCPServers").first))
+        #expect(modifiers.contains(".disabled(mcpCatalogUnavailable||mcpDraft.selection==.inherited)")
+                || modifiers.contains(".disabled(mcpDraft.selection==.inherited||mcpCatalogUnavailable)"))
     }
 
     /// V2 wiring. Route the editor through the active selection rather than

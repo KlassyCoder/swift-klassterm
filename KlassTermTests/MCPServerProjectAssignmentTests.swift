@@ -500,7 +500,8 @@ struct MCPServerProjectAssignmentTests {
         let w = try F.createWorkstream(workspace, "W")
         F.openWindow(workspace, hosting: [w])
         func spawnRequest(in project: ProjectRecord) throws -> ChildSpawnRequest {
-            let pane = workspace.openPane(projectID: project.id, folderPath: project.folderPath, displayName: "P", workstreamID: w, cli: cli, select: false)
+            let pane = workspace.openPane(projectID: project.id, folderPath: project.folderPath, displayName: "P",
+                                          workstreamID: w, cli: cli, select: false, mcpSelection: .inherited)
             try #require(pane.projectID == project.id && pane.cli == cli)
             return try #require(try F.port(for: pane).startedRequests.first, "the pane must spawn")
         }

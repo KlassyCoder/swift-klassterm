@@ -158,6 +158,96 @@ struct SessionMCPSpawnTests {
         }
     }
 
+    /// A3. Restore the old implicit inheritance in either Open overload,
+    /// Duplicate, the targeted chooser, or the existing-pane editor.
+    @Test(arguments: [CLIKind.claude, CLIKind.codex])
+    func conversationalOpensDefaultToEmptyAndPreserveExplicitRequests(cli: CLIKind) throws {
+        let fixture = try SessionMCPWorkspaceFixture()
+        defer { fixture.closeAll() }
+        let workspace = fixture.workspace
+        let project = try fixture.registerProject("MCP defaults")
+        let workstream = try W.createWorkstream(workspace, "Catalog consumers")
+        let window = W.openWindow(workspace, hosting: [workstream])
+        workspace.setProjectChooserTarget(inWindow: window, to: workstream)
+        workspace.setProjectChooserPresented(inWindow: window, to: true)
+        let global = X.stdio("globaltool", command: "/fixture/global")
+        let shadowed = X.stdio("shared", command: "/fixture/shadowed")
+        let projectTool = X.stdio("projecttool", scope: .project(project.id), command: "/fixture/project")
+        let workstreamTool = X.stdio("shared", scope: .workstream(workstream), command: "/fixture/workstream")
+        try fixture.addDefinitions([global, shadowed, projectTool, workstreamTool])
+        let disk = GRDBWorkstreamStore(queue: fixture.queue)
+        let choices = workspace.chooserMCPServerChoices(projectID: project.id, workstreamID: workstream)
+        try #require(Set(choices.filter(\.isEligible).map(\.id)) == [global.id, shadowed.id, projectTool.id, workstreamTool.id])
+
+        func launched(_ pane: PaneSession) throws -> ChildSpawnRequest {
+            let port = try W.port(for: pane)
+            try #require(pane.state == .running && port.startedRequests.count == 1)
+            try #require(try fixture.persistedPanes().contains { $0.id == pane.id && $0.cli == cli })
+            return try #require(port.startedRequests.first)
+        }
+
+        let selected = workspace.openPane(record: project, workstreamID: workstream, cli: cli,
+                                          mcpSelection: .explicit([shadowed.id]))
+        let inherited = workspace.openPane(projectID: project.id, folderPath: project.folderPath, displayName: "Inherited",
+                                           workstreamID: workstream, cli: cli, mcpSelection: .inherited)
+        let inheritedCommands = ["globaltool": "/fixture/global", "projecttool": "/fixture/project", "shared": "/fixture/workstream"]
+        func codexOverrides(_ request: ChildSpawnRequest) -> [String] {
+            request.arguments.filter { argument in
+                inheritedCommands.keys.contains { argument.hasPrefix("mcp_servers.\($0)=") }
+            }.sorted()
+        }
+        func requireCommands(_ request: ChildSpawnRequest, _ commands: [String: String]) throws {
+            if cli == .claude {
+                let decoded = try #require(try servers(request))
+                try #require(decoded == commands.mapValues { ClaudeConfig.Server(command: $0) })
+            } else {
+                let expected = commands.map { name, command in
+                    #"mcp_servers.\#(name)={command="\#(command)",enabled=true}"#
+                }.sorted()
+                try #require(codexOverrides(request) == expected)
+            }
+        }
+        let selectedRequest = try launched(selected)
+        let inheritedRequest = try launched(inherited)
+        try requireCommands(selectedRequest, ["shared": "/fixture/shadowed"])
+        try requireCommands(inheritedRequest, inheritedCommands)
+        try #require(try disk.readMCPSelection(paneID: selected.id) == .explicit([shadowed.id]))
+        try #require(try disk.readMCPSelection(paneID: inherited.id) == .inherited)
+
+        let typedDefault = SessionMCPSelectionDraft()
+        #expect(typedDefault.selection == .explicit([]))
+        let chooser = workspace.chooserMCPSelectionDraft(projectID: project.id, workstreamID: workstream)
+        #expect(chooser.selection == .explicit([]))
+        #expect(chooser.checkedIDs.isEmpty)
+        let chosenID = try workspace.openPaneFromWorkstreamChooser(
+            projectID: project.id, expectedFolderPath: project.folderPath, workstreamID: workstream,
+            cli: cli, draft: chooser, inWindow: window
+        ).get()
+        let chosen = try #require(workspace.panes.first { $0.id == chosenID })
+        let projectOpen = workspace.openPane(record: project, workstreamID: workstream, cli: cli)
+        let pathOpen = workspace.openPane(projectID: project.id, folderPath: project.folderPath, displayName: "Untargeted",
+                                          workstreamID: workstream, cli: cli)
+        let duplicate = try #require(workspace.duplicatePane(id: selected.id))
+        let defaults = [chosen, projectOpen, pathOpen, duplicate]
+        try #require(Set(defaults.map(\.id)).count == defaults.count && duplicate.id != selected.id)
+        for pane in defaults {
+            let request = try launched(pane)
+            #expect(try disk.readMCPSelection(paneID: pane.id) == .explicit([]))
+            #expect(try fixture.rawLinks(pane.id).isEmpty)
+            if cli == .claude {
+                #expect(try servers(request) == nil)
+                #expect(pane.claudeSessionID != nil && pane.claudeSessionID != selected.claudeSessionID)
+            } else {
+                #expect(codexOverrides(request).isEmpty)
+            }
+            let target = try workspace.beginSessionMCPEdit(paneID: pane.id, inWindow: window).get()
+            let editor = workspace.sessionMCPSelectionDraft(for: target)
+            #expect(target.originalSelection == .explicit([]))
+            #expect(editor.checkedIDs.isEmpty)
+        }
+        #expect(try disk.readMCPSelection(paneID: selected.id) == .explicit([shadowed.id]))
+    }
+
     /// B3 review finding 3. Return an empty duplicate-label projection or
     /// truncate the distinguishing UUID suffix. The two rows have the same
     /// name and scope while their child payloads are observably different.
@@ -209,7 +299,8 @@ struct SessionMCPSpawnTests {
         }
 
         let baseline = workspace.chooserMCPSelectionDraft(projectID: project.id, workstreamID: workstream)
-        try #require(baseline.selection == .inherited && baseline.checkedIDs.isEmpty)
+        try #require(MCPServerResolution.effective(workspace.mcpServers.servers, projectID: project.id, workstreamID: workstream).isEmpty)
+        try #require(baseline.checkedIDs.isEmpty)
         let expected: [(choice: SessionMCPServerChoice, label: String, command: String)] = [
             (firstChoice, firstLabel, "/fixture/first"), (secondChoice, secondLabel, "/fixture/second")
         ]
@@ -284,7 +375,9 @@ struct SessionMCPSpawnTests {
         let removableChoice = try #require(choices.first { $0.id == removable.id })
         try #require(inheritedChoice.name == "shared" && alternateChoice.name == "shared")
         try #require(inheritedChoice.isEligible && alternateChoice.isEligible && removableChoice.isEligible)
-        var draft = workspace.chooserMCPSelectionDraft(projectID: project.id, workstreamID: workstream)
+        let baselinePane = workspace.openPane(record: project, workstreamID: workstream, select: false, mcpSelection: .inherited)
+        let baselineTarget = try workspace.beginSessionMCPEdit(paneID: baselinePane.id, inWindow: window).get()
+        var draft = workspace.sessionMCPInheritedDraft(for: baselineTarget)
         try #require(draft.selection == .inherited && draft.checkedIDs == [inherited.id])
         draft.setSelected(true, choice: alternateChoice)
         #expect(draft.checkedIDs == [alternate.id])
@@ -292,7 +385,7 @@ struct SessionMCPSpawnTests {
 
         var revertedBeforeOpening = draft
         revertedBeforeOpening.setSelected(true, choice: inheritedChoice)
-        #expect(revertedBeforeOpening.selection == .inherited)
+        #expect(revertedBeforeOpening.selection == .explicit([inherited.id]))
         #expect(revertedBeforeOpening.checkedIDs == [inherited.id])
         draft.setSelected(true, choice: removableChoice)
         #expect(draft.selection == .explicit([alternate.id, removable.id]))
@@ -425,7 +518,7 @@ struct SessionMCPSpawnTests {
         let globalOnly = X.stdio("global", command: "/global-only")
         try fixture.addDefinitions([outside, global, projectDefinition, workstreamDefinition, globalOnly])
 
-        let sibling = fixture.open(project, in: workstream)
+        let sibling = workspace.openPane(record: project, workstreamID: workstream, select: false, mcpSelection: .inherited)
         let customized = fixture.open(project, in: workstream)
         try #require(sibling.id != customized.id && sibling.projectID == customized.projectID)
         try fixture.seedSelection(.explicit([outside.id]), for: customized.id)
@@ -528,7 +621,7 @@ struct SessionMCPSpawnTests {
         let workstream = try W.createWorkstream(workspace, "Candidates")
         let server = X.stdio("availability", command: "/available")
         try fixture.addDefinitions([server])
-        let inherited = fixture.open(project, in: workstream)
+        let inherited = workspace.openPane(record: project, workstreamID: workstream, select: false, mcpSelection: .inherited)
         let empty = fixture.open(project, in: workstream)
         let selected = fixture.open(project, in: workstream)
         try fixture.seedSelection(.explicit([]), for: empty.id)

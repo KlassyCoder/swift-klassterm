@@ -734,6 +734,8 @@ nonisolated enum KlassTermSchema {
                 """)
         }
 
+        migrator.registerMigration("v19_default_session_mcp_selection_empty") { _ in }
+
         return migrator
     }
 

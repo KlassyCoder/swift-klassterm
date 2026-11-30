@@ -98,7 +98,8 @@ struct MCPServerWorkspaceWiringTests {
     }
 
     private func open(_ workspace: PaneWorkspace, cli: CLIKind = .claude, projectID: UUID? = nil, folder: String? = nil, in workstream: WorkstreamID) -> PaneSession {
-        workspace.openPane(projectID: projectID, folderPath: folder ?? F.makeTempDirectory(), displayName: "P", workstreamID: workstream, cli: cli, select: false)
+        workspace.openPane(projectID: projectID, folderPath: folder ?? F.makeTempDirectory(), displayName: "P",
+                           workstreamID: workstream, cli: cli, select: false, mcpSelection: .inherited)
     }
 
     /// Name to command, decoded from the `mcp-servers.json` named by the

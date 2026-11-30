@@ -72,7 +72,7 @@ struct SessionMCPEditorTests {
             if let restoredPane {
                 pane = try #require(workspace.panes.first { $0.id == restoredPane.id })
             } else {
-                pane = workspace.openPane(record: project, workstreamID: workstream, cli: cli, select: false)
+                pane = workspace.openPane(record: project, workstreamID: workstream, cli: cli, select: false, mcpSelection: .inherited)
             }
             self.workspace = workspace
             self.project = project
@@ -231,7 +231,7 @@ struct SessionMCPEditorTests {
     @Test func beginCapturesClickedPaneAndItsHostingWindow() throws {
         let f = try Fixture()
         defer { f.finish() }
-        let sibling = f.workspace.openPane(record: f.project, workstreamID: f.workstream, select: false)
+        let sibling = f.workspace.openPane(record: f.project, workstreamID: f.workstream, select: false, mcpSelection: .inherited)
         f.workspace.selectPane(id: sibling.id)
         let otherWindow = W.openWindow(f.workspace, hosting: [], key: true)
         try #require(f.workspace.windows.selectedPane(inWorkstream: f.workstream) == sibling.id)
@@ -261,7 +261,7 @@ struct SessionMCPEditorTests {
     @Test func warningCancelConfirmAndUnchangedSaveUseClickedPane() async throws {
         let f = try Fixture()
         defer { f.finish() }
-        let sibling = f.workspace.openPane(record: f.project, workstreamID: f.workstream, select: false)
+        let sibling = f.workspace.openPane(record: f.project, workstreamID: f.workstream, select: false, mcpSelection: .inherited)
         let siblingPort = try W.port(for: sibling)
         f.workspace.selectPane(id: sibling.id)
         let conversation = try #require(f.pane.claudeSessionID)
@@ -785,12 +785,101 @@ struct SessionMCPEditorTests {
         #expect(detachedRequest.arguments.suffix(2).map { $0.lowercased() } == ["--resume", conversation.uuidString.lowercased()])
 
         let reopened = try f.target()
-        let useInherited = SessionMCPSelectionDraft(selection: .inherited)
+        let useInherited = f.workspace.sessionMCPInheritedDraft(for: reopened)
         try #require(f.apply(reopened, .request, draft: useInherited) == .success(.confirmationRequired))
         try #require(f.apply(reopened, .confirmed(hideWarning: false), draft: useInherited) == .success(.restartRequested))
         try await f.finishRestart()
         #expect(try f.storedSelection(f.pane.id) == .inherited)
         try expectClaudeResume(f, id: conversation, count: 3, commands: ["old-tool": "/old-tool"])
+    }
+
+    /// A4. Convert a checkbox edit back to inherited when its IDs return to
+    /// the previewed set, or write and restart a sibling instead of the target.
+    @Test func editorToggleOffAndBackOnKeepsTheMatchingIDsExplicit() async throws {
+        let f = try Fixture()
+        defer { f.finish() }
+        let sibling = f.workspace.openPane(record: f.project, workstreamID: f.workstream, select: true,
+                                          mcpSelection: .explicit([f.newServer.id]))
+        let siblingPort = try W.port(for: sibling)
+        let conversation = try #require(f.pane.claudeSessionID)
+        let siblingConversation = try #require(sibling.claudeSessionID)
+        try #require(siblingConversation != conversation)
+        try #require(try claudeCommands(f.port.startedRequests.first) == ["old-tool": "/old-tool"])
+        try #require(try claudeCommands(siblingPort.startedRequests.first) == ["new-tool": "/new-tool"])
+        let target = try f.target()
+        let choice = try #require(f.workspace.sessionMCPServerChoices(for: target).first { $0.id == f.oldServer.id })
+        let inherited = f.workspace.sessionMCPSelectionDraft(for: target)
+        try #require(inherited.selection == .inherited && inherited.checkedIDs == [f.oldServer.id])
+        var edited = inherited
+        edited.setSelected(true, choice: choice)
+        #expect(edited == inherited)
+        #expect(f.apply(target, .request, draft: edited) == .success(.unchanged))
+        edited.setSelected(false, choice: choice)
+        try #require(edited.selection == .explicit([]) && edited.inheritedBaseline == [f.oldServer.id])
+        edited.setSelected(true, choice: choice)
+        #expect(edited.selection == .explicit([f.oldServer.id]))
+        #expect(edited.checkedIDs == [f.oldServer.id])
+
+        #expect(f.apply(target, .request, draft: edited) == .success(.confirmationRequired))
+        #expect(try f.storedSelection(f.pane.id) == .inherited)
+        #expect(f.port.signals.isEmpty && siblingPort.signals.isEmpty)
+        let confirmation = f.apply(target, .confirmed(hideWarning: false), draft: edited)
+        #expect(confirmation == .success(.restartRequested))
+        #expect(try f.storedSelection(f.pane.id) == .explicit([f.oldServer.id]))
+        #expect(try f.storedSelection(sibling.id) == .explicit([f.newServer.id]))
+        #expect(siblingPort.signals.isEmpty && siblingPort.startedRequests.count == 1)
+        #expect(sibling.claudeSessionID == siblingConversation)
+        guard confirmation == .success(.restartRequested) else { return }
+        try await f.finishRestart()
+        try expectClaudeResume(f, id: conversation, count: 2, commands: ["old-tool": "/old-tool"])
+    }
+
+    /// A4. Validate only the winner IDs or let a confirmation authorize a
+    /// changed preview, including a preview that initially had zero winners.
+    @Test(arguments: [false, true])
+    func editorRevalidatesInheritedPreviewAtConfirmation(wasEmpty: Bool) async throws {
+        let f = try Fixture()
+        defer { f.finish() }
+        let conversation = try #require(f.pane.claudeSessionID)
+        let catalog = GRDBMCPServerStore(queue: f.queue)
+        var server = f.oldServer
+        if wasEmpty {
+            server.isEnabled = false
+            server.updatedAt = server.updatedAt.addingTimeInterval(60)
+            try catalog.update(server, tombstoning: [], checkpointWAL: false)
+            f.workspace.mcpServers.load()
+        }
+        try f.seedSelection([], for: f.pane.id)
+        let target = try f.target()
+        let inherited = f.workspace.sessionMCPInheritedDraft(for: target)
+        let beforeWinners: Set<UUID> = wasEmpty ? [] : [server.id]
+        try #require(inherited.selection == .inherited && inherited.inheritedBaseline == beforeWinners)
+        try #require(try f.storedSelection(f.pane.id) == .explicit([]))
+        try #require(f.port.startedRequests.count == 1 && f.port.signals.isEmpty)
+        try #require(f.apply(target, .request, draft: inherited) == .success(.confirmationRequired))
+
+        server.isEnabled = true
+        server.command = "/fixture/new-revision"
+        server.updatedAt = server.updatedAt.addingTimeInterval(60)
+        try catalog.update(server, tombstoning: [], checkpointWAL: false)
+        f.workspace.mcpServers.load()
+        let fresh = f.workspace.sessionMCPInheritedDraft(for: target)
+        try #require(fresh.selection == .inherited && fresh.inheritedBaseline == [server.id])
+        try #require(fresh.selectedDefinitions != inherited.selectedDefinitions)
+        let previousGeneration = f.pane.generation
+        let result = f.apply(target, .confirmed(hideWarning: false), draft: inherited)
+        #expect(result == .failure(.staleDraft))
+        #expect(try f.storedSelection(f.pane.id) == .explicit([]))
+        #expect(try f.storedPane(f.pane.id)?.claudeSessionId == conversation)
+        #expect(f.port.startedRequests.count == 1 && f.port.signals.isEmpty)
+        #expect(f.pane.generation == previousGeneration && f.pane.state == .running)
+        guard result == .failure(.staleDraft) else { return }
+
+        try #require(f.apply(target, .request, draft: fresh) == .success(.confirmationRequired))
+        try #require(f.apply(target, .confirmed(hideWarning: false), draft: fresh) == .success(.restartRequested))
+        try await f.finishRestart()
+        #expect(try f.storedSelection(f.pane.id) == .inherited)
+        try expectClaudeResume(f, id: conversation, count: 2, commands: ["old-tool": "/fixture/new-revision"])
     }
 
     /// C5. Persisting suppression at warning, cancellation, an unchanged
@@ -826,7 +915,7 @@ struct SessionMCPEditorTests {
 
         let otherWorkstream = try W.createWorkstream(f.workspace, "Other window workstream")
         let otherWindow = W.openWindow(f.workspace, hosting: [otherWorkstream], key: true)
-        let otherPane = f.workspace.openPane(record: f.project, workstreamID: otherWorkstream, select: false)
+        let otherPane = f.workspace.openPane(record: f.project, workstreamID: otherWorkstream, select: false, mcpSelection: .inherited)
         let otherPort = try W.port(for: otherPane)
         let otherTarget = try f.target(for: otherPane, in: otherWindow)
         try #require(otherPane.state == .running && otherPort.startedRequests.count == 1)
@@ -839,7 +928,9 @@ struct SessionMCPEditorTests {
 
         #expect(f.apply(try f.target(), .request, draft: f.draft([f.newServer], inherited: false)) == .success(.unchanged))
         #expect(preference.suppressWarning && f.port.signals.count == 1)
-        #expect(f.apply(try f.target(), .request, draft: .init(selection: .inherited)) == .success(.restartRequested))
+        let returnTarget = try f.target()
+        let returnDraft = f.workspace.sessionMCPInheritedDraft(for: returnTarget)
+        #expect(f.apply(returnTarget, .request, draft: returnDraft) == .success(.restartRequested))
         #expect(f.port.signals.count == 2)
         #expect(try f.storedSelection(f.pane.id) == .inherited)
         let isolated = try Fixture()
@@ -909,7 +1000,7 @@ struct SessionMCPEditorTests {
             let server = X.stdio("scope-tool", scope: .project(base.project.id), command: "/scope-tool")
             try GRDBMCPServerStore(queue: base.queue).insert(server)
             workspace.mcpServers.load()
-            let newPane = workspace.openPane(record: destination, workstreamID: base.workstream, select: false)
+            let newPane = workspace.openPane(record: destination, workstreamID: base.workstream, select: false, mcpSelection: .inherited)
             let explicit = workspace.openPane(record: outside, workstreamID: base.workstream, select: false)
             let unassigned = workspace.openPane(record: base.project, workstreamID: base.workstream, select: false)
             try base.seedSelection([server.id], for: explicit.id)

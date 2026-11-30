@@ -37,6 +37,10 @@ extension PaneWorkspace {
         inheritedMCPSelectionDraft(projectID: projectID, workstreamID: workstreamID)
     }
 
+    func chooserMCPInheritedDraft(projectID: UUID, workstreamID: WorkstreamID) -> SessionMCPSelectionDraft {
+        SessionMCPSelectionDraft(selection: .explicit([]))
+    }
+
     func isTargetedChooserWorkstream(_ workstreamID: WorkstreamID, inWindow windowID: WindowID) -> Bool {
         windows.openWindowIDs.contains(windowID)
             && presentation(inWindow: windowID).projectChooserTargetWorkstreamID != nil

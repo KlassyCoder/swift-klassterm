@@ -7,6 +7,8 @@ import Testing
 @Suite("Durable MCP server selections by pane")
 struct SessionMCPSelectionStoreTests {
     private typealias W = PerWindowWorkspaceFixture
+    private static let selectionMigration = "v18_pane_mcp_selection"
+    private static let defaultMigration = "v19_default_session_mcp_selection_empty"
 
     private func makeDatabaseURL() -> URL {
         TestScratch.root
@@ -63,6 +65,26 @@ struct SessionMCPSelectionStoreTests {
         }
     }
 
+    private func appliedMigrations(_ queue: DatabaseQueue) throws -> Set<String> {
+        try queue.read { db in
+            try Set(String.fetchAll(db, sql: "SELECT identifier FROM grdb_migrations"))
+        }
+    }
+
+    private func rawPanes(_ queue: DatabaseQueue) throws -> [Row] {
+        try queue.read { db in try Row.fetchAll(db, sql: "SELECT * FROM pane ORDER BY id") }
+    }
+
+    private func makeV18Database(_ url: URL) throws -> DatabaseQueue {
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try KlassTermSchema.migrateForTesting(fileURL: url, upTo: Self.selectionMigration)
+        let queue = try DatabaseQueue(path: url.path, configuration: KlassTermDatabase.makeConfiguration())
+        let applied = try appliedMigrations(queue)
+        try #require(applied.contains(Self.selectionMigration) && !applied.contains(Self.defaultMigration))
+        try #require(try selectionTables(queue) == ["paneMCPSelection", "paneMCPServer"])
+        return queue
+    }
+
     private func raw(_ id: UUID) -> String { id.uuidString.lowercased() }
 
     private func requiredWrite(_ operation: () throws -> Void) throws {
@@ -85,8 +107,8 @@ struct SessionMCPSelectionStoreTests {
         }
     }
 
-    /// A1. Omit v18 registration, backfill legacy panes with empty markers,
-    /// or fold an explicit empty marker into inheritance.
+    /// A1 predecessor characterization, green by design. Omit v18's schema
+    /// or conflate explicit empty and inherited within the v18 schema.
     @Test func genuineV17UpgradePreservesPanesAndReopensThreeSelectionShapes() throws {
         let url = makeDatabaseURL()
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -121,19 +143,16 @@ struct SessionMCPSelectionStoreTests {
         let winners = try MCPServerResolution.effective(definitions.loadAll(), projectID: nil, workstreamID: workstream.id)
         try #require(winners.map(\.id) == [first.id, second.id])
 
-        let upgraded = try open(url)
-        let store = GRDBWorkstreamStore(queue: upgraded.queue)
+        try KlassTermSchema.migrateForTesting(fileURL: url, upTo: Self.selectionMigration)
+        let upgraded = try DatabaseQueue(path: url.path, configuration: KlassTermDatabase.makeConfiguration())
+        let store = GRDBWorkstreamStore(queue: upgraded)
         #expect(try store.loadAll() == before)
-        #expect(try upgraded.queue.read { db in try APIChatPaneRecord.fetchOne(db, key: chat.id) } == chatRecord)
+        #expect(try upgraded.read { db in try APIChatPaneRecord.fetchOne(db, key: chat.id) } == chatRecord)
         #expect(try store.readMCPSelection(paneID: inherited.id) == .inherited)
         #expect(try store.readMCPSelection(paneID: customized.id) == .inherited)
-        #expect(try upgraded.queue.read { db in
-            try Int.fetchOne(db, sql: """
-                SELECT count(*) FROM grdb_migrations WHERE identifier = 'v18_pane_mcp_selection'
-                """)
-        } == 1)
-        try #require(try selectionTables(upgraded.queue) == ["paneMCPSelection", "paneMCPServer"])
-        #expect(try markers(upgraded.queue).isEmpty)
+        #expect(try appliedMigrations(upgraded).contains(Self.selectionMigration))
+        try #require(try selectionTables(upgraded) == ["paneMCPSelection", "paneMCPServer"])
+        #expect(try markers(upgraded).isEmpty)
 
         let writer = try registry(store)
         let empty = pane("Empty selection", in: workstream.id)
@@ -142,14 +161,151 @@ struct SessionMCPSelectionStoreTests {
             try writer.replaceMCPSelection(paneID: customized.id, expected: .inherited, selection: .explicit([first.id, second.id]))
         }
 
-        let reopened = try open(url)
-        let disk = GRDBWorkstreamStore(queue: reopened.queue)
+        let reopened = try DatabaseQueue(path: url.path, configuration: KlassTermDatabase.makeConfiguration())
+        let disk = GRDBWorkstreamStore(queue: reopened)
         #expect(try disk.readMCPSelection(paneID: inherited.id) == .inherited)
         #expect(try disk.readMCPSelection(paneID: empty.id) == .explicit([]))
         #expect(try disk.readMCPSelection(paneID: customized.id) == .explicit([first.id, second.id]))
-        #expect(try markers(reopened.queue) == [raw(empty.id.rawValue), raw(customized.id.rawValue)])
-        #expect(try linkedServers(reopened.queue, paneID: empty.id).isEmpty)
-        #expect(try linkedServers(reopened.queue, paneID: customized.id) == [raw(first.id), raw(second.id)])
+        #expect(try markers(reopened) == [raw(empty.id.rawValue), raw(customized.id.rawValue)])
+        #expect(try linkedServers(reopened, paneID: empty.id).isEmpty)
+        #expect(try linkedServers(reopened, paneID: customized.id) == [raw(first.id), raw(second.id)])
+    }
+
+    /// A1. Skip the v19 backfill, widen its raw kind or CLI filter, overwrite
+    /// explicit links, or rerun it on open after the user selects inheritance.
+    @Test(arguments: [false, true])
+    func v19BackfillsOnlyUnmarkedV18AgentPanes(restoredCopy: Bool) throws {
+        let sourceURL = makeDatabaseURL()
+        let source = try makeV18Database(sourceURL)
+        let store = GRDBWorkstreamStore(queue: source)
+        let workstream = try store.createWorkstream(name: "v18 selections")
+        let claude = pane("Unmarked Claude", in: workstream.id, conversationID: UUID())
+        let codex = pane("Unmarked Codex", in: workstream.id, conversationID: UUID(), cli: .codex)
+        let customized = pane("Explicit Codex", in: workstream.id, conversationID: UUID(), cli: .codex)
+        let empty = pane("Explicit empty", in: workstream.id)
+        let shell = pane("Shell", in: workstream.id, cli: .shell)
+        let chat = pane("API Chat", in: workstream.id)
+        let unknownKind = pane("Future kind", in: workstream.id)
+        let unknownCLI = pane("Future CLI", in: workstream.id)
+        let chatRecord = APIChatPaneRecord(paneId: chat.id, providerId: nil, model: "fixture-model")
+        let first = MCPFixture.stdio("first")
+        let second = MCPFixture.stdio("second")
+        let definitions = GRDBMCPServerStore(queue: source)
+        try definitions.insert(first)
+        try definitions.insert(second)
+        for record in [claude, codex, shell, unknownKind, unknownCLI] {
+            _ = try store.insertPane(record)
+        }
+        _ = try store.insertPane(customized, mcpSelection: .explicit([first.id, second.id]))
+        _ = try store.insertPane(empty, mcpSelection: .explicit([]))
+        _ = try store.insertAPIChatPane(pane: chat, chat: chatRecord)
+        try store.setSelectedPane(id: claude.id)
+        try source.write { db in
+            try db.execute(sql: "UPDATE pane SET kind = 'future-kind' WHERE id = ?", arguments: [unknownKind.id])
+            try db.execute(sql: "UPDATE pane SET cli = 'future-cli' WHERE id = ?", arguments: [unknownCLI.id])
+        }
+
+        let url = restoredCopy ? makeDatabaseURL() : sourceURL
+        let legacy: DatabaseQueue
+        if restoredCopy {
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            legacy = try DatabaseQueue(path: url.path, configuration: KlassTermDatabase.makeConfiguration())
+            try source.backup(to: legacy)
+        } else {
+            legacy = source
+        }
+        let explicitMarkers = Set([raw(customized.id.rawValue), raw(empty.id.rawValue)])
+        let expectedLinks = Set([raw(first.id), raw(second.id)])
+        let before = try rawPanes(legacy)
+        let applied = try appliedMigrations(legacy)
+        try #require(applied.contains(Self.selectionMigration) && !applied.contains(Self.defaultMigration))
+        try #require(before.count == 8)
+        let storedKinds: [String] = before.map { $0["kind"] }
+        let storedCLIs: [String] = before.map { $0["cli"] }
+        try #require(storedKinds.contains("future-kind") && storedCLIs.contains("future-cli"))
+        try #require(try markers(legacy) == explicitMarkers)
+        try #require(try linkedServers(legacy, paneID: customized.id) == expectedLinks)
+        try #require(try linkedServers(legacy, paneID: empty.id).isEmpty)
+        let winners = try MCPServerResolution.effective(
+            GRDBMCPServerStore(queue: legacy).loadAll(), projectID: nil, workstreamID: workstream.id
+        )
+        try #require(winners.map(\.id) == [first.id, second.id])
+
+        let upgraded = try open(url)
+        let upgradedStore = GRDBWorkstreamStore(queue: upgraded.queue)
+        let converted = try markers(upgraded.queue)
+        #expect(converted == explicitMarkers.union([raw(claude.id.rawValue), raw(codex.id.rawValue)]))
+        #expect(try upgradedStore.readMCPSelection(paneID: claude.id) == .explicit([]))
+        #expect(try upgradedStore.readMCPSelection(paneID: codex.id) == .explicit([]))
+        #expect(try linkedServers(upgraded.queue, paneID: claude.id).isEmpty)
+        #expect(try linkedServers(upgraded.queue, paneID: codex.id).isEmpty)
+        #expect(try linkedServers(upgraded.queue, paneID: customized.id) == expectedLinks)
+        #expect(try linkedServers(upgraded.queue, paneID: empty.id).isEmpty)
+        #expect(try rawPanes(upgraded.queue) == before)
+        #expect(try upgraded.queue.read { db in try APIChatPaneRecord.fetchOne(db, key: chat.id) } == chatRecord)
+        #expect(try appliedMigrations(upgraded.queue) == applied.union([Self.defaultMigration]))
+
+        // Only exercise reopening after observing a successful conversion.
+        // The registration-only checkpoint must report the missing markers.
+        guard converted.contains(raw(claude.id.rawValue)) else { return }
+        try upgradedStore.replaceMCPSelection(paneID: claude.id, expected: .explicit([]), selection: .inherited)
+        let reopened = try open(url)
+        #expect(try markers(reopened.queue) == explicitMarkers.union([raw(codex.id.rawValue)]))
+        #expect(try GRDBWorkstreamStore(queue: reopened.queue).readMCPSelection(paneID: claude.id) == .inherited)
+        #expect(try linkedServers(reopened.queue, paneID: customized.id) == expectedLinks)
+        #expect(try rawPanes(reopened.queue) == before)
+        #expect(try appliedMigrations(reopened.queue) == applied.union([Self.defaultMigration]))
+    }
+
+    /// A2. Commit the first v19 marker outside the migration transaction or
+    /// swallow the second insert's failure and mark the migration applied.
+    @Test func v19MarkerFailureRollsBackBothPanesAndCanRetry() throws {
+        let queue = try makeV18Database(makeDatabaseURL())
+        let store = GRDBWorkstreamStore(queue: queue)
+        let workstream = try store.createWorkstream(name: "v19 rollback")
+        let claude = pane("First candidate", in: workstream.id)
+        let codex = pane("Second candidate", in: workstream.id, cli: .codex)
+        let explicit = pane("Paired explicit control", in: workstream.id)
+        _ = try store.insertPane(claude)
+        _ = try store.insertPane(codex)
+        _ = try store.insertPane(explicit, mcpSelection: .explicit([]))
+        let markerBefore = Set([raw(explicit.id.rawValue)])
+        let paneRows = try rawPanes(queue)
+        let applied = try appliedMigrations(queue)
+        try #require(paneRows.count == 3)
+        try #require(try markers(queue) == markerBefore)
+        try queue.write { db in
+            try db.execute(sql: """
+                CREATE TRIGGER refuse_second_v19_marker BEFORE INSERT ON paneMCPSelection
+                WHEN NEW.paneId IN ('\(raw(claude.id.rawValue))', '\(raw(codex.id.rawValue))')
+                  AND EXISTS (
+                    SELECT 1 FROM paneMCPSelection
+                    WHERE paneId IN ('\(raw(claude.id.rawValue))', '\(raw(codex.id.rawValue))')
+                  )
+                BEGIN SELECT RAISE(ABORT, 'fixture refuses second v19 marker'); END
+                """)
+        }
+
+        let triggerControl = capturedError {
+            try queue.write { db in
+                try db.execute(sql: "INSERT INTO paneMCPSelection (paneId) VALUES (?)", arguments: [claude.id])
+                try db.execute(sql: "INSERT INTO paneMCPSelection (paneId) VALUES (?)", arguments: [codex.id])
+            }
+        }
+        try #require(triggerControl.map { String(describing: $0).contains("fixture refuses second v19 marker") } == true)
+        try #require(try markers(queue) == markerBefore)
+
+        let migrator = KlassTermSchema.migrator(legacyRegistryURL: nil, importWarning: LegacyImportWarningBox())
+        let error = capturedError { try migrator.migrate(queue) }
+        #expect(error.map { String(describing: $0).contains("fixture refuses second v19 marker") } == true)
+        #expect(try markers(queue) == markerBefore)
+        #expect(try appliedMigrations(queue) == applied)
+        #expect(try rawPanes(queue) == paneRows)
+        try queue.write { db in try db.execute(sql: "DROP TRIGGER refuse_second_v19_marker") }
+        try migrator.migrate(queue)
+        #expect(try markers(queue) == markerBefore.union([raw(claude.id.rawValue), raw(codex.id.rawValue)]))
+        #expect(try appliedMigrations(queue) == applied.union([Self.defaultMigration]))
+        #expect(try rawPanes(queue) == paneRows)
     }
 
     /// A2. Commit the pane separately from its links, or swallow a refusal
