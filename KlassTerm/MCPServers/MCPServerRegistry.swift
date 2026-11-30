@@ -296,7 +296,12 @@ final class MCPServerRegistry {
         }
 
         let values = Dictionary(uniqueKeysWithValues: resolved.map { ($0.name, $0.value) })
-        if let endpoint { return .success(.http(url: endpoint, headers: values)) }
+        if let endpoint {
+            guard values.values.allSatisfy(MCPConnectionTestConfiguration.canSendHTTPHeaderValue) else {
+                return .failure(.unsupportedHTTPHeaderValue)
+            }
+            return .success(.http(url: endpoint, headers: values))
+        }
         let environment = ["HOME": home.path, "PATH": defaultPath].merging(values) { _, configured in configured }
         return .success(.stdio(command: command, arguments: draft.arguments, environment: environment, workingDirectory: home))
     }

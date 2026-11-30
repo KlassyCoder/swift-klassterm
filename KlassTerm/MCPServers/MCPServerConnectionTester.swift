@@ -9,6 +9,14 @@ nonisolated enum MCPConnectionTestConfiguration: Sendable {
         "keep-alive", "mcp-protocol-version", "mcp-session-id", "proxy-authorization", "proxy-connection",
         "te", "trailer", "transfer-encoding", "upgrade",
     ]
+
+    static func canSendHTTPHeaderValue(_ value: String) -> Bool {
+        let bytes = value.utf8
+        guard let first = bytes.first, let last = bytes.last,
+              first != 0x20, last != 0x20
+        else { return false }
+        return bytes.allSatisfy { (0x20...0x7E).contains($0) }
+    }
 }
 
 nonisolated enum MCPConnectionTestFailure: Error, Equatable, Sendable {
@@ -41,7 +49,7 @@ nonisolated enum MCPConnectionTestStatus: Equatable, Sendable {
         case .testing: return "Testing connection"
         case .connected: return "Connection successful"
         case .failed(.invalidConfiguration): return "Check the connection fields and try again."
-        case .failed(.unsupportedHTTPHeaderValue): return nil
+        case .failed(.unsupportedHTTPHeaderValue): return "Use printable ASCII in HTTP header values, with spaces only between characters."
         case .failed(.missingCredential): return "Enter the missing secure value and try again."
         case .failed(.credentialDestinationChanged): return "Re-enter the secure values to test this destination."
         case .failed(.settingsChanged): return "The saved settings changed. Reopen the editor to test them."
@@ -258,9 +266,14 @@ private nonisolated struct MCPHTTPConnection: Sendable {
         for (name, value) in headers {
             let lowercased = name.lowercased()
             guard MCPServerValidation.isValidHeaderName(name), names.insert(lowercased).inserted,
-                  !MCPConnectionTestConfiguration.probeOwnedHTTPHeaders.contains(lowercased),
-                  MCPServerValidation.validateEntryValue(value, name: name, kind: .header) == nil
+                  !MCPConnectionTestConfiguration.probeOwnedHTTPHeaders.contains(lowercased)
             else { throw MCPConnectionTestFailure.invalidConfiguration }
+            guard MCPConnectionTestConfiguration.canSendHTTPHeaderValue(value) else {
+                throw MCPConnectionTestFailure.unsupportedHTTPHeaderValue
+            }
+            guard MCPServerValidation.validateEntryValue(value, name: name, kind: .header) == nil else {
+                throw MCPConnectionTestFailure.invalidConfiguration
+            }
             request.setValue(value, forHTTPHeaderField: name)
             guard request.value(forHTTPHeaderField: name)?.utf8.elementsEqual(value.utf8) == true else {
                 throw MCPConnectionTestFailure.invalidConfiguration
@@ -279,28 +292,37 @@ private nonisolated struct MCPHTTPConnection: Sendable {
 
     func run(_ handshake: MCPProbeHandshake, deadline: ContinuousClock.Instant, byteLimit: Int) async throws {
         defer { session.invalidateAndCancel() }
-        let (negotiated, budget) = try await before(deadline) {
-            var budget = MCPProbeResponseBudget(byteLimit)
-            let negotiated = try await readInitialize(handshake, budget: &budget)
-            return (negotiated, budget)
+        let initialization: (NegotiatedSession, MCPProbeResponseBudget)
+        do {
+            initialization = try await before(deadline) {
+                var budget = MCPProbeResponseBudget(byteLimit)
+                let negotiated = try await readInitialize(handshake, budget: &budget)
+                return (negotiated, budget)
+            }
+        } catch let failure as InitializeFailure {
+            // Use the HTTP compatibility version until negotiation succeeds.
+            await endSession(failure.sessionID, protocolVersion: "2025-03-26", deadline: deadline)
+            throw failure.primary
         }
+        let (negotiated, budget) = initialization
 
         do {
             try await before(deadline) {
                 try await notifyInitialized(handshake, negotiated: negotiated, budget: budget)
             }
         } catch {
-            await endSession(negotiated, deadline: deadline)
+            await endSession(negotiated.sessionID, protocolVersion: negotiated.version, deadline: deadline)
             throw error
         }
-        await endSession(negotiated, deadline: deadline)
+        await endSession(negotiated.sessionID, protocolVersion: negotiated.version, deadline: deadline)
     }
 
-    private func endSession(_ negotiated: NegotiatedSession, deadline: ContinuousClock.Instant) async {
-        guard negotiated.sessionID != nil, !Task.isCancelled, ContinuousClock.now < deadline else { return }
-        let cleanupDeadline = min(deadline, ContinuousClock.now.advanced(by: .seconds(1)))
+    private func endSession(_ sessionID: String?, protocolVersion: String, deadline: ContinuousClock.Instant) async {
+        let now = ContinuousClock.now
+        guard let sessionID, !Task.isCancelled, now < deadline else { return }
+        let cleanupDeadline = min(deadline, now.advanced(by: .seconds(1)))
         _ = try? await before(cleanupDeadline) {
-            let cleanup = lifecycleRequest(method: "DELETE", negotiated: negotiated)
+            let cleanup = lifecycleRequest(method: "DELETE", protocolVersion: protocolVersion, sessionID: sessionID)
             let (bytes, _) = try await session.bytes(for: cleanup)
             bytes.task.cancel()
         }
@@ -312,7 +334,7 @@ private nonisolated struct MCPHTTPConnection: Sendable {
         budget: MCPProbeResponseBudget
     ) async throws {
         var budget = budget
-        var notice = lifecycleRequest(method: "POST", negotiated: negotiated)
+        var notice = lifecycleRequest(method: "POST", protocolVersion: negotiated.version, sessionID: negotiated.sessionID)
         notice.httpBody = handshake.initialized
         notice.setValue("application/json", forHTTPHeaderField: "Content-Type")
         let (bytes, response) = try await session.bytes(for: notice)
@@ -328,6 +350,11 @@ private nonisolated struct MCPHTTPConnection: Sendable {
     private struct NegotiatedSession: Sendable {
         let version: String
         let sessionID: String?
+    }
+
+    private struct InitializeFailure: Error {
+        let primary: any Error
+        let sessionID: String
     }
 
     private func readInitialize(_ handshake: MCPProbeHandshake, budget: inout MCPProbeResponseBudget) async throws -> NegotiatedSession {
@@ -346,35 +373,40 @@ private nonisolated struct MCPHTTPConnection: Sendable {
             throw MCPConnectionTestFailure.protocolError
         }
 
-        let mediaType = reply.mimeType?.lowercased()
-        if mediaType == "text/event-stream" {
-            var events = MCPProbeEventStream()
-            for try await byte in bytes {
-                try Task.checkCancellation()
-                try budget.consumeByte()
-                if let data = try events.consume(byte), let version = try handshake.negotiatedVersion(in: data) {
+        do {
+            let mediaType = reply.mimeType?.lowercased()
+            if mediaType == "text/event-stream" {
+                var events = MCPProbeEventStream()
+                for try await byte in bytes {
+                    try Task.checkCancellation()
+                    try budget.consumeByte()
+                    if let data = try events.consume(byte), let version = try handshake.negotiatedVersion(in: data) {
+                        return NegotiatedSession(version: version, sessionID: sessionID)
+                    }
+                }
+            } else if mediaType == "application/json" {
+                var data = Data()
+                for try await byte in bytes {
+                    try Task.checkCancellation()
+                    try budget.consumeByte()
+                    data.append(byte)
+                }
+                if let version = try handshake.negotiatedVersion(in: data) {
                     return NegotiatedSession(version: version, sessionID: sessionID)
                 }
             }
-        } else if mediaType == "application/json" {
-            var data = Data()
-            for try await byte in bytes {
-                try Task.checkCancellation()
-                try budget.consumeByte()
-                data.append(byte)
-            }
-            if let version = try handshake.negotiatedVersion(in: data) {
-                return NegotiatedSession(version: version, sessionID: sessionID)
-            }
+            throw MCPConnectionTestFailure.protocolError
+        } catch {
+            guard let sessionID else { throw error }
+            throw InitializeFailure(primary: error, sessionID: sessionID)
         }
-        throw MCPConnectionTestFailure.protocolError
     }
 
-    private func lifecycleRequest(method: String, negotiated: NegotiatedSession) -> URLRequest {
+    private func lifecycleRequest(method: String, protocolVersion: String, sessionID: String?) -> URLRequest {
         var followUp = request
         followUp.httpMethod = method
-        followUp.setValue(negotiated.version, forHTTPHeaderField: "MCP-Protocol-Version")
-        followUp.setValue(negotiated.sessionID, forHTTPHeaderField: "MCP-Session-Id")
+        followUp.setValue(protocolVersion, forHTTPHeaderField: "MCP-Protocol-Version")
+        followUp.setValue(sessionID, forHTTPHeaderField: "MCP-Session-Id")
         return followUp
     }
 
