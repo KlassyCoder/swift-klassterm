@@ -211,6 +211,14 @@ final class MCPServerRegistry {
         )
     }
 
+    func connectionTestConfiguration(
+        for draft: MCPServerDraft,
+        editingID: UUID?,
+        baseline: MCPServerRecord?
+    ) -> Result<MCPConnectionTestConfiguration, MCPConnectionTestFailure> {
+        .failure(.notImplemented)
+    }
+
     // MARK: - Mutations
 
     func add(_ draft: MCPServerDraft) -> MCPServerMutationOutcome {

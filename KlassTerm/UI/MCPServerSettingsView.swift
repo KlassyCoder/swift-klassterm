@@ -124,6 +124,8 @@ final class MCPServerEditorModel: Identifiable {
     private(set) var existingServerID: UUID?
     private(set) var isClosed: Bool = false
     private(set) var saveMessage: String?
+    private(set) var connectionTestStatus: MCPConnectionTestStatus = .idle
+    var isConnectionTestInFlight: Bool { false }
 
     nonisolated var id: UUID { presentationID }
 
@@ -150,7 +152,8 @@ final class MCPServerEditorModel: Identifiable {
         liveProjectIDs: @escaping () -> Set<UUID> = { [] },
         liveWorkstreamIDs: @escaping () -> Set<WorkstreamID> = { [] },
         presentationID: UUID = UUID(),
-        baseline: MCPServerRecord? = nil
+        baseline: MCPServerRecord? = nil,
+        connectionTester: any MCPServerConnectionTesting = MCPServerConnectionTester()
     ) {
         self.existingServerID = existingServerID
         self.draft = draft
@@ -159,6 +162,17 @@ final class MCPServerEditorModel: Identifiable {
         self.liveWorkstreamIDs = liveWorkstreamIDs
         self.presentationID = presentationID
         self.baseline = baseline
+    }
+
+    @discardableResult
+    func testConnection() -> Task<Void, Never>? {
+        switch registry.connectionTestConfiguration(for: draft, editingID: existingServerID, baseline: baseline) {
+        case .failure(let failure):
+            connectionTestStatus = .failed(failure)
+        case .success:
+            connectionTestStatus = .failed(.notImplemented)
+        }
+        return nil
     }
 
     /// Amendment 1 finding 2: whether the entry draft `id` (of `kind`)
@@ -427,17 +441,20 @@ final class MCPServerSettingsModel {
     @ObservationIgnored private let projects: ProjectRegistry
     @ObservationIgnored private let workstreams: WorkstreamRegistry
     @ObservationIgnored private let affectedRunningPaneIDs: (MCPServerScope, UUID?) -> Set<PaneID>?
+    @ObservationIgnored private let connectionTester: any MCPServerConnectionTesting
 
     init(
         registry: MCPServerRegistry,
         projects: ProjectRegistry,
         workstreams: WorkstreamRegistry,
+        connectionTester: any MCPServerConnectionTesting = MCPServerConnectionTester(),
         affectedRunningPaneIDs: @escaping (MCPServerScope, UUID?) -> Set<PaneID>?
     ) {
         self.registry = registry
         self.projects = projects
         self.workstreams = workstreams
         self.affectedRunningPaneIDs = affectedRunningPaneIDs
+        self.connectionTester = connectionTester
     }
 
     /// Plan section 4 sort: global first, then projects by display name,
@@ -546,7 +563,8 @@ final class MCPServerSettingsModel {
             draft: Self.newDraft(),
             registry: registry,
             liveProjectIDs: { [weak self] in Set(self?.projects.projects.map(\.id) ?? []) },
-            liveWorkstreamIDs: { [weak self] in Set(self?.workstreams.workstreams.map(\.id) ?? []) }
+            liveWorkstreamIDs: { [weak self] in Set(self?.workstreams.workstreams.map(\.id) ?? []) },
+            connectionTester: connectionTester
         )
     }
 
@@ -567,7 +585,8 @@ final class MCPServerSettingsModel {
             registry: registry,
             liveProjectIDs: { [weak self] in Set(self?.projects.projects.map(\.id) ?? []) },
             liveWorkstreamIDs: { [weak self] in Set(self?.workstreams.workstreams.map(\.id) ?? []) },
-            baseline: record
+            baseline: record,
+            connectionTester: connectionTester
         )
     }
 

@@ -314,6 +314,106 @@ struct MCPServerSettingsSourceScanTests {
         try #require(M.bracedBody(after: anchor, in: source), "anti-vacuity: \(anchor) is declared").body
     }
 
+    private static func editorFooter(in body: String) -> String? {
+        guard M.tokenOffsets("Divider()", in: body).count == 1 else { return nil }
+        return M.bracedBody(after: "Divider()", in: body)?.body
+    }
+
+    /// Include inline controls and view helpers invoked as footer expressions.
+    private static func renderedFooterSpans(footer: String, sheet: String) throws -> [String] {
+        let declarations = try NSRegularExpression(pattern: #"\bvar\s+([a-zA-Z_][a-zA-Z_0-9]*)\s*:\s*some\s+View"#)
+        var rendered = [footer]
+        for declaration in declarations.matches(in: sheet, range: NSRange(sheet.startIndex..., in: sheet)) {
+            guard let nameRange = Range(declaration.range(at: 1), in: sheet),
+                  let headRange = Range(declaration.range, in: sheet)
+            else { continue }
+            let name = String(sheet[nameRange])
+            let expression = "(?m)^\\s*" + name + "(?=\\s*(?:$|[.}]))"
+            guard footer.range(of: expression, options: .regularExpression) != nil else { continue }
+            rendered.append(try Self.body(of: String(sheet[headRange]), in: sheet))
+        }
+        return rendered
+    }
+
+    private static func footerButton(_ label: String, calls action: String, in spans: [String]) -> Bool {
+        let head = "Button(" + label.filter { !$0.isWhitespace } + ")"
+        return spans.contains { span in
+            let compact = span.filter { !$0.isWhitespace }
+            guard compact.contains(head + "{"),
+                  let handler = M.bracedBody(after: head, in: compact)?.body
+            else { return false }
+            return M.tokenOffsets(action, in: handler).count == 1
+        }
+    }
+
+    private static func hasRenderedTestFeedback(in spans: [String]) -> Bool {
+        spans.contains { span in
+            let binding = #"\bif\s+let\s+[a-zA-Z_][a-zA-Z_0-9]*\s*=\s*model\.connectionTestStatus\.message\s*\{"#
+            guard let headRange = span.range(of: binding, options: .regularExpression),
+                  let assignment = span[headRange].firstIndex(of: "="),
+                  let name = span[headRange.lowerBound..<assignment].split(whereSeparator: { $0.isWhitespace }).last
+            else { return false }
+            let head = String(span[headRange].dropLast())
+            guard let feedbackText = M.bracedBody(after: head, in: span)?.body else { return false }
+            return M.balancedArguments(of: "Text(", in: feedbackText).contains { $0.trimmingCharacters(in: .whitespacesAndNewlines) == name }
+        }
+    }
+
+    private static func hasLabeledProgress(in spans: [String]) -> Bool {
+        spans.contains { span in
+            let compact = span.filter { !$0.isWhitespace }
+            guard compact.contains("model.connectionTestStatus==.testing") || compact.contains("model.isConnectionTestInFlight") else { return false }
+            return M.balancedArguments(of: "ProgressView(", in: compact).contains { $0.hasPrefix("\"") && $0 != "\"\"" }
+                || (compact.contains("ProgressView().accessibilityLabel(\"") && !compact.contains("ProgressView().accessibilityLabel(\"\")"))
+        }
+    }
+
+    /// V1. Removing the actual footer Test action, moving feedback to a
+    /// dead helper, or disabling Save on a probe result breaks this scan.
+    @Test func connectionTestAndFeedbackAreReachableFromTheSettingsFooter() throws {
+        let label = "\"Test Connection\""
+        let action = "model.testConnection()"
+        let sampleFooter = """
+            HStack {
+                testButton
+            }
+            """
+        let sampleSheet = """
+            var testButton: some View {
+                Button("Test Connection") { model.testConnection() }
+            }
+            """
+        let sampleGood = try Self.renderedFooterSpans(footer: sampleFooter, sheet: sampleSheet)
+        let sampleDeadHelper = try Self.renderedFooterSpans(footer: "HStack { EmptyView() }", sheet: sampleSheet)
+        try #require(Self.footerButton(label, calls: action, in: sampleGood))
+        try #require(!Self.footerButton(label, calls: action, in: sampleDeadHelper))
+        try #require(!Self.footerButton(label, calls: action, in: ["Button(\"Test Connection\") {} Button(\"Unrelated\") { model.testConnection() }"]))
+        try #require(Self.editorFooter(in: "ScrollView { Text(\"Form\") }") == nil)
+        let sampleFeedback = """
+            if model.connectionTestStatus == .testing { ProgressView("Testing connection") }
+            else if let message = model.connectionTestStatus.message { Text(message) }
+            """
+        try #require(Self.hasRenderedTestFeedback(in: [sampleFeedback]))
+        try #require(Self.hasLabeledProgress(in: [sampleFeedback]))
+        try #require(!Self.hasRenderedTestFeedback(in: ["Text(\"Failure\")", "let message = model.connectionTestStatus.message"]))
+        try #require(!Self.hasLabeledProgress(in: ["if model.isConnectionTestInFlight { ProgressView() }"]))
+
+        let sheet = try Self.body(of: "struct MCPServerEditorSheet", in: Self.settingsSource())
+        let body = try Self.body(of: "var body: some View", in: sheet)
+        try #require(body.contains("ScrollView") && body.contains("Divider()") && body.contains("settings.dismissEditor(ifCurrentIs:"), "The scan reached the editor's rendered form and footer")
+        let footer = try #require(Self.editorFooter(in: body))
+        let rendered = try Self.renderedFooterSpans(footer: footer, sheet: sheet)
+        let save = try #require(rendered.first { Self.footerButton("model.saveButtonTitle", calls: "settings.saveEditor(ifCurrentIs:model.presentationID)", in: [$0]) }, "The footer reaches the existing Add/Save action")
+        #expect(Self.footerButton(label, calls: action, in: rendered), "The rendered Test Connection button must call the current editor action")
+        #expect(Self.hasRenderedTestFeedback(in: rendered), "The footer renders bound status copy")
+        #expect(Self.hasLabeledProgress(in: rendered) || MCPConnectionTestStatus.testing.message?.isEmpty == false, "The footer can show progress with an accessible label")
+        #expect(save.contains(".keyboardShortcut(.defaultAction)"))
+        #expect(!M.balancedArguments(of: ".disabled(", in: save).contains { $0.contains("connectionTestStatus") || $0.contains("isConnectionTestInFlight") })
+        #expect(footer.contains(".keyboardShortcut(.cancelAction)"))
+        let dismiss = M.bracedBody(after: ".onDisappear", in: body)?.body.filter { !$0.isWhitespace }
+        #expect(dismiss?.contains("settings.dismissEditor(ifCurrentIs:model.presentationID)") == true)
+    }
+
     /// Fields in `span` whose nearest preceding `HStack` (up to the field)
     /// holds no `Text(` call: a field with no visible, adjacent label.
     static func unlabeledFields(in span: String) -> [String] {
