@@ -5,14 +5,16 @@ set -euo pipefail
 usage() {
   cat <<'USAGE'
 Usage:
-  scripts/release.sh [--build]           Build a Release app and package a local preview DMG.
-  scripts/release.sh --tag TAG           Build the tagged beta, notarize it, and package a DMG.
+  scripts/release.sh [--release]         Sign, notarize, and staple a Release app and DMG.
+  scripts/release.sh --tag TAG           Sign, notarize, and staple the tagged beta app and DMG.
+  scripts/release.sh --build             Build an ad-hoc signed app and package a local DMG.
   scripts/release.sh --skip-notarize     Export a Developer ID-signed app for inspection.
   scripts/release.sh --local             Install and launch a Developer ID-signed Release build.
   scripts/release.sh --package-only APP  Make a local preview DMG from an existing Release app.
 
-Developer ID modes require KLASSTERM_RELEASE_TEAM_ID. The tagged beta also needs
-KLASSTERM_NOTARY_PROFILE. See docs/release.md for setup and output paths.
+Developer ID modes read local signing defaults from ~/.config/klassterm/release.zsh.
+KLASSTERM_RELEASE_TEAM_ID and KLASSTERM_NOTARY_PROFILE override those defaults.
+See docs/release.md for setup and output paths.
 USAGE
 }
 
@@ -21,12 +23,19 @@ fail() {
   exit 1
 }
 
-MODE="${1:---build}"
+MODE="${1:---release}"
 case "$MODE" in
   -h|--help) usage; exit 0 ;;
   --tag|--package-only) (( $# == 2 )) || { usage >&2; exit 2; } ;;
-  --build|--skip-notarize|--local) (( $# <= 1 )) || { usage >&2; exit 2; } ;;
+  --release|--build|--skip-notarize|--local) (( $# <= 1 )) || { usage >&2; exit 2; } ;;
   *) usage >&2; exit 2 ;;
+esac
+
+NOTARIZE_RELEASE=0
+PACKAGE_DMG=0
+case "$MODE" in
+  --release|--tag) NOTARIZE_RELEASE=1; PACKAGE_DMG=1 ;;
+  --build|--package-only) PACKAGE_DMG=1 ;;
 esac
 
 APP_NAME=KlassTerm
@@ -239,15 +248,22 @@ if [[ "$MODE" == --tag ]]; then
   [[ -z "$worktree_changes" ]] || fail "Use a clean checkout of $RELEASE_TAG."
 fi
 
-if [[ "$MODE" == --tag || "$MODE" == --build || "$MODE" == --package-only ]]; then
+if (( PACKAGE_DMG )); then
   [[ -s "$BG_TIFF" ]] || fail "DMG background missing. Run scripts/dmg-assets/make-background.py."
 fi
 
 if [[ "$MODE" == --package-only ]]; then
   verify_app "$APP_PATH"
 elif [[ "$MODE" != --build ]]; then
-  TEAM_ID="${KLASSTERM_RELEASE_TEAM_ID:-}"
-  [[ "$TEAM_ID" =~ '^[A-Z0-9]{10}$' ]] || fail "Set KLASSTERM_RELEASE_TEAM_ID to your Apple Developer team ID."
+  release_config="${XDG_CONFIG_HOME:-$HOME/.config}/klassterm/release.zsh"
+  TEAM_ID=''
+  NOTARY_PROFILE=''
+  if [[ -f "$release_config" ]]; then
+    source "$release_config"
+  fi
+  TEAM_ID="${KLASSTERM_RELEASE_TEAM_ID:-$TEAM_ID}"
+  [[ "$TEAM_ID" =~ '^[A-Z0-9]{10}$' ]] ||
+    fail "Set TEAM_ID in $release_config or export KLASSTERM_RELEASE_TEAM_ID."
   SIGNING_ID="$(security find-identity -v -p codesigning | awk -v team="($TEAM_ID)" '
     /Developer ID Application:/ && index($0, team "\"") && !found {print $2; found=1}
   ')"
@@ -261,32 +277,47 @@ if [[ "$MODE" != --package-only ]] && ! xcrun metal --version >/dev/null 2>&1; t
   fail "Metal Toolchain unavailable. Run xcodebuild -downloadComponent MetalToolchain with full Xcode selected."
 fi
 
-if [[ "$MODE" == --tag ]]; then
-  NOTARY_PROFILE="${KLASSTERM_NOTARY_PROFILE:-}"
-  [[ -n "$NOTARY_PROFILE" ]] || fail "Set KLASSTERM_NOTARY_PROFILE to your notarytool Keychain profile."
+if (( NOTARIZE_RELEASE )); then
+  NOTARY_PROFILE="${KLASSTERM_NOTARY_PROFILE:-$NOTARY_PROFILE}"
+  [[ -n "$NOTARY_PROFILE" ]] ||
+    fail "Set NOTARY_PROFILE in $release_config or export KLASSTERM_NOTARY_PROFILE."
   NOTARY_KEYCHAIN="${KLASSTERM_NOTARY_KEYCHAIN:-$HOME/Library/Keychains/login.keychain-db}"
-  NOTARY_AUTH=(--keychain-profile "$NOTARY_PROFILE" --keychain "$NOTARY_KEYCHAIN")
-  xcrun notarytool history "${NOTARY_AUTH[@]}" >/dev/null || fail "The notarytool profile is unavailable in the configured file Keychain."
+  NOTARY_AUTH=(--keychain-profile "$NOTARY_PROFILE")
+  if xcrun notarytool history "${NOTARY_AUTH[@]}" --keychain "$NOTARY_KEYCHAIN" >/dev/null 2>&1; then
+    NOTARY_AUTH+=(--keychain "$NOTARY_KEYCHAIN")
+  elif [[ -z "${KLASSTERM_NOTARY_KEYCHAIN:-}" ]] &&
+       xcrun notarytool history "${NOTARY_AUTH[@]}" >/dev/null 2>&1; then
+    print -u2 -r -- "Using the default Keychain search for the notarytool profile."
+  else
+    fail "The notarytool profile is unavailable. See docs/release.md for Keychain setup."
+  fi
   # Keep the display and system awake throughout archiving and notarization.
   caffeinate -dims -w $$ &
 fi
 
-RELEASE_DIR="$REPO_ROOT/build/Release"
-mkdir -p "$RELEASE_DIR"
-if [[ "$MODE" == --build || "$MODE" == --package-only ]]; then
-  # Serialize preview runs so the shared Xcode cache and Finder volume are safe.
-  preview_lock="$REPO_ROOT/build/.release-preview.lock"
-  touch "$preview_lock"
+mkdir -p "$REPO_ROOT/build"
+if (( PACKAGE_DMG )); then
+  # Serialize packaging runs that use the shared build cache and Finder volumes.
+  packaging_lock="$REPO_ROOT/build/.release-preview.lock"
+  touch "$packaging_lock"
   zmodload zsh/system
-  zsystem flock -t 1 "$preview_lock" || fail "Another preview build or packaging run is in progress."
+  zsystem flock -t 1 "$packaging_lock" || fail "Another DMG packaging run is in progress."
+fi
+
+if [[ "$MODE" == --build || "$MODE" == --package-only ]]; then
+  RELEASE_DIR="$REPO_ROOT/build/Preview"
   BUILD_DIR="$(mktemp -d "$REPO_ROOT/build/.release-stage.XXXXXXXX")"
   trap 'rm -rf "$BUILD_DIR"' EXIT
   trap 'exit 1' HUP INT TERM
 else
+  RELEASE_DIR="$REPO_ROOT/build/Release"
   records_dir="$REPO_ROOT/build/ReleaseRecords"
   mkdir -p "$records_dir"
   BUILD_DIR="$(mktemp -d "$records_dir/run.XXXXXXXX")"
   print -r -- "Release records: $BUILD_DIR"
+fi
+if (( PACKAGE_DMG )); then
+  mkdir -p "$RELEASE_DIR"
 fi
 
 if [[ "$MODE" == --build ]]; then
@@ -332,9 +363,10 @@ APP_BUILD="$(plist_value CFBundleVersion "$APP_INFO")"
 [[ "$APP_VERSION" =~ '^[0-9]+(\.[0-9]+)*$' && "$APP_BUILD" =~ '^[0-9]+(\.[0-9]+)*$' ]] ||
   fail "The app has an invalid version or build number."
 
-if [[ "$MODE" == --build || "$MODE" == --package-only ]]; then
+DMG_NAME="$APP_NAME-$APP_VERSION-$APP_BUILD"
+if (( ! NOTARIZE_RELEASE )); then
   VOLNAME="$APP_NAME Preview"
-  DMG_PATH="$BUILD_DIR/$APP_NAME-Preview.dmg"
+  DMG_PATH="$BUILD_DIR/$DMG_NAME.dmg"
   package_dmg
   publish_dmg
   print -r -- "Local preview DMG: $DMG_PATH"
@@ -342,10 +374,13 @@ if [[ "$MODE" == --build || "$MODE" == --package-only ]]; then
 fi
 
 VOLNAME="$APP_NAME"
-DMG_PATH="$BUILD_DIR/$APP_NAME-$APP_VERSION-$APP_BUILD-Beta.dmg"
+if [[ "$MODE" == --tag ]]; then
+  DMG_NAME="$DMG_NAME-Beta"
+  worktree_changes="$(git status --porcelain --untracked-files=normal)"
+  [[ "$tagged_commit" == "$(git rev-parse HEAD)" && -z "$worktree_changes" ]] || fail "The tagged checkout changed during the build."
+fi
+DMG_PATH="$BUILD_DIR/$DMG_NAME.dmg"
 NOTARY_ZIP="$BUILD_DIR/$APP_NAME-notarize.zip"
-worktree_changes="$(git status --porcelain --untracked-files=normal)"
-[[ "$tagged_commit" == "$(git rev-parse HEAD)" && -z "$worktree_changes" ]] || fail "The tagged checkout changed during the build."
 ditto -c -k --keepParent "$APP_PATH" "$NOTARY_ZIP"
 notarize "$NOTARY_ZIP" "$BUILD_DIR/app-notary.plist"
 xcrun stapler staple "$APP_PATH"
@@ -359,7 +394,9 @@ notarize "$DMG_PATH" "$BUILD_DIR/dmg-notary.plist"
 xcrun stapler staple "$DMG_PATH"
 xcrun stapler validate "$DMG_PATH"
 codesign --verify --verbose=2 "$DMG_PATH"
-print -r -- "$tagged_commit  $RELEASE_TAG" > "$BUILD_DIR/source-tag.txt"
+if [[ "$MODE" == --tag ]]; then
+  print -r -- "$tagged_commit  $RELEASE_TAG" > "$BUILD_DIR/source-tag.txt"
+fi
 (cd "$BUILD_DIR" && shasum -a 256 "${DMG_PATH:t}" > SHA256SUMS)
 "$LSREGISTER" -u "$APP_PATH" >/dev/null 2>&1 || true
 publish_dmg

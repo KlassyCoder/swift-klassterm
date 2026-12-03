@@ -2,6 +2,10 @@
 
 KlassTerm is a native macOS terminal workspace for Claude Code, Codex, and your login shell. A workstream groups the panes for one task, even when those panes belong to different repositories or Git worktrees. For example, you can keep a Codex session in a frontend worktree, a Claude Code session in a backend repository, and a shell for running tests in the same workstream.
 
+[**Download the macOS beta**](https://github.com/KlassyCoder/swift-klassterm/releases/tag/v1.0.0-beta.1)
+
+![KlassTerm with three terminal panes grouped into two workstreams](https://cdn.coreyklass.com/klassterm/v1.0.0-beta.1/klassterm-workstreams.png)
+
 ## Features
 
 - **Workstreams and panes.** Register project folders, group related panes by task, and move workstreams between windows. Each terminal pane has its own working directory and runs in an embedded pseudoterminal.
@@ -10,6 +14,8 @@ KlassTerm is a native macOS terminal workspace for Claude Code, Codex, and your 
 - **Peer messaging.** Agents in KlassTerm can discover workstreams and sessions, exchange messages, and check usage through the built-in `klassterm` MCP server.
 - **Session MCP servers.** New Claude Code and Codex panes start with no servers selected from the KlassTerm catalog. Choose individual servers or **Use Inherited Servers** in a workstream’s **New Pane…** dialog or by choosing **MCP Servers…** from a pane’s menu. When adding or editing a stdio or Streamable HTTP server in **Settings → MCP Servers**, **Test Connection** tries the MCP handshake with your current draft. You can save a valid draft even if the test fails.
 - **API chat.** Open a chat pane with an enabled provider and model configured in **Settings → AI Providers**. API chat has its own saved conversations.
+
+![KlassTerm’s New Pane chooser with Claude Code, Codex, and Terminal options and three demo projects](https://cdn.coreyklass.com/klassterm/v1.0.0-beta.1/klassterm-new-pane.png)
 
 ## First run
 
@@ -62,7 +68,7 @@ python3 -B -m unittest discover -s scripts -p test_import_flightdeck.py
 
 ### Local preview DMG
 
-Run `scripts/release.sh` from a signed-in macOS desktop to build `build/Release/KlassTerm-Preview.dmg`. The preview uses ad-hoc signing and is intended for local testing. macOS may ask your terminal for permission to control Finder while laying out the DMG. [Developer ID signing and distribution guide](docs/release.md)
+Run `scripts/release.sh --build` from a signed-in macOS desktop to create an ad-hoc signed preview in `build/Preview/`. macOS may ask your terminal for permission to control Finder while laying out the DMG. [Developer ID signing and distribution guide](docs/release.md)
 
 ## Source layout
 
