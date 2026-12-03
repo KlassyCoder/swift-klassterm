@@ -4,7 +4,7 @@ KlassTerm is a native macOS terminal workspace for Claude Code, Codex, and your 
 
 [**Download the macOS beta**](https://github.com/KlassyCoder/swift-klassterm/releases/tag/v1.0.0-beta.1)
 
-![KlassTerm with three terminal panes grouped into two workstreams](https://cdn.coreyklass.com/klassterm/v1.0.0-beta.1/klassterm-workstreams.png)
+![The Product filters workstream with running Claude Code, Codex, and Terminal panes](https://cdn.coreyklass.com/klassterm/v1.0.0-beta.1/klassterm-mixed-workstream.png)
 
 ## Features
 
