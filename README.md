@@ -4,7 +4,7 @@ KlassTerm is a native macOS terminal workspace for Claude Code, Codex, and your 
 
 [**Download the macOS beta**](https://github.com/KlassyCoder/swift-klassterm/releases/tag/v1.0.0-beta.1)
 
-![The Product filters workstream with running Claude Code, Codex, and Terminal panes](https://cdn.coreyklass.com/klassterm/v1.0.0-beta.1/klassterm-mixed-workstream.png)
+![The Product filters workstream with running Claude Code, Codex, and Terminal panes](https://cdn.klassterm.com/v1.0.0-beta.1/klassterm-mixed-workstream.png)
 
 ## Features
 
@@ -15,7 +15,7 @@ KlassTerm is a native macOS terminal workspace for Claude Code, Codex, and your 
 - **Session MCP servers.** New Claude Code and Codex panes start with no servers selected from the KlassTerm catalog. Choose individual servers or **Use Inherited Servers** in a workstream’s **New Pane…** dialog or by choosing **MCP Servers…** from a pane’s menu. When adding or editing a stdio or Streamable HTTP server in **Settings → MCP Servers**, **Test Connection** tries the MCP handshake with your current draft. You can save a valid draft even if the test fails.
 - **API chat.** Open a chat pane with an enabled provider and model configured in **Settings → AI Providers**. API chat has its own saved conversations.
 
-![KlassTerm’s New Pane chooser with Claude Code, Codex, and Terminal options and three demo projects](https://cdn.coreyklass.com/klassterm/v1.0.0-beta.1/klassterm-new-pane.png)
+![KlassTerm’s New Pane chooser with Claude Code, Codex, and Terminal options and three demo projects](https://cdn.klassterm.com/v1.0.0-beta.1/klassterm-new-pane.png)
 
 ## First run
 
