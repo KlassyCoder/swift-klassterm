@@ -66,7 +66,8 @@ struct UsageProgressBarScanTests {
     ///
     /// Production edit that makes this fail: render weekly before session;
     /// drop the `if let` on either progress model (a blank slot returns);
-    /// render `Text(row.detail)` unconditionally; drop the age; label the
+    /// render `Text(row.detail)` unconditionally; drop the age, or unwrap it
+    /// and draw nothing (`if let age = row.ageText { EmptyView() }`); label the
     /// header with `row.text`; or measure with a `GeometryReader`.
     @Test func providerBlockRendersHeaderDetailAndWindowsInOrder() throws {
         let source = try Self.source()
@@ -76,6 +77,7 @@ struct UsageProgressBarScanTests {
         #expect(session.lowerBound < weekly.lowerBound, "weekly is rendered before session")
         #expect(body.contains("Text(row.label)"), "the header does not render the label")
         #expect(body.contains("row.ageText"), "the header does not render the age")
+        #expect(body.contains("Text(age)"), "the header does not draw the unwrapped age")
         #expect(body.contains(".accessibilityLabel(row.headerAccessibilityLabel)"), "the header is not labelled for VoiceOver by the age-aware label")
         let gate = try #require(body.range(of: "if !row.detail.isEmpty"), "the second line is not gated on a non-empty detail")
         let detailText = try #require(body.range(of: "Text(row.detail)"), "the second line does not render the detail")
@@ -83,7 +85,7 @@ struct UsageProgressBarScanTests {
         #expect(!body.contains("GeometryReader"), "the provider block measures its own width")
     }
 
-    /// **V1, V7, V8.** A window row is one VoiceOver element carrying the
+    /// **V1, V7, V8.** A window row draws its label and its reset cell, is one VoiceOver element carrying the
     /// model's full sentence, draws the bar from the model's fraction and
     /// level, and sets its percent in monospaced digits. The row body has no
     /// `GeometryReader` (only the bar measures its own track).
@@ -93,7 +95,9 @@ struct UsageProgressBarScanTests {
     /// focus stops); label with something other than
     /// `progress.accessibilityLabel`; draw the bar from a constant; drop
     /// the monospaced digits (the column jitters each tick); measure in the
-    /// row.
+    /// row; remove the `Text(progress.label)` cell (the "5h"/"7d" column
+    /// vanishes) or the `resetCell(progress)` call (the reset column
+    /// vanishes) while the accessibility element still speaks them.
     @Test func windowRowIsOneAccessibleElementWithTheBarAndMonospacedPercent() throws {
         let source = try Self.source()
         let body = try Self.block("private func windowRow", in: source)
@@ -101,6 +105,8 @@ struct UsageProgressBarScanTests {
         #expect(body.contains(".accessibilityLabel(progress.accessibilityLabel)"))
         #expect(body.contains("UsageBar(fraction: progress.fraction, level: progress.level)"))
         #expect(body.contains(".monospacedDigit()"))
+        #expect(body.contains("Text(progress.label)"), "the window row does not draw its window label")
+        #expect(body.contains("resetCell(progress)"), "the window row does not draw its reset cell")
         #expect(!body.contains("GeometryReader"), "the window row measures its own width")
     }
 
@@ -133,15 +139,18 @@ struct UsageProgressBarScanTests {
     }
 
     /// **V5, V6.** The bar is a capsule track with a capsule fill: a
-    /// quaternary track 4 pt high, an animation that honours Reduce Motion,
-    /// and the three level colours (accent, orange, red). The one
+    /// quaternary track 4 pt high, an animation that is gated by the Reduce
+    /// Motion environment value (the `@Environment` line alone does not
+    /// satisfy the scan) and keyed to the fraction, and the three level colours (accent, orange, red). The one
     /// `GeometryReader` in the file lives inside this struct, so the row
     /// layout stays unmeasured. Paired positive for the absence checks above:
     /// the same scanner does see `Capsule()` and the reader here.
     ///
     /// Production edit that makes this fail: use a native `ProgressView`
     /// track (no capsule); a taller or untokenised track; an animation that
-    /// ignores `accessibilityReduceMotion`; drop a level colour; or move the
+    /// ignores Reduce Motion, such as `.animation(.easeOut(duration: 0.25),
+    /// value: fraction)` with the `@Environment` property left unused; key
+    /// the animation to something other than `fraction`; drop a level colour; or move the
     /// `GeometryReader` out of the bar into a row.
     @Test func theBarIsACapsuleThatHonoursReduceMotionAndDrawsEveryLevelColour() throws {
         let source = try Self.source()
@@ -149,13 +158,29 @@ struct UsageProgressBarScanTests {
         #expect(body.contains("Capsule()"))
         #expect(body.contains(".fill(.quaternary)"))
         #expect(body.contains(".frame(height: 4)"))
-        #expect(body.contains(".animation("))
-        #expect(body.contains("accessibilityReduceMotion"))
+        #expect(body.contains("@Environment(\\.accessibilityReduceMotion) private var reduceMotion"), "the bar does not read the Reduce Motion setting")
+        #expect(body.contains(".animation(reduceMotion ? nil :"), "the bar's animation is not gated by Reduce Motion")
+        #expect(body.contains("value: fraction"), "the bar's animation is not keyed to the fraction")
         #expect(body.contains("Color.accentColor"))
         #expect(body.contains(".orange"))
         #expect(body.contains(".red"))
         let inBar = Self.occurrences(of: "GeometryReader", in: body)
         let inFile = Self.occurrences(of: "GeometryReader", in: source)
         #expect(inFile == inBar, "a GeometryReader sits outside the bar's own track")
+    }
+
+    /// **V1, V6, V7.** The reset cell draws the model's short reset text
+    /// (`progress.resetText`), so the countdown is on screen and not only in
+    /// the tooltip and the spoken sentence. The `.help` guard is pinned in
+    /// `retiredLayoutIsGoneAndTheTooltipIsConditional`.
+    ///
+    /// Production edit that makes this fail: render an empty or constant
+    /// string in the reset cell, or stop reading `progress.resetText` (the
+    /// column is blank on every row while the tooltip and VoiceOver still
+    /// work).
+    @Test func theResetCellDrawsTheShortResetText() throws {
+        let source = try Self.source()
+        let body = try Self.block("private func resetCell", in: source)
+        #expect(body.contains("progress.resetText"), "the reset cell does not draw the short reset text")
     }
 }
