@@ -2,9 +2,14 @@ import Foundation
 import Testing
 @testable import KlassTerm
 
-/// Source-level layout contract for the usage footer. Rendering and native
-/// track inset equality remain manual rows U4/U5; this suite pins the code
+/// Source-level layout contract for the usage footer. Rendering, the column
+/// fit at 200 and 360 pt rail widths, colour levels, dimming, hover text and
+/// VoiceOver output remain manual rows V1 to V9; this suite pins the code
 /// structure that makes those checks meaningful.
+///
+/// Every scan first `#require`s that it read `UsageStatusBar.swift` and found
+/// its anchor block, so a renamed block fails loudly instead of passing an
+/// absence check against nothing.
 @Suite("Usage progress bar layout")
 struct UsageProgressBarScanTests {
     private static func source() throws -> String {
@@ -21,111 +26,136 @@ struct UsageProgressBarScanTests {
         source.components(separatedBy: needle).count - 1
     }
 
-    /// **R28/R29/R31/R34, SP17.** Each usage row owns one GeometryReader;
-    /// session is rendered before weekly, and the two calls receive the one
-    /// shared slot width calculated from available width and spacing. This
-    /// catches conditional omission and swapped-slot implementations rather
-    /// than accepting loose token presence elsewhere in the file.
-    ///
-    /// Production edit that makes this fail: keep the text-only footer,
-    /// conditionally omit the session slot, swap known slots, calculate each
-    /// width independently, or remove either slot's stale opacity modifier.
-    @Test func everyNumericRowUsesOneMeasuredTwoSlotLayoutInSemanticOrder() throws {
-        let source = try Self.source()
-        let row = try #require(
-            ProjectsWindowScanTests.block(after: "ForEach(rows)", in: source),
-            "the rows ForEach could not be brace-matched"
+    private static func block(_ label: String, in source: String) throws -> String {
+        let found = try #require(
+            ProjectsWindowScanTests.block(after: label, in: source),
+            "the block after the anchor could not be brace-matched"
         )
-        #expect(row.body.contains("if row.sessionProgress != nil || row.weeklyProgress != nil"), "status-only rows can fabricate a progress layout")
-        #expect(Self.occurrences(of: "GeometryReader", in: row.body) == 1, "one usage row does not own exactly one GeometryReader")
-        let geometry = try #require(
-            ProjectsWindowScanTests.block(after: "GeometryReader", in: row.body),
-            "the row has no brace-matched GeometryReader"
-        )
-        #expect(geometry.body.contains("let slotWidth = max(0, (geometry.size.width - slotSpacing) / 2)"), "slot width is not derived once from available width and spacing")
-
-        let session = try #require(geometry.body.range(of: "progressSlot(row.sessionProgress, width: slotWidth)"), "the measured row has no session slot")
-        let weekly = try #require(geometry.body.range(of: "progressSlot(row.weeklyProgress, width: slotWidth)"), "the measured row has no weekly slot")
-        let slotsAreInSemanticOrder = session.lowerBound < weekly.lowerBound
-        #expect(slotsAreInSemanticOrder, "weekly is rendered before session")
-        #expect(Self.occurrences(of: "width: slotWidth", in: geometry.body) == 2, "the two slots do not receive the same width value exactly once each")
-        guard slotsAreInSemanticOrder else { return }
-        let sessionModifiers = geometry.body[session.upperBound..<weekly.lowerBound]
-        let weeklyModifiers = geometry.body[weekly.upperBound...]
-        #expect(sessionModifiers.contains(".opacity(row.isStale ? 0.55 : 1)"), "the session slot does not become subdued when its row is stale")
-        #expect(weeklyModifiers.contains(".opacity(row.isStale ? 0.55 : 1)"), "the weekly slot does not become subdued when its row is stale")
-        let afterGeometry = geometry.rest.drop(while: { $0.isWhitespace })
-        #expect(afterGeometry.hasPrefix(".frame(height: progressRowHeight)"), "the GeometryReader has no directly applied bounded height")
+        return found.body
     }
 
-    /// **R28/R32/R33/R38/R39, SP15/SP19.** The one slot helper renders a
-    /// real linear ProgressView for present data and a same-sized clear,
-    /// accessibility-hidden placeholder for absence. Stale styling is
-    /// driven by the row, and this leaf view owns no timer.
+    /// **V1, V4.** The `ForEach(rows)` body renders one `providerBlock(row)`
+    /// per row, and the stale dimming (0.55) is applied to that whole block
+    /// after it, so the header dims with the rows. A `Divider()` separates
+    /// provider blocks. Neither a `GeometryReader` nor a `Color.clear`
+    /// placeholder appears in the body. The opacity string occurs exactly
+    /// once in the file, so no second slot can carry its own copy.
     ///
-    /// **Rewritten for Rail Header and Usage Text Polish (SP-4, recovery
-    /// row U6).** This used to pin `Text(row.text)` as the visible summary;
-    /// that behaviour is deliberately inverted. The visible summary is now
-    /// `Text(Self.summary(label: row.label, detail: row.detail))` (bold
-    /// label, bar-deduplicated detail), and the full reading `row.text`
-    /// survives as that same `Text`'s accessibility label, so VoiceOver
-    /// still hears every value. `Text(row.text)` must be gone: rendering it
-    /// visibly would show each barred value twice again.
-    ///
-    /// Production edit that makes this fail: remove the blank session slot,
-    /// expose it to VoiceOver, add another ticker, drop the summary line,
-    /// keep rendering `Text(row.text)`, remove `.accessibilityLabel(row.text)`
-    /// from the summary, or pass it `row.label`/`row.detail` instead.
-    @Test func slotHelperSeparatesRealProgressFromSilentPlaceholder() throws {
+    /// Production edit that makes this fail: drop `providerBlock(row)` for an
+    /// inline layout; apply the opacity to only the window rows or only the
+    /// header (it then precedes or is absent after the call); duplicate the
+    /// opacity string; remove the divider; reintroduce a `GeometryReader` or
+    /// `Color.clear` slot in the row loop.
+    @Test func eachProviderBlockIsDimmedAsOneUnitWhenStale() throws {
         let source = try Self.source()
-        let helper = try #require(
-            ProjectsWindowScanTests.block(after: "private func progressSlot", in: source),
-            "the shared progress-slot helper was not found"
-        )
-        #expect(helper.body.contains("if let progress"), "the helper does not distinguish present and absent data")
-        #expect(helper.body.contains("ProgressView(value: progress.fraction)"), "present data does not render its model fraction")
-        #expect(helper.body.contains(".progressViewStyle(.linear)"), "the progress view is not linear")
-        #expect(helper.body.contains("Color.clear"), "the absent slot has no equal-sized visual placeholder")
-        #expect(helper.body.contains(".accessibilityHidden(true)"), "the absent slot is announced to accessibility")
-        #expect(helper.body.contains(".frame(width: width)"), "the helper does not apply the measured width to both branches")
-        #expect(source.contains("row.isStale"), "stale rows no longer drive subdued styling")
-        #expect(!source.contains("TimelineView"), "UsageStatusBar introduced a second ticker instead of using the rail footer ticker")
-        #expect(!source.contains("Text(row.text)"), "the full reading is still rendered visibly, duplicating the bars' values")
-        let summaryStart = try #require(
-            source.range(of: "Text(Self.summary(label: row.label, detail: row.detail))"),
-            "the visible summary is not the bold-label summary of this row"
-        )
-        let progressGate = try #require(
-            source.range(of: "if row.sessionProgress != nil || row.weeklyProgress != nil"),
-            "scan premise: the progress row gate was not found"
-        )
-        try #require(summaryStart.upperBound < progressGate.lowerBound, "the summary line is not rendered before the progress row")
-        let summaryModifiers = source[summaryStart.upperBound..<progressGate.lowerBound]
-        #expect(summaryModifiers.contains(".accessibilityLabel(row.text)"), "the summary line does not give VoiceOver the full reading")
-        #expect(summaryModifiers.contains(".font(.caption)"), "scan premise: the summary's own modifiers were not isolated")
+        let body = try Self.block("ForEach(rows)", in: source)
+        let blockCall = try #require(body.range(of: "providerBlock(row)"), "the row loop does not render providerBlock(row)")
+        let opacity = try #require(body.range(of: ".opacity(row.isStale ? 0.55 : 1)"), "the row loop does not dim a stale row")
+        #expect(blockCall.upperBound <= opacity.lowerBound, "the stale opacity is not applied after the provider block")
+        #expect(Self.occurrences(of: ".opacity(row.isStale ? 0.55 : 1)", in: source) == 1, "the stale opacity is not applied in exactly one place")
+        #expect(body.contains("Divider()"), "provider blocks are not separated by a divider")
+        #expect(!body.contains("GeometryReader"), "the row loop measures its own width")
+        #expect(!body.contains("Color.clear"), "the row loop fabricates a placeholder")
     }
 
-    /// **Rail Header and Usage Text Polish, plan section 7 (user decision
-    /// Q1).** The visible summary is two runs: the WHOLE label, suffix
-    /// included, strongly emphasized (bold), then " · " and the detail with
-    /// no emphasis. Equal attributes coalesce into one run, so a plain
-    /// label reads as one run and fails the count.
+    /// **V2, V3, V8.** The provider block shows the bold label and the age
+    /// on one header line, the header is one VoiceOver element labelled by
+    /// `row.headerAccessibilityLabel`, the second line renders only when
+    /// `detail` is non-empty (never an empty `Text`), and the session row is
+    /// rendered before the weekly row, each only when present.
     ///
-    /// Production edit that makes this fail: return the label without the
-    /// emphasis (mutation M5); bold the detail too; bold only "Claude" and
-    /// not " (D1)"; drop the separator; or return the sentinel (the stub).
-    @Test func summaryBoldsOnlyTheLabel() throws {
-        let summary = UsageStatusBar.summary(label: "Claude (D1)", detail: "0 min ago")
-        #expect(String(summary.characters) == "Claude (D1) · 0 min ago")
-        let runs = Array(summary.runs)
-        try #require(runs.count == 2, "the summary is not exactly a bold run and a plain run")
-        let labelRun = try #require(runs.first)
-        let detailRun = try #require(runs.last)
-        #expect(String(summary[labelRun.range].characters) == "Claude (D1)")
-        let labelIntent: InlinePresentationIntent? = labelRun.inlinePresentationIntent
-        #expect(labelIntent == InlinePresentationIntent.stronglyEmphasized, "the label is not bold")
-        #expect(String(summary[detailRun.range].characters) == " · 0 min ago")
-        let detailIntent: InlinePresentationIntent? = detailRun.inlinePresentationIntent
-        #expect(detailIntent == nil, "the detail is emphasized too")
+    /// Production edit that makes this fail: render weekly before session;
+    /// drop the `if let` on either progress model (a blank slot returns);
+    /// render `Text(row.detail)` unconditionally; drop the age; label the
+    /// header with `row.text`; or measure with a `GeometryReader`.
+    @Test func providerBlockRendersHeaderDetailAndWindowsInOrder() throws {
+        let source = try Self.source()
+        let body = try Self.block("private func providerBlock", in: source)
+        let session = try #require(body.range(of: "if let session = row.sessionProgress"), "the block has no session row gate")
+        let weekly = try #require(body.range(of: "if let weekly = row.weeklyProgress"), "the block has no weekly row gate")
+        #expect(session.lowerBound < weekly.lowerBound, "weekly is rendered before session")
+        #expect(body.contains("Text(row.label)"), "the header does not render the label")
+        #expect(body.contains("row.ageText"), "the header does not render the age")
+        #expect(body.contains(".accessibilityLabel(row.headerAccessibilityLabel)"), "the header is not labelled for VoiceOver by the age-aware label")
+        let gate = try #require(body.range(of: "if !row.detail.isEmpty"), "the second line is not gated on a non-empty detail")
+        let detailText = try #require(body.range(of: "Text(row.detail)"), "the second line does not render the detail")
+        #expect(gate.upperBound <= detailText.lowerBound, "the detail text is rendered outside its non-empty gate")
+        #expect(!body.contains("GeometryReader"), "the provider block measures its own width")
+    }
+
+    /// **V1, V7, V8.** A window row is one VoiceOver element carrying the
+    /// model's full sentence, draws the bar from the model's fraction and
+    /// level, and sets its percent in monospaced digits. The row body has no
+    /// `GeometryReader` (only the bar measures its own track).
+    ///
+    /// Production edit that makes this fail: drop `.accessibilityElement(
+    /// children: .ignore)` (the bar, percent and reset become separate
+    /// focus stops); label with something other than
+    /// `progress.accessibilityLabel`; draw the bar from a constant; drop
+    /// the monospaced digits (the column jitters each tick); measure in the
+    /// row.
+    @Test func windowRowIsOneAccessibleElementWithTheBarAndMonospacedPercent() throws {
+        let source = try Self.source()
+        let body = try Self.block("private func windowRow", in: source)
+        #expect(body.contains(".accessibilityElement(children: .ignore)"))
+        #expect(body.contains(".accessibilityLabel(progress.accessibilityLabel)"))
+        #expect(body.contains("UsageBar(fraction: progress.fraction, level: progress.level)"))
+        #expect(body.contains(".monospacedDigit()"))
+        #expect(!body.contains("GeometryReader"), "the window row measures its own width")
+    }
+
+    /// **V6, V9.** File-wide absences of the retired slot layout and of
+    /// anything that would add a ticker, a native progress view, a visible
+    /// full reading or an unreadable `.tertiary` caption; file-wide presences
+    /// of the material band and the conditional tooltip. `.help(` occurs once
+    /// and only after the `if let resetHelp` guard, so a passed reset (no
+    /// reset text) never installs an empty tooltip.
+    ///
+    /// Production edit that makes this fail: keep `progressSlot`,
+    /// `slotSpacing`, `progressRowHeight` or `summary(label:detail:)`; add
+    /// `Color.clear`, `ProgressView(` or a `TimelineView`; render or label
+    /// with `row.text`; use `.tertiary` text; drop `.thinMaterial`; call
+    /// `.help(...)` unconditionally (an empty tooltip box on a passed reset).
+    @Test func retiredLayoutIsGoneAndTheTooltipIsConditional() throws {
+        let source = try Self.source()
+        let absent = [
+            "progressSlot", "slotSpacing", "progressRowHeight", "Color.clear", "ProgressView(",
+            "TimelineView", "Text(row.text)", "accessibilityLabel(row.text)", "summary(label:", ".tertiary",
+        ]
+        let present = absent.filter { source.contains($0) }
+        #expect(present.isEmpty, "retired or forbidden tokens remain in the footer view")
+
+        #expect(source.contains(".background(.thinMaterial)"), "the footer lost its material band")
+        let guardRange = try #require(source.range(of: "if let resetHelp = progress.resetAccessibilityText"), "the reset tooltip is not gated on a reset sentence")
+        #expect(Self.occurrences(of: ".help(", in: source) == 1, "the footer does not install exactly one tooltip")
+        let help = try #require(source.range(of: ".help("), "the footer installs no tooltip")
+        #expect(guardRange.upperBound <= help.lowerBound, "the tooltip is installed outside its guard")
+    }
+
+    /// **V5, V6.** The bar is a capsule track with a capsule fill: a
+    /// quaternary track 4 pt high, an animation that honours Reduce Motion,
+    /// and the three level colours (accent, orange, red). The one
+    /// `GeometryReader` in the file lives inside this struct, so the row
+    /// layout stays unmeasured. Paired positive for the absence checks above:
+    /// the same scanner does see `Capsule()` and the reader here.
+    ///
+    /// Production edit that makes this fail: use a native `ProgressView`
+    /// track (no capsule); a taller or untokenised track; an animation that
+    /// ignores `accessibilityReduceMotion`; drop a level colour; or move the
+    /// `GeometryReader` out of the bar into a row.
+    @Test func theBarIsACapsuleThatHonoursReduceMotionAndDrawsEveryLevelColour() throws {
+        let source = try Self.source()
+        let body = try Self.block("private struct UsageBar", in: source)
+        #expect(body.contains("Capsule()"))
+        #expect(body.contains(".fill(.quaternary)"))
+        #expect(body.contains(".frame(height: 4)"))
+        #expect(body.contains(".animation("))
+        #expect(body.contains("accessibilityReduceMotion"))
+        #expect(body.contains("Color.accentColor"))
+        #expect(body.contains(".orange"))
+        #expect(body.contains(".red"))
+        let inBar = Self.occurrences(of: "GeometryReader", in: body)
+        let inFile = Self.occurrences(of: "GeometryReader", in: source)
+        #expect(inFile == inBar, "a GeometryReader sits outside the bar's own track")
     }
 }

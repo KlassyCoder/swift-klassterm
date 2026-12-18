@@ -284,7 +284,7 @@ struct UsageMonitorTests {
 
         let rows = UsageFormatting.rows(installed: [.claude], claude: monitor.claude, codex: [:], now: Self.t0)
         let texts = rows.map { $0.text }
-        #expect(texts == ["Claude (D1) · 5h 60.0% · 0 min ago", "Claude (D2) · 5h 10.0% · 0 min ago"])
+        #expect(texts == ["Claude (D1) · 5h 60% · just now", "Claude (D2) · 5h 10% · just now"])
     }
 
     /// **R7-3a**, rewriting slice F's newest-arrival test (F18). Same window

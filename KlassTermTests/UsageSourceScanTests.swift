@@ -217,20 +217,19 @@ struct UsageSourceScanTests {
     // MARK: - Decision 8: the footer view and its placement
 
     /// **Rule 1.** `UsageStatusBar` takes rows by value: it names no
-    /// workspace, selection, key window or command target. Paired positive
-    /// (corrected - review finding): it does visibly render each row's
-    /// split `label`/`detail` fields and styles a stale row. The paired
-    /// positive used to check `.stripped.contains(".text")`, which passes
-    /// on `.accessibilityLabel(row.text)` alone - `row.text` is never
-    /// rendered on screen, only attached as an accessibility label, so that
-    /// assertion could not tell "renders visibly" from "names it for
-    /// VoiceOver only". Checking for the actual `Text(Self.summary(label:
-    /// row.label, detail: row.detail))` call closes that gap.
+    /// workspace, selection, key window or command target. Paired positive:
+    /// it does visibly render each row's `label` (the bold header) and
+    /// `detail` (the second line) as `Text`, and styles a stale row. A
+    /// bare `.contains(".text")` or an accessibility-only use of `row.text`
+    /// could not tell "renders visibly" from "names it for VoiceOver only",
+    /// so the check is on the actual `Text(row.label)` and `Text(row.detail)`
+    /// calls. (The footer redesign replaced the single bold-label summary
+    /// `Text` with a header line and a second line.)
     ///
     /// Production edit that makes this fail: give the bar a
     /// `PaneWorkspace`, or read `selectedPaneID`/`keyWindowID` in it; render
-    /// a constant; drop the visible `Text` and rely on `row.text` as only an
-    /// accessibility label.
+    /// a constant; drop either visible `Text` and rely on `row.text` as only
+    /// an accessibility label.
     @Test func theFooterViewHoldsNoWorkspace() throws {
         let barFile = try scanKlassTerm().first { $0.relativePath == "UI/UsageStatusBar.swift" }
         let file = try #require(barFile, "UI/UsageStatusBar.swift not found")
@@ -238,10 +237,8 @@ struct UsageSourceScanTests {
         let found = forbidden.filter { file.stripped.contains($0) }
         #expect(found.isEmpty, "UsageStatusBar reads shared state: \(found)")
         #expect(file.stripped.contains("let rows: [UsageRowModel]"))
-        #expect(
-            file.stripped.contains("Text(Self.summary(label: row.label, detail: row.detail))"),
-            "the bar does not visibly render both row.label and row.detail (an accessibility-only row.text would not satisfy this)"
-        )
+        #expect(file.stripped.contains("Text(row.label)"), "the bar does not visibly render row.label (an accessibility-only use would not satisfy this)")
+        #expect(file.stripped.contains("Text(row.detail)"), "the bar does not visibly render row.detail (an accessibility-only use would not satisfy this)")
         #expect(file.stripped.contains("isStale"), "the bar styles a stale row")
     }
 

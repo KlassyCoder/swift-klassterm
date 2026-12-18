@@ -339,9 +339,10 @@ struct StatusLineRoutingTests {
     /// `usageRows(now:)` renders it with the plan's pinned text and exact
     /// structured 5h/week progress. A Codex pane's token changes nothing.
     ///
-    /// Rail Header and Usage Text Polish: the row also carries the bold
-    /// `label` and the bar-deduplicated `detail` (the age alone, since both
-    /// windows have a bar), while `text` keeps the full reading.
+    /// Usage footer redesign: the row carries the bold `label`, an empty
+    /// `detail` (both windows have a bar and the age moved to `ageText`),
+    /// the short and spoken age, and the full per-window progress models,
+    /// while `text` keeps the full reading.
     ///
     /// Production edit that makes this fail: leave `attention.onStatusLine`
     /// unwired in `PaneWorkspace.init`; have `usageRows` read something other
@@ -368,11 +369,21 @@ struct StatusLineRoutingTests {
             kind: .claude,
             scope: nil,
             label: "Claude",
-            detail: "0 min ago",
-            text: "Claude · 5h 42.0% · week 18.5% · 0 min ago",
+            detail: "",
+            text: "Claude · 5h 42% · 7d 19% · just now",
             isStale: false,
-            sessionProgress: UsageProgressModel(label: "5h", valueText: "42.0%", fraction: 0.42, resetText: "resets in 2h 46m"),
-            weeklyProgress: UsageProgressModel(label: "week", valueText: "18.5%", fraction: 0.185, resetText: "resets in 5d 21h")
+            sessionProgress: UsageProgressModel(
+                label: "5h", valueText: "42%", fraction: 0.42, level: .normal,
+                accessibilityLabel: "Claude 5-hour window, 42 percent used, resets in 2 hours 46 minutes",
+                resetText: "2h 46m", resetAccessibilityText: "resets in 2 hours 46 minutes"
+            ),
+            weeklyProgress: UsageProgressModel(
+                label: "7d", valueText: "19%", fraction: 0.185, level: .normal,
+                accessibilityLabel: "Claude 7-day window, 19 percent used, resets in 5 days 21 hours",
+                resetText: "5d 21h", resetAccessibilityText: "resets in 5 days 21 hours"
+            ),
+            ageText: "just now",
+            ageAccessibilityText: "updated just now"
         )])
     }
 
@@ -429,8 +440,8 @@ struct StatusLineRoutingTests {
     /// when that CLI has several keys; the multi-key labels are
     /// `UsageFormattingTests.severalKeysAreLabelled`).
     ///
-    /// Rail Header and Usage Text Polish: `detail` drops the barred week
-    /// value and keeps the age; `text` is unchanged.
+    /// Usage footer redesign: `detail` is empty (the barred week value and
+    /// the age both left it); the age is `ageText`/`ageAccessibilityText`.
     ///
     /// Production edit that makes this fail: return a fixed list; ignore
     /// `installedKinds`; compact weekly progress into the session slot;
@@ -450,11 +461,17 @@ struct StatusLineRoutingTests {
             kind: .codex,
             scope: nil,
             label: "Codex",
-            detail: "0 min ago",
-            text: "Codex · week 35.0% · 0 min ago",
+            detail: "",
+            text: "Codex · 7d 35% · just now",
             isStale: false,
             sessionProgress: nil,
-            weeklyProgress: UsageProgressModel(label: "week", valueText: "35.0%", fraction: 0.35, resetText: "resets in 5d 15h")
+            weeklyProgress: UsageProgressModel(
+                label: "7d", valueText: "35%", fraction: 0.35, level: .normal,
+                accessibilityLabel: "Codex 7-day window, 35 percent used, resets in 5 days 15 hours",
+                resetText: "5d 15h", resetAccessibilityText: "resets in 5 days 15 hours"
+            ),
+            ageText: "just now",
+            ageAccessibilityText: "updated just now"
         )])
     }
 }

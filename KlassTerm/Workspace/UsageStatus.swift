@@ -217,16 +217,48 @@ nonisolated enum ClaudeUsageState: Equatable, Sendable {
     case reading(CLIUsageReading)
 }
 
+/// Usage Footer Redesign: how alarming a window's displayed percent is. The
+/// level comes from the same rounded whole percent the footer shows, so a
+/// window reading "70%" is never drawn in the normal colour.
+nonisolated enum UsageLevel: Equatable, Sendable {
+    case normal, warning, critical
+
+    /// Whole displayed percent at or above which a window is a warning.
+    static let warningThreshold: Double = 70
+    /// Whole displayed percent at or above which a window is critical.
+    static let criticalThreshold: Double = 90
+
+    /// Level from the rounded whole percent: `rounded() >= 90` is critical,
+    /// `>= 70` warning, else normal. A non-finite input never reaches here
+    /// (the shared window guard in `UsageParsers.window(...)` rejects it).
+    static func level(usedPercent: Double) -> UsageLevel {
+        let whole = usedPercent.rounded()
+        if whole >= criticalThreshold { return .critical }
+        if whole >= warningThreshold { return .warning }
+        return .normal
+    }
+}
+
 nonisolated struct UsageProgressModel: Equatable, Sendable {
+    /// "5h" or "7d".
     let label: String
+    /// "42%", "100%+", or "reset".
     let valueText: String
-    /// A finite value in `0...1`, ready for `ProgressView`.
+    /// A finite value in `0...1`, the bar's fill.
     let fraction: Double
-    /// Sidebar Polish (2026-10-14): "resets in 2h 46m", the time left until
-    /// this window resets, from `UsageFormatting.resetCountdownText`. `nil`
-    /// when the reading carries no reset time, or the reset has already
-    /// passed (`valueText` then reads "reset" on its own).
+    /// `.normal` for a passed reset.
+    let level: UsageLevel
+    /// The whole window as one VoiceOver element, e.g. "Claude 5-hour
+    /// window, 42 percent used, resets in 2 hours 46 minutes".
+    let accessibilityLabel: String
+    /// Short time left until this window resets ("2h 46m"), from
+    /// `UsageFormatting.resetCountdownText`. `nil` when the reading carries no
+    /// reset time, or the reset has already passed (`valueText` then reads
+    /// "reset" on its own).
     var resetText: String? = nil
+    /// The spelled-out form of `resetText` ("resets in 2 hours 46 minutes"),
+    /// the reset cell's tooltip. `nil` exactly when `resetText` is `nil`.
+    var resetAccessibilityText: String? = nil
 }
 
 /// One footer row. Amendment 7 finding 1: a CLI can have several rows (one
@@ -237,18 +269,31 @@ nonisolated struct UsageRowModel: Equatable, Identifiable, Sendable {
     let kind: CLIKind
     let scope: String?
     /// Rail Header and Usage Text Polish: the row's name (CLI plus any
-    /// multi-key suffix, e.g. "Claude (D1)"), rendered bold by
-    /// `UsageStatusBar.summary(label:detail:)`.
+    /// multi-key suffix, e.g. "Claude (D1)"), rendered bold in the footer's
+    /// header line.
     let label: String
-    /// What follows the label in the visible summary: for a status row, the
-    /// unchanged message; for a reading, every window with no progress bar
-    /// (SP-3) plus the age.
+    /// The footer's second line: for a status row, the unchanged message; for
+    /// a reading, every window with no progress bar (SP-3). It never carries
+    /// the age, and may be `""` when every window is barred.
     let detail: String
-    /// The full reading; the row's VoiceOver label; never rendered visibly.
+    /// The full reading including the short age. Usage Footer Redesign (D4):
+    /// production no longer reads it; tests use it as the full-reading oracle.
     let text: String
     let isStale: Bool
     let sessionProgress: UsageProgressModel?
     let weeklyProgress: UsageProgressModel?
+    /// "just now" | "7m ago" | "3h ago" | "2d ago" | "time unknown"; `nil` for
+    /// a status row.
+    let ageText: String?
+    /// "updated just now" | "updated 7 minutes ago" | ... | "update time
+    /// unknown"; `nil` for a status row.
+    let ageAccessibilityText: String?
+
+    /// The header line as one VoiceOver element, e.g. "Claude, updated 7
+    /// minutes ago"; just the label for a status row.
+    var headerAccessibilityLabel: String {
+        ageAccessibilityText.map { "\(label), \($0)" } ?? label
+    }
 
     init(
         kind: CLIKind,
@@ -258,7 +303,9 @@ nonisolated struct UsageRowModel: Equatable, Identifiable, Sendable {
         text: String,
         isStale: Bool,
         sessionProgress: UsageProgressModel? = nil,
-        weeklyProgress: UsageProgressModel? = nil
+        weeklyProgress: UsageProgressModel? = nil,
+        ageText: String? = nil,
+        ageAccessibilityText: String? = nil
     ) {
         self.kind = kind
         self.scope = scope
@@ -268,6 +315,8 @@ nonisolated struct UsageRowModel: Equatable, Identifiable, Sendable {
         self.isStale = isStale
         self.sessionProgress = sessionProgress
         self.weeklyProgress = weeklyProgress
+        self.ageText = ageText
+        self.ageAccessibilityText = ageAccessibilityText
     }
 
     var id: String {
@@ -366,10 +415,10 @@ nonisolated enum UsageFormatting {
         let windowTexts = orderedWindows.map { windowText($0, now: now) }
         let age = ageText(observedAt: reading.observedAt, now: now)
         let text = ([label] + windowTexts + [age]).joined(separator: " · ")
-        let detail = (windowTexts.indices.filter { !barred.contains($0) }.map { windowTexts[$0] } + [age]).joined(separator: " · ")
+        let detail = windowTexts.indices.filter { !barred.contains($0) }.map { windowTexts[$0] }.joined(separator: " · ")
         let isStale = now.timeIntervalSince(reading.observedAt) > staleAfterSeconds
-        let sessionProgress = sessionIndex.map { progress(for: orderedWindows[$0], now: now) }
-        let weeklyProgress = weeklyIndex.map { progress(for: orderedWindows[$0], now: now) }
+        let sessionProgress = sessionIndex.map { progress(for: orderedWindows[$0], rowLabel: label, now: now) }
+        let weeklyProgress = weeklyIndex.map { progress(for: orderedWindows[$0], rowLabel: label, now: now) }
         return UsageRowModel(
             kind: id,
             scope: scope,
@@ -378,7 +427,9 @@ nonisolated enum UsageFormatting {
             text: text,
             isStale: isStale,
             sessionProgress: sessionProgress,
-            weeklyProgress: weeklyProgress
+            weeklyProgress: weeklyProgress,
+            ageText: age,
+            ageAccessibilityText: ageAccessibilityText(observedAt: reading.observedAt, now: now)
         )
     }
 
@@ -393,7 +444,7 @@ nonisolated enum UsageFormatting {
     private static func windowLabel(_ kind: UsageWindowKind) -> String {
         switch kind {
         case .fiveHour: return "5h"
-        case .week: return "week"
+        case .week: return "7d"
         case .other(let minutes):
             if minutes % 1_440 == 0 { return "\(minutes / 1_440)d" }
             if minutes % 60 == 0 { return "\(minutes / 60)h" }
@@ -401,9 +452,25 @@ nonisolated enum UsageFormatting {
         }
     }
 
+    /// The spoken name of a window ("5-hour", "7-day"), for the window row's
+    /// VoiceOver label; an unknown window is named from its minutes.
+    static func windowAccessibilityName(_ kind: UsageWindowKind) -> String {
+        switch kind {
+        case .fiveHour: return "5-hour"
+        case .week: return "7-day"
+        case .other(let minutes):
+            if minutes % 1_440 == 0 { return "\(minutes / 1_440)-day" }
+            if minutes % 60 == 0 { return "\(minutes / 60)-hour" }
+            return "\(minutes)-minute"
+        }
+    }
+
+    /// Strictly over 100 reads "100%+". Otherwise the whole percent, rounded
+    /// half away from zero (not `%.0f`, which rounds exact halves to even and
+    /// would show 18.5 as "18%").
     private static func percentText(_ percent: Double) -> String {
         if percent > 100 { return "100%+" }
-        return String(format: "%.1f%%", percent)
+        return "\(Int(percent.rounded()))%"
     }
 
     /// F9: a window whose `resetsAt` has already passed reads "<label>
@@ -420,50 +487,109 @@ nonisolated enum UsageFormatting {
     /// Produces a native progress value only for known semantic windows.
     /// `text` and `detail` remain independently derived above, preserving
     /// their established reset and unknown-window wording exactly.
-    private static func progress(for window: UsageWindow, now: Date) -> UsageProgressModel {
+    private static func progress(for window: UsageWindow, rowLabel: String, now: Date) -> UsageProgressModel {
         let label = windowLabel(window.kind)
+        let name = windowAccessibilityName(window.kind)
         if let resetsAt = window.resetsAt, resetsAt <= now {
-            return UsageProgressModel(label: label, valueText: "reset", fraction: 0)
+            return UsageProgressModel(
+                label: label,
+                valueText: "reset",
+                fraction: 0,
+                level: .normal,
+                accessibilityLabel: "\(rowLabel) \(name) window, reset"
+            )
         }
+        let usedPhrase = window.usedPercent > 100
+            ? "more than 100 percent used"
+            : "\(Int(window.usedPercent.rounded())) percent used"
+        let resetAccessibilityText = window.resetsAt.map { resetCountdownAccessibilityText(until: $0, now: now) }
+        let accessibilityLabel = "\(rowLabel) \(name) window, \(usedPhrase)"
+            + (resetAccessibilityText.map { ", \($0)" } ?? "")
         return UsageProgressModel(
             label: label,
             valueText: percentText(window.usedPercent),
             fraction: min(max(window.usedPercent / 100, 0), 1),
-            resetText: window.resetsAt.map { resetCountdownText(until: $0, now: now) }
+            level: UsageLevel.level(usedPercent: window.usedPercent),
+            accessibilityLabel: accessibilityLabel,
+            resetText: window.resetsAt.map { resetCountdownText(until: $0, now: now) },
+            resetAccessibilityText: resetAccessibilityText
         )
     }
 
     /// Sidebar Polish (2026-10-14), user request: how long until a window
     /// resets. Floored to the minute, then shown at two units at most:
-    /// "resets in <1m", "resets in 12m", "resets in 2h 46m" under a day,
-    /// "resets in 5d 21h" from a day. Only ever called for a reset still in
-    /// the future (`progress(for:now:)` handles a passed one first), but a
-    /// non-positive interval reads "<1m" rather than going negative. Moves
-    /// on the rail footer's one-minute ticker, which is what `now` is.
+    /// "<1m", "12m", "2h 46m" under a day, "5d 21h" from a day. Usage Footer
+    /// Redesign: no "resets in " prefix; the footer's reset column carries
+    /// the bare duration and the tooltip spells it out
+    /// (`resetCountdownAccessibilityText`). Only ever called for a reset
+    /// still in the future (`progress(for:rowLabel:now:)` handles a passed one
+    /// first), but a non-positive interval reads "<1m" rather than going
+    /// negative. Moves on the rail footer's one-minute ticker, which is what
+    /// `now` is.
     static func resetCountdownText(until resetsAt: Date, now: Date) -> String {
         let totalMinutes = Int(max(0, resetsAt.timeIntervalSince(now)) / 60)
-        guard totalMinutes > 0 else { return "resets in <1m" }
+        guard totalMinutes > 0 else { return "<1m" }
         let days = totalMinutes / 1_440
         let hours = (totalMinutes % 1_440) / 60
         let minutes = totalMinutes % 60
-        if days > 0 { return "resets in \(days)d \(hours)h" }
-        if hours > 0 { return "resets in \(hours)h \(minutes)m" }
-        return "resets in \(minutes)m"
+        if days > 0 { return "\(days)d \(hours)h" }
+        if hours > 0 { return "\(hours)h \(minutes)m" }
+        return "\(minutes)m"
     }
 
-    /// R6-7d: "N min ago" for 0-59 min, "N h ago" (floored) for 1-47 h, "N d
-    /// ago" (floored) from 48 h; more than 5 minutes in the future reads
-    /// "time unknown", and a smaller future skew reads "0 min ago" rather
-    /// than a negative age.
+    /// The spelled-out form of `resetCountdownText`, for VoiceOver and the
+    /// reset cell's tooltip: same floor and two-unit rule, singular and
+    /// plural units, and a zero minor unit dropped ("resets in 1 hour").
+    static func resetCountdownAccessibilityText(until resetsAt: Date, now: Date) -> String {
+        let totalMinutes = Int(max(0, resetsAt.timeIntervalSince(now)) / 60)
+        guard totalMinutes > 0 else { return "resets in less than a minute" }
+        let days = totalMinutes / 1_440
+        let hours = (totalMinutes % 1_440) / 60
+        let minutes = totalMinutes % 60
+        func unit(_ count: Int, _ name: String) -> String {
+            "\(count) \(name)\(count == 1 ? "" : "s")"
+        }
+        var parts: [String]
+        if days > 0 {
+            parts = [unit(days, "day")]
+            if hours > 0 { parts.append(unit(hours, "hour")) }
+        } else if hours > 0 {
+            parts = [unit(hours, "hour")]
+            if minutes > 0 { parts.append(unit(minutes, "minute")) }
+        } else {
+            parts = [unit(minutes, "minute")]
+        }
+        return "resets in " + parts.joined(separator: " ")
+    }
+
+    /// "just now" under a minute, "Nm ago" for 1-59 min, "Nh ago" (floored)
+    /// for 1-47 h, "Nd ago" (floored) from 48 h; more than 5 minutes in the
+    /// future reads "time unknown", and a smaller future skew reads "just
+    /// now" rather than a negative age.
     private static func ageText(observedAt: Date, now: Date) -> String {
         let delta = now.timeIntervalSince(observedAt)
         guard delta >= -300 else { return "time unknown" }
-        let clamped = max(0, delta)
-        let minutes = Int(clamped / 60)
-        if minutes < 60 { return "\(minutes) min ago" }
+        let minutes = Int(max(0, delta) / 60)
+        if minutes < 1 { return "just now" }
+        if minutes < 60 { return "\(minutes)m ago" }
         let hours = minutes / 60
-        if hours < 48 { return "\(hours) h ago" }
-        let days = hours / 24
-        return "\(days) d ago"
+        if hours < 48 { return "\(hours)h ago" }
+        return "\(hours / 24)d ago"
+    }
+
+    /// The spoken form of `ageText`, same buckets: "updated 7 minutes ago",
+    /// "updated 1 hour ago", "updated just now", "update time unknown".
+    private static func ageAccessibilityText(observedAt: Date, now: Date) -> String {
+        let delta = now.timeIntervalSince(observedAt)
+        guard delta >= -300 else { return "update time unknown" }
+        let minutes = Int(max(0, delta) / 60)
+        if minutes < 1 { return "updated just now" }
+        func ago(_ count: Int, _ name: String) -> String {
+            "updated \(count) \(name)\(count == 1 ? "" : "s") ago"
+        }
+        if minutes < 60 { return ago(minutes, "minute") }
+        let hours = minutes / 60
+        if hours < 48 { return ago(hours, "hour") }
+        return ago(hours / 24, "day")
     }
 }
