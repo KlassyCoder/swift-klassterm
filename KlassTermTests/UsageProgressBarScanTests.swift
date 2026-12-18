@@ -67,8 +67,8 @@ struct UsageProgressBarScanTests {
     /// Production edit that makes this fail: render weekly before session;
     /// drop the `if let` on either progress model (a blank slot returns);
     /// render `Text(row.detail)` unconditionally; drop the age, or unwrap it
-    /// and draw nothing (`if let age = row.ageText { EmptyView() }`); label the
-    /// header with `row.text`; or measure with a `GeometryReader`.
+    /// and draw nothing (`if let age = row.ageText { EmptyView() }`); label
+    /// the header with `row.text`; or measure with a `GeometryReader`.
     @Test func providerBlockRendersHeaderDetailAndWindowsInOrder() throws {
         let source = try Self.source()
         let body = try Self.block("private func providerBlock", in: source)
@@ -85,10 +85,11 @@ struct UsageProgressBarScanTests {
         #expect(!body.contains("GeometryReader"), "the provider block measures its own width")
     }
 
-    /// **V1, V7, V8.** A window row draws its label and its reset cell, is one VoiceOver element carrying the
-    /// model's full sentence, draws the bar from the model's fraction and
-    /// level, and sets its percent in monospaced digits. The row body has no
-    /// `GeometryReader` (only the bar measures its own track).
+    /// **V1, V7, V8.** A window row draws its label and its reset cell, is
+    /// one VoiceOver element carrying the model's full sentence, draws the
+    /// bar from the model's fraction and level, and sets its percent in
+    /// monospaced digits. The row body has no `GeometryReader` (only the bar
+    /// measures its own track).
     ///
     /// Production edit that makes this fail: drop `.accessibilityElement(
     /// children: .ignore)` (the bar, percent and reset become separate
@@ -141,17 +142,18 @@ struct UsageProgressBarScanTests {
     /// **V5, V6.** The bar is a capsule track with a capsule fill: a
     /// quaternary track 4 pt high, an animation that is gated by the Reduce
     /// Motion environment value (the `@Environment` line alone does not
-    /// satisfy the scan) and keyed to the fraction, and the three level colours (accent, orange, red). The one
-    /// `GeometryReader` in the file lives inside this struct, so the row
-    /// layout stays unmeasured. Paired positive for the absence checks above:
-    /// the same scanner does see `Capsule()` and the reader here.
+    /// satisfy the scan) and keyed to the fraction, and the three level
+    /// colours (accent, orange, red). The one `GeometryReader` in the file
+    /// lives inside this struct, so the row layout stays unmeasured. Paired
+    /// positive for the absence checks above: the same scanner does see
+    /// `Capsule()` and the reader here.
     ///
     /// Production edit that makes this fail: use a native `ProgressView`
     /// track (no capsule); a taller or untokenised track; an animation that
     /// ignores Reduce Motion, such as `.animation(.easeOut(duration: 0.25),
     /// value: fraction)` with the `@Environment` property left unused; key
-    /// the animation to something other than `fraction`; drop a level colour; or move the
-    /// `GeometryReader` out of the bar into a row.
+    /// the animation to something other than `fraction`; drop a level colour;
+    /// or move the `GeometryReader` out of the bar into a row.
     @Test func theBarIsACapsuleThatHonoursReduceMotionAndDrawsEveryLevelColour() throws {
         let source = try Self.source()
         let body = try Self.block("private struct UsageBar", in: source)
