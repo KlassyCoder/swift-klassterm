@@ -61,7 +61,7 @@ struct ProjectsWindowView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 List {
-                    ForEach(workspace.registry.projects) { project in
+                    ForEach(workspace.registry.projectsInDisplayOrder) { project in
                         row(for: project)
                     }
                 }

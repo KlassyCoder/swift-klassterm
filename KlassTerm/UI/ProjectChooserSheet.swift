@@ -166,7 +166,7 @@ struct ProjectChooserSheet: View {
                 projectPicker(missingSelectedFolder: contextError == .missingFolder)
             } else {
                 List {
-                    ForEach(workspace.registry.projects) { project in
+                    ForEach(workspace.registry.projectsInDisplayOrder) { project in
                         row(for: project)
                     }
                 }
@@ -377,26 +377,33 @@ struct ProjectChooserSheet: View {
     }
 
     private func projectPicker(missingSelectedFolder: Bool) -> some View {
-        ScrollView {
-            Picker("Project", selection: Binding(
-                get: { currentProject?.id },
-                set: { selectProject(selectedProjectID: $0) }
-            )) {
-                ForEach(workspace.registry.projects) { project in
-                    HStack {
-                        projectLabel(for: project)
-                        missingFolderBadge(for: project, folderIsMissing: missingSelectedFolder && selectedProject?.id == project.id)
+        ScrollViewReader { proxy in
+            ScrollView {
+                Picker("Project", selection: Binding(
+                    get: { currentProject?.id },
+                    set: { selectProject(selectedProjectID: $0) }
+                )) {
+                    ForEach(workspace.registry.projectsInDisplayOrder) { project in
+                        HStack {
+                            projectLabel(for: project)
+                            missingFolderBadge(for: project, folderIsMissing: missingSelectedFolder && selectedProject?.id == project.id)
+                        }
+                        .id(project.id)
+                        .tag(Optional(project.id))
                     }
-                    .tag(Optional(project.id))
                 }
+                .pickerStyle(.radioGroup)
+                .labelsHidden()
+                .accessibilityLabel("Project")
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal)
             }
-            .pickerStyle(.radioGroup)
-            .labelsHidden()
-            .accessibilityLabel("Project")
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal)
+            .frame(minHeight: 80, maxHeight: 180)
+            .onChange(of: selectedWorkstreamID, initial: true) { _, _ in
+                guard let projectID = currentProject?.id else { return }
+                proxy.scrollTo(projectID, anchor: .center)
+            }
         }
-        .frame(minHeight: 80, maxHeight: 180)
     }
 
     private func projectLabel(for project: ProjectRecord) -> some View {
