@@ -1,9 +1,10 @@
 import Foundation
 
 extension ProjectRecord {
-    /// Display order for every project list a person reads: `displayName`
-    /// compared case-insensitively with digit runs as numbers in `locale`
-    /// (the primary key `PaneWorkspace.railProjectChoices(for:)` uses),
+    /// Display order for the New Pane sheet and the Projects window:
+    /// `displayName` compared case-insensitively with digit runs as
+    /// numbers in `locale` (the primary key
+    /// `PaneWorkspace.railProjectChoices(for:)` uses),
     /// then `folderPath` the same way, then `folderPath` and `id` bytewise,
     /// so the result never depends on stored order. Never written back:
     /// `ProjectRegistry.projects` keeps its stored (`addedAt`, `id`) order.

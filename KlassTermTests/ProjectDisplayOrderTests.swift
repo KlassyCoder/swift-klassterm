@@ -10,19 +10,31 @@ import Testing
 struct ProjectDisplayOrderTests {
     private static let en = Locale(identifier: "en_US")
 
-    private static let a = ProjectRecord(folderPath: "/tmp/p/b", displayName: "Project 10")
-    private static let b = ProjectRecord(folderPath: "/tmp/p/d", displayName: "project 2")
-    private static let c = ProjectRecord(folderPath: "/tmp/p/a", displayName: "Zeta")
-    private static let d = ProjectRecord(folderPath: "/tmp/p/e", displayName: "alpha")
-    private static let e = ProjectRecord(folderPath: "/tmp/p/c", displayName: "PROJECT 2")
+    /// A fixed id whose `uuidString` order follows `n` (1...9). Built with
+    /// the non-optional `UUID(uuid:)` tuple initialiser, so a static fixture
+    /// needs neither a force-unwrap nor `#require`.
+    private static func fixedID(_ n: UInt8) -> UUID {
+        UUID(uuid: (0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, n))
+    }
+
+    // Ids are fixed so the id tie-break never decides a case that a path
+    // step should decide: for the `project 2` / `PROJECT 2` pair (b, e) the
+    // id order (b=2 before e=5) is opposite to the expected order (e first).
+    private static let a = ProjectRecord(id: fixedID(1), folderPath: "/tmp/p/b", displayName: "Project 10")
+    private static let b = ProjectRecord(id: fixedID(2), folderPath: "/tmp/p/d", displayName: "project 2")
+    private static let c = ProjectRecord(id: fixedID(3), folderPath: "/tmp/p/a", displayName: "Zeta")
+    private static let d = ProjectRecord(id: fixedID(4), folderPath: "/tmp/p/e", displayName: "alpha")
+    private static let e = ProjectRecord(id: fixedID(5), folderPath: "/tmp/p/c", displayName: "PROJECT 2")
 
     private static func idsAreDistinct(_ records: [ProjectRecord]) -> Bool {
         Set(records.map(\.id)).count == records.count
     }
 
     /// Production mutation: `displayOrdered` keeps input order, sorts
-    /// lexically (`Project 10` before `project 2`), compares case-sensitively
-    /// (`PROJECT`/`Project` before `alpha`), or sorts by path only.
+    /// lexically (`Project 10` before `project 2`), sorts by path only, or
+    /// drops `.caseInsensitive` from the name compare (then `project 2` and
+    /// `PROJECT 2` no longer compare equal, so the name step orders the pair
+    /// instead of the path step and `[.., b, e, ..]` replaces `[.., e, b, ..]`).
     @Test func sortsByNameIgnoringCaseAndComparingNumbers() throws {
         let all = [Self.a, Self.b, Self.c, Self.d, Self.e]
         try #require(Self.idsAreDistinct(all), "premise: fixture ids are distinct")
@@ -56,13 +68,78 @@ struct ProjectDisplayOrderTests {
     /// Production mutation: the `folderPath` or bytewise tie-break is
     /// missing, so equal names follow input order.
     @Test func identicalNamesFallBackToPathThenBytes() throws {
-        let x1 = ProjectRecord(folderPath: "/tmp/X", displayName: "Same")
-        let x2 = ProjectRecord(folderPath: "/tmp/x", displayName: "Same")
-        let y = ProjectRecord(folderPath: "/tmp/a", displayName: "Same")
+        let x1 = ProjectRecord(id: Self.fixedID(2), folderPath: "/tmp/X", displayName: "Same")
+        let x2 = ProjectRecord(id: Self.fixedID(1), folderPath: "/tmp/x", displayName: "Same")
+        let y = ProjectRecord(id: Self.fixedID(3), folderPath: "/tmp/a", displayName: "Same")
         try #require(Self.idsAreDistinct([x1, x2, y]), "premise: fixture ids are distinct")
         let expected = [y.id, x1.id, x2.id]
         #expect(ProjectRecord.displayOrdered([x2, x1, y], locale: Self.en).map(\.id) == expected)
         #expect(ProjectRecord.displayOrdered([x1, y, x2], locale: Self.en).map(\.id) == expected)
+    }
+
+    /// Production mutation: the bytewise `folderPath <` step (the one after
+    /// the case-insensitive path step) is deleted. `/tmp/X` and `/tmp/x`
+    /// tie case-insensitively; bytewise puts `X` (0x58) first, but the ids
+    /// are opposite (`x` has the smaller id) and the input has `x` first,
+    /// so the id step or input order would put `x` first.
+    @Test func bytewisePathStepOrdersCaseVariantPaths() throws {
+        let upper = ProjectRecord(id: Self.fixedID(2), folderPath: "/tmp/X", displayName: "Same")
+        let lower = ProjectRecord(id: Self.fixedID(1), folderPath: "/tmp/x", displayName: "Same")
+        try #require(Self.idsAreDistinct([upper, lower]), "premise: fixture ids are distinct")
+        let ordered = ProjectRecord.displayOrdered([lower, upper], locale: Self.en)
+        #expect(ordered.map(\.id) == [upper.id, lower.id])
+    }
+
+    /// Production mutation: the case-insensitive `byPath` step is deleted.
+    /// Identical names, paths `/tmp/B` and `/tmp/a`: case-insensitive puts
+    /// `a` first, bytewise puts `B` (0x42) first. The ids (`B` smaller) and
+    /// the input (`B` first) both agree with the bytewise answer, so only
+    /// the case-insensitive step yields `[a, B]`.
+    @Test func caseInsensitivePathStepOrdersBeforeBytewise() throws {
+        let upper = ProjectRecord(id: Self.fixedID(1), folderPath: "/tmp/B", displayName: "Same")
+        let lower = ProjectRecord(id: Self.fixedID(2), folderPath: "/tmp/a", displayName: "Same")
+        try #require(Self.idsAreDistinct([upper, lower]), "premise: fixture ids are distinct")
+        let ordered = ProjectRecord.displayOrdered([upper, lower], locale: Self.en)
+        #expect(ordered.map(\.id) == [lower.id, upper.id])
+    }
+
+    /// Production mutation: the final `id.uuidString <` step is deleted
+    /// (identical name and path; the input has the larger id first, so
+    /// the stable sort would keep that order).
+    @Test func identicalNameAndPathFallBackToID() throws {
+        let small = ProjectRecord(id: Self.fixedID(1), folderPath: "/tmp/same", displayName: "Same")
+        let large = ProjectRecord(id: Self.fixedID(2), folderPath: "/tmp/same", displayName: "Same")
+        try #require(Self.idsAreDistinct([small, large]), "premise: fixture ids are distinct")
+        let ordered = ProjectRecord.displayOrdered([large, small], locale: Self.en)
+        #expect(ordered.map(\.id) == [small.id, large.id])
+    }
+
+    /// Production mutation: the name step is deleted or reordered below
+    /// the path step. Paths and ids both favour `Beta`; only the name
+    /// step puts `alpha` first.
+    @Test func nameStepOutranksPathAndID() throws {
+        let alpha = ProjectRecord(id: Self.fixedID(2), folderPath: "/tmp/z", displayName: "alpha")
+        let beta = ProjectRecord(id: Self.fixedID(1), folderPath: "/tmp/a", displayName: "Beta")
+        try #require(Self.idsAreDistinct([alpha, beta]), "premise: fixture ids are distinct")
+        let ordered = ProjectRecord.displayOrdered([beta, alpha], locale: Self.en)
+        #expect(ordered.map(\.id) == [alpha.id, beta.id])
+    }
+
+    /// Production mutation: the `locale` argument is ignored (e.g. the
+    /// compare passes `locale: nil`). Under `en_US` collation `\u{00C9}mile`
+    /// sorts as `e`, between `alpha` and `Project 10`; a locale-less compare
+    /// orders by code point, where U+00C9 (folded U+00E9) falls after `Z`.
+    /// Inference, not observed: I am fairly but not fully sure `locale: nil`
+    /// differs here on the host, so confirm this test goes red under that
+    /// mutation.
+    @Test func nameCompareHonoursTheLocaleArgument() throws {
+        let zeta = ProjectRecord(id: Self.fixedID(1), folderPath: "/tmp/l/1", displayName: "Zeta")
+        let ten = ProjectRecord(id: Self.fixedID(2), folderPath: "/tmp/l/2", displayName: "Project 10")
+        let emile = ProjectRecord(id: Self.fixedID(3), folderPath: "/tmp/l/3", displayName: "\u{00C9}mile")
+        let alpha = ProjectRecord(id: Self.fixedID(4), folderPath: "/tmp/l/4", displayName: "alpha")
+        try #require(Self.idsAreDistinct([zeta, ten, emile, alpha]), "premise: fixture ids are distinct")
+        let ordered = ProjectRecord.displayOrdered([zeta, ten, emile, alpha], locale: Self.en)
+        #expect(ordered.map(\.id) == [alpha.id, emile.id, ten.id, zeta.id])
     }
 
     /// Characterisation row, green against a stub: empty input stays empty.
