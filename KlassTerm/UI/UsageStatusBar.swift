@@ -7,10 +7,10 @@ import SwiftUI
 /// here - the rail computes `rows` through `workspace.usageRows(now:)` and
 /// hands them down.
 ///
-/// Usage Footer Redesign: each block is a header line (bold label, age), an
-/// optional second line (a status message or unbarred windows), then one row
-/// per barred window: label, bar, percent, short reset. A window that is
-/// absent has no row, so there is no placeholder.
+/// Usage Footer Redesign: each block is a header line (CLI glyph, bold
+/// label, age), an optional second line (a status message or unbarred
+/// windows), then one row per barred window: label, bar, percent, short
+/// reset. A window that is absent has no row, so there is no placeholder.
 struct UsageStatusBar: View {
     let rows: [UsageRowModel]
 
@@ -30,7 +30,9 @@ struct UsageStatusBar: View {
                     }
                 }
                 .padding(.horizontal, 10)
-                .padding(.vertical, 6)
+                .padding(.top, 6)
+                // Clears the window's rounded bottom corner.
+                .padding(.bottom, 12)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(.thinMaterial)
@@ -44,6 +46,10 @@ struct UsageStatusBar: View {
     private func providerBlock(_ row: UsageRowModel) -> some View {
         VStack(alignment: .leading, spacing: 3) {
             HStack(spacing: 4) {
+                // The same glyph and tint as the CLI's rail rows.
+                Image(systemName: row.kind.kindSymbol)
+                    .foregroundStyle(row.kind.kindTint.color ?? Color.secondary)
+                    .frame(width: 12)
                 Text(row.label)
                     .bold()
                     .truncationMode(.tail)
