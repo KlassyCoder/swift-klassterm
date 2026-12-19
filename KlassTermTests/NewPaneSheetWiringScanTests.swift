@@ -130,6 +130,52 @@ struct NewPaneSheetWiringScanTests {
         return (String(cases[compact.upperBound...]), String(cases[fixed.upperBound..<compact.lowerBound]))
     }
 
+    /// The modifier chain that directly follows the first `needle` in
+    /// `text`, both squeezed: consecutive `.name` segments, each with any
+    /// balanced `( )` arguments and `{ }` trailing closures, ending at the
+    /// first character that does not continue the chain (a `}` closing the
+    /// enclosing block, the next view). Empty when nothing is chained; nil
+    /// when `needle` does not occur. Parentheses or braces inside string
+    /// literals are not special-cased, which is enough for modifier chains.
+    static func modifierChain(after needle: String, in text: String) -> String? {
+        let squeezedText = squeezed(text)
+        guard let start = squeezedText.range(of: squeezed(needle)) else { return nil }
+        let characters = Array(squeezedText[start.upperBound...])
+        var index = 0
+        while index < characters.count, characters[index] == "." {
+            var next = index + 1
+            while next < characters.count, characters[next].isLetter || characters[next].isNumber || characters[next] == "_" {
+                next += 1
+            }
+            guard next > index + 1 else { break }
+            while next < characters.count, characters[next] == "(" || characters[next] == "{" {
+                next = skipGroup(characters, from: next)
+            }
+            index = next
+        }
+        return String(characters[0..<index])
+    }
+
+    /// The index just past the balanced `( )` or `{ }` group opening at
+    /// `start`, or the end of `characters` when it never closes.
+    private static func skipGroup(_ characters: [Character], from start: Int) -> Int {
+        guard start < characters.count else { return characters.count }
+        let open = characters[start]
+        let close: Character = open == "(" ? ")" : "}"
+        var depth = 0
+        var index = start
+        while index < characters.count {
+            if characters[index] == open {
+                depth += 1
+            } else if characters[index] == close {
+                depth -= 1
+                if depth == 0 { return index + 1 }
+            }
+            index += 1
+        }
+        return characters.count
+    }
+
     // MARK: - Conditional placement matcher (S7)
 
     private static let quote = UInt8(ascii: "\"")
@@ -211,13 +257,19 @@ struct NewPaneSheetWiringScanTests {
     /// body holds exactly two `maxHeight: .infinity` frames, the Project
     /// group's and the content stack's, none of them before the Project
     /// section (so no top field competes with the list for height), and
-    /// the MCP section holds none.
+    /// the MCP section holds none. Ownership is pinned too (finding 18),
+    /// since a moved frame keeps the count at two: the Project group, which
+    /// closes right after its `projectSection(projects: projects)` call,
+    /// carries one, and the `mcpSection(projects: projects)` call's own
+    /// modifier chain carries none.
     ///
     /// Production edit that makes this fail: wrap the content in a `Form`
-    /// or `ScrollView`, move the footer above the sections, or give a
-    /// second child `maxHeight: .infinity` (the MCP section, a top field,
-    /// or the `mcpSection(projects: projects)` call), or drop one of the
-    /// two existing greedy frames.
+    /// or `ScrollView`, move the footer above the sections, give a second
+    /// child `maxHeight: .infinity` (the MCP section, a top field, or the
+    /// `mcpSection(projects: projects)` call), drop one of the two existing
+    /// greedy frames, or move the Project group's
+    /// `.frame(maxHeight: .infinity, alignment: .top)` onto the
+    /// `mcpSection(projects: projects)` call.
     @Test func noFormNoOuterScrollFooterLast() throws {
         let sheet = try Self.sheet()
         let body = try Self.sheetBody(sheet)
@@ -257,6 +309,12 @@ struct NewPaneSheetWiringScanTests {
         #expect(!beforeProject.contains(greedy), "no field above the Project section may be greedy")
         let greedyCount = squeezedBody.components(separatedBy: greedy).count - 1
         #expect(greedyCount == 2, "the body must hold exactly the Project group's and the content stack's greedy frames")
+        #expect(
+            squeezedBody.contains("projectSection(projects:projects)}.frame(maxHeight:.infinity"),
+            "the Project group, which closes right after projectSection, must own a greedy frame"
+        )
+        let mcpChain = try #require(Self.modifierChain(after: "mcpSection(projects: projects)", in: body), "the body does not call mcpSection(projects:)")
+        #expect(!mcpChain.contains(greedy), "the mcpSection call's own modifiers must not be greedy")
     }
 
     // MARK: - S3 one Type control
@@ -412,6 +470,21 @@ struct NewPaneSheetWiringScanTests {
 
     // MARK: - S7 MCP section
 
+    /// Guards the modifier-chain matcher itself, not production: it returns
+    /// every chained modifier (arguments and trailing closures included),
+    /// stops at the `}` closing the enclosing block so the parent's
+    /// modifiers are not counted, is empty when nothing is chained, and nil
+    /// when the call is absent. Without this, S2's and S18's chain clauses
+    /// could pass on a matcher that returns nothing. Fails only if
+    /// `modifierChain(after:in:)` or `skipGroup` is edited.
+    @Test func modifierChainMatcherStopsAtTheChainEnd() {
+        #expect(Self.modifierChain(after: "f(x)", in: "a { f(x).g(y: 1).h { z }.k() } .m()") == ".g(y:1).h{z}.k()")
+        #expect(Self.modifierChain(after: "f(x)", in: "VStack { f(x) } .frame(maxHeight: .infinity)") == "")
+        #expect(Self.modifierChain(after: "f(x)", in: "f(x)\n    .frame(maxHeight: .infinity, alignment: .top)\nText(\"a\")") == ".frame(maxHeight:.infinity,alignment:.top)")
+        #expect(Self.modifierChain(after: "label:", in: "label:\n.fixedSize(horizontal: false, vertical: true)") == ".fixedSize(horizontal:false,vertical:true)")
+        #expect(Self.modifierChain(after: "g(x)", in: "f(x).h()") == nil)
+    }
+
     /// Guards the conditional-placement matcher itself, not production:
     /// a call inside an `if`, `else` or `switch` block is flagged, a call
     /// in plain container blocks beside an `if` sibling is not, and an
@@ -429,8 +502,9 @@ struct NewPaneSheetWiringScanTests {
     }
 
     /// **S7 (safety properties S8 as rewritten by Amendment 3, and S10).**
-    /// The MCP section is always in the layout and its disclosure label
-    /// holds nothing actionable. Its content switches on `layout`
+    /// The MCP section is always in the layout, and its disclosure label
+    /// holds no button or toggle; its only action is the disclosure toggle
+    /// itself (finding 17, pinned by S17). Its content switches on `layout`
     /// (Amendment 3, finding 14, rows R19, R54): the `.fixedHeight` case
     /// holds the checklist, the Reset row and the fixed frame, which wraps
     /// the whole `mcpSectionState` switch, not one branch; the `.compact`
@@ -860,5 +934,35 @@ struct NewPaneSheetWiringScanTests {
         }
         #expect(!label.contains("Button("))
         #expect(!label.contains("Toggle("))
+    }
+
+    // MARK: - S18 the MCP section takes only its ideal height
+
+    /// **S18 (finding 13 reopened, safety property S13).** The
+    /// `DisclosureGroup` that `mcpSection` returns is fixed to its ideal
+    /// height, so it never takes flexible height from the content stack
+    /// (empty space above and below "MCP Servers") and the project list
+    /// stays the only child that grows. The modifier goes on the
+    /// disclosure itself, right after its `label:` block, so every caller
+    /// gets it. Expected spelling:
+    ///
+    ///     } label: {
+    ///         ...
+    ///     }
+    ///     .fixedSize(horizontal: false, vertical: true)
+    ///
+    /// Production edit that makes this fail: leave the disclosure without
+    /// `.fixedSize(horizontal: false, vertical: true)`, fix it horizontally
+    /// too (`.fixedSize()`), or move the modifier into the label block.
+    @Test func mcpSectionTakesOnlyItsIdealHeight() throws {
+        let sheet = try Self.sheet()
+        let section = try #require(S.bracedBody(after: "func mcpSection(", in: sheet)?.body, "the mcpSection body could not be isolated")
+        let content = try #require(S.bracedBody(after: "DisclosureGroup(", in: section), "the disclosure content could not be isolated")
+        try #require(content.body.contains("SessionMCPServerChecklist("), "positive control: the content block renders the checklist")
+        let label = try #require(S.bracedBody(after: "label:", in: content.remainder), "the disclosure label could not be isolated")
+        try #require(Self.has(label.body, #"Text("MCP Servers")"#), "positive control: the label block shows the section title")
+
+        let chain = try #require(Self.modifierChain(after: "label:", in: label.remainder), "the label: keyword was not found after removing the label block")
+        #expect(chain.contains(".fixedSize(horizontal:false,vertical:true)"), "the disclosure must carry .fixedSize(horizontal: false, vertical: true)")
     }
 }
