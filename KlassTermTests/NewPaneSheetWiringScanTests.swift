@@ -5,9 +5,10 @@ import Testing
 /// is wired: one "New Pane" sheet for both entry points, a fixed-frame
 /// sheet with no outer scroller (the project list scrolls on its own, the
 /// footer is last), one Type control, a selectable project list that
-/// scrolls only on programmatic selection, an always-present MCP section
-/// that is fixed-height only while the catalog has servers to offer, and
-/// every Open going through the guarded chooser verbs. Rendered behaviour (layout, keyboard, VoiceOver) has no automated
+/// scrolls only on programmatic selection, an MCP row whose button opens
+/// the picker modal (`UI/NewPaneMCPServersSheet.swift`, which edits a copy
+/// of the draft and persists nothing), and every Open going through the
+/// guarded chooser verbs. Rendered behaviour (layout, keyboard, VoiceOver) has no automated
 /// observer on the headless build host; it is covered by the plan's manual
 /// checks.
 ///
@@ -23,6 +24,7 @@ struct NewPaneSheetWiringScanTests {
     private static let chooserPath = "UI/CLIChooser.swift"
     private static let worktreeSheetPath = "UI/NewWorktreeSheet.swift"
     private static let editorPath = "UI/SessionMCPServersEditorSheet.swift"
+    private static let mcpPickerPath = "UI/NewPaneMCPServersSheet.swift"
 
     private static var repoRoot: URL {
         URL(fileURLWithPath: #filePath)
@@ -49,6 +51,22 @@ struct NewPaneSheetWiringScanTests {
         let source = try strippedSource(sheetPath)
         try #require(source.contains("struct ProjectChooserSheet"), "positive control: the sheet source was not read")
         return source
+    }
+
+    /// The MCP picker modal's stripped source, with the positive control
+    /// that it is the picker.
+    private static func picker() throws -> String {
+        let source = try strippedSource(mcpPickerPath)
+        try #require(source.contains("struct NewPaneMCPServersSheet"), "positive control: the MCP picker source was not read")
+        return source
+    }
+
+    /// The sheet's `mcpButtonRow` body, with the positive control that it
+    /// renders the `MCP Servers…` button.
+    private static func mcpRow(_ sheet: String) throws -> String {
+        let row = try #require(S.bracedBody(after: "func mcpButtonRow(", in: sheet)?.body, "the mcpButtonRow body could not be isolated")
+        try #require(has(row, #"Button("MCP Servers…")"#), "positive control: the mcpButtonRow body renders the MCP Servers… button")
+        return row
     }
 
     /// The sheet's `var body: some View` block, with the positive control
@@ -115,21 +133,6 @@ struct NewPaneSheetWiringScanTests {
         return String(afterAction[..<(stops.min() ?? afterAction.endIndex)])
     }
 
-    /// The two arms of the MCP content's `switch layout`: the text after
-    /// `case .compact(` and after `case .fixedHeight:`, each up to the other
-    /// label or the end of the switch, in whichever order they appear. Nil
-    /// when there is no such switch or either label is missing.
-    static func layoutCases(in content: String) -> (compact: String, fixed: String)? {
-        guard let cases = S.bracedBody(after: "switch layout", in: content)?.body,
-              let compact = cases.range(of: "case .compact("),
-              let fixed = cases.range(of: "case .fixedHeight:")
-        else { return nil }
-        if compact.lowerBound < fixed.lowerBound {
-            return (String(cases[compact.upperBound..<fixed.lowerBound]), String(cases[fixed.upperBound...]))
-        }
-        return (String(cases[compact.upperBound...]), String(cases[fixed.upperBound..<compact.lowerBound]))
-    }
-
     /// The modifier chain that directly follows the first `needle` in
     /// `text`, both squeezed: consecutive `.name` segments, each with any
     /// balanced `( )` arguments and `{ }` trailing closures, ending at the
@@ -176,7 +179,7 @@ struct NewPaneSheetWiringScanTests {
         return characters.count
     }
 
-    // MARK: - Conditional placement matcher (S7)
+    // MARK: - Conditional placement matcher (S19)
 
     private static let quote = UInt8(ascii: "\"")
     private static let backslash = UInt8(ascii: "\\")
@@ -245,10 +248,11 @@ struct NewPaneSheetWiringScanTests {
     /// R45).** The sheet is a fixed-frame stack with no outer scroll
     /// container: no `Form` (a grouped Form on macOS is its own scroll view,
     /// which takes the wheel from the project list nested in it) and no
-    /// `ScrollView` in the body, the Project section or the MCP section, so
+    /// `ScrollView` in the body, the Project section or the MCP row, so
     /// the project list is the only scroller between the title and the
-    /// footer. The sections run workstream, project, MCP, then the divider
-    /// and the footer.
+    /// footer. The sections run workstream, project, MCP row, then the
+    /// divider and the footer (MCP modal plan: the row stays below the
+    /// project list, Q5).
     ///
     /// The two patterns are checked against samples first, so a pattern
     /// that matches nothing cannot pass the absence clauses vacuously.
@@ -257,19 +261,21 @@ struct NewPaneSheetWiringScanTests {
     /// body holds exactly two `maxHeight: .infinity` frames, the Project
     /// group's and the content stack's, none of them before the Project
     /// section (so no top field competes with the list for height), and
-    /// the MCP section holds none. Ownership is pinned too (finding 18),
-    /// since a moved frame keeps the count at two: the Project group, which
-    /// closes right after its `projectSection(projects: projects)` call,
-    /// carries one, and the `mcpSection(projects: projects)` call's own
+    /// the MCP row holds none (safety property P7, carrying S13). Ownership
+    /// is pinned too (finding 18), since a moved frame keeps the count at
+    /// two: the Project group, which closes right after its
+    /// `projectSection(projects: projects)` call, carries one, and the
+    /// `mcpButtonRow(projects: projects, catalog: catalog)` call's own
     /// modifier chain carries none.
     ///
     /// Production edit that makes this fail: wrap the content in a `Form`
     /// or `ScrollView`, move the footer above the sections, give a second
-    /// child `maxHeight: .infinity` (the MCP section, a top field, or the
-    /// `mcpSection(projects: projects)` call), drop one of the two existing
-    /// greedy frames, or move the Project group's
+    /// child `maxHeight: .infinity` (the MCP row, a top field, or the
+    /// `mcpButtonRow(projects: projects, catalog: catalog)` call), drop one
+    /// of the two existing greedy frames, move the Project group's
     /// `.frame(maxHeight: .infinity, alignment: .top)` onto the
-    /// `mcpSection(projects: projects)` call.
+    /// `mcpButtonRow(projects: projects, catalog: catalog)` call, or move
+    /// the MCP row above the project list.
     @Test func noFormNoOuterScrollFooterLast() throws {
         let sheet = try Self.sheet()
         let body = try Self.sheetBody(sheet)
@@ -283,25 +289,24 @@ struct NewPaneSheetWiringScanTests {
         #expect(!body.contains(".formStyle("))
         let section = try #require(S.bracedBody(after: "func projectSection(", in: sheet)?.body, "the projectSection body could not be isolated")
         try #require(section.contains("projectList("), "positive control: the projectSection body renders the list")
-        let mcp = try #require(S.bracedBody(after: "func mcpSection(", in: sheet)?.body, "the mcpSection body could not be isolated")
-        try #require(mcp.contains("DisclosureGroup("), "positive control: the mcpSection body renders the disclosure")
+        let mcp = try Self.mcpRow(sheet)
         #expect(body.range(of: scrollPattern, options: .regularExpression) == nil, "the sheet body must not use a ScrollView")
         #expect(section.range(of: scrollPattern, options: .regularExpression) == nil, "the Project section must not use a ScrollView")
-        #expect(mcp.range(of: scrollPattern, options: .regularExpression) == nil, "the MCP section must not use a ScrollView")
+        #expect(mcp.range(of: scrollPattern, options: .regularExpression) == nil, "the MCP row must not use a ScrollView")
 
         let offsets = [
             Self.squeezedOffset(of: "workstreamPicker", in: body),
             Self.squeezedOffset(of: "projectSection(projects: projects)", in: body),
-            Self.squeezedOffset(of: "mcpSection(projects: projects)", in: body),
+            Self.squeezedOffset(of: "mcpButtonRow(projects: projects, catalog: catalog)", in: body),
             Self.squeezedOffset(of: "Divider()", in: body),
             Self.squeezedOffset(of: #"Button("Cancel")"#, in: body),
         ]
         let found = offsets.compactMap { $0 }
-        #expect(found.count == 5, "the body must render the picker, both sections, the divider and Cancel")
-        #expect(zip(found, found.dropFirst()).allSatisfy { $0 < $1 }, "the order must be picker, project, MCP, divider, footer")
+        #expect(found.count == 5, "the body must render the picker, the Project section, the MCP row, the divider and Cancel")
+        #expect(zip(found, found.dropFirst()).allSatisfy { $0 < $1 }, "the order must be picker, project, MCP row, divider, footer")
 
         let greedy = "maxHeight:.infinity"
-        #expect(!Self.squeezed(mcp).contains(greedy), "the MCP section must not be greedy")
+        #expect(!Self.squeezed(mcp).contains(greedy), "the MCP row must not be greedy")
         let squeezedBody = Self.squeezed(body)
         let projectCall = try #require(squeezedBody.range(of: "projectSection(projects:projects)"), "the body does not call projectSection(projects:)")
         let beforeProject = squeezedBody[..<projectCall.lowerBound]
@@ -313,8 +318,11 @@ struct NewPaneSheetWiringScanTests {
             squeezedBody.contains("projectSection(projects:projects)}.frame(maxHeight:.infinity"),
             "the Project group, which closes right after projectSection, must own a greedy frame"
         )
-        let mcpChain = try #require(Self.modifierChain(after: "mcpSection(projects: projects)", in: body), "the body does not call mcpSection(projects:)")
-        #expect(!mcpChain.contains(greedy), "the mcpSection call's own modifiers must not be greedy")
+        let mcpChain = try #require(
+            Self.modifierChain(after: "mcpButtonRow(projects: projects, catalog: catalog)", in: body),
+            "the body does not call mcpButtonRow(projects:catalog:)"
+        )
+        #expect(!mcpChain.contains(greedy), "the mcpButtonRow call's own modifiers must not be greedy")
     }
 
     // MARK: - S3 one Type control
@@ -468,14 +476,14 @@ struct NewPaneSheetWiringScanTests {
         #expect(Self.has(section, "model.visibleProjects(projects).isEmpty"))
     }
 
-    // MARK: - S7 MCP section
+    // MARK: - Matcher self-tests
 
     /// Guards the modifier-chain matcher itself, not production: it returns
     /// every chained modifier (arguments and trailing closures included),
     /// stops at the `}` closing the enclosing block so the parent's
     /// modifiers are not counted, is empty when nothing is chained, and nil
-    /// when the call is absent. Without this, S2's and S18's chain clauses
-    /// could pass on a matcher that returns nothing. Fails only if
+    /// when the call is absent. Without this, S2's chain clause could pass
+    /// on a matcher that returns nothing. Fails only if
     /// `modifierChain(after:in:)` or `skipGroup` is edited.
     @Test func modifierChainMatcherStopsAtTheChainEnd() {
         #expect(Self.modifierChain(after: "f(x)", in: "a { f(x).g(y: 1).h { z }.k() } .m()") == ".g(y:1).h{z}.k()")
@@ -488,98 +496,49 @@ struct NewPaneSheetWiringScanTests {
     /// Guards the conditional-placement matcher itself, not production:
     /// a call inside an `if`, `else` or `switch` block is flagged, a call
     /// in plain container blocks beside an `if` sibling is not, and an
-    /// identifier with trailing junk (`mcpSectionX(`) is not a call.
-    /// Fails only if `conditionalPlacements(of:in:)` is edited.
+    /// identifier with trailing junk (`mcpButtonRowX(`) is not a call. The
+    /// samples use S19's token, `mcpButtonRow(`. Fails only if
+    /// `conditionalPlacements(of:in:)` is edited.
     @Test func conditionalPlacementMatcherFlagsOnlyConditionalCalls() {
-        let call = "mcpSection("
-        #expect(Self.conditionalPlacements(of: call, in: "VStack { if x { mcpSection(projects: projects) } }") == [true])
-        #expect(Self.conditionalPlacements(of: call, in: "Form { if a { Text(\"a\") } else { mcpSection(projects: projects) } }") == [true])
-        #expect(Self.conditionalPlacements(of: call, in: "Group { switch s { case .a: mcpSection(projects: projects) default: EmptyView() } }") == [true])
-        #expect(Self.conditionalPlacements(of: call, in: "VStack { Form { Section { mcpSection(projects: projects) } } }") == [false])
-        #expect(Self.conditionalPlacements(of: call, in: "Form { Section { if a { Text(\"a\") } } Section { mcpSection(projects: projects) } }") == [false])
-        #expect(Self.conditionalPlacements(of: call, in: "VStack { if x { mcpSectionX(projects: projects) } mcpSection(projects: projects) }") == [false])
-        #expect(Self.conditionalPlacements(of: call, in: "VStack { Text(\"if { mcpSection(\") }").isEmpty)
-    }
-
-    /// **S7 (safety properties S8 as rewritten by Amendment 3, and S10).**
-    /// The MCP section is always in the layout, and its disclosure label
-    /// holds no button or toggle; its only action is the disclosure toggle
-    /// itself (finding 17, pinned by S17). Its content switches on `layout`
-    /// (Amendment 3, finding 14, rows R19, R54): the `.fixedHeight` case
-    /// holds the checklist, the Reset row and the fixed frame, which wraps
-    /// the whole `mcpSectionState` switch, not one branch; the `.compact`
-    /// case shows only its message, with no button, no checklist and no
-    /// fixed height. The section starts expanded (Amendment 2, finding 8).
-    ///
-    /// Production edit that makes this fail: wrap `mcpSection(projects:)`
-    /// in an `if`, put the `.frame(height: Self.mcpContentHeight, ...)` on
-    /// one state branch only, move "Reset to Inherited" into `label:`, start
-    /// the section collapsed (`@State private var isMCPExpanded = false`),
-    /// keep one fixed-height layout with no `switch layout`, or render the
-    /// checklist, a button or the fixed height in the compact case.
-    @Test func mcpSectionAlwaysRenderedFixedHeightNothingActionableInLabel() throws {
-        let sheet = try Self.sheet()
-        #expect(sheet.contains("func mcpSection("))
-        let squeezedSheet = Self.squeezed(sheet)
-        #expect(
-            squeezedSheet.contains("@StateprivatevarisMCPExpanded=true")
-                || squeezedSheet.contains("@StateprivatevarisMCPExpanded:Bool=true"),
-            "the MCP section must start expanded"
-        )
-        let section = try #require(S.bracedBody(after: "func mcpSection(", in: sheet)?.body, "the mcpSection body could not be isolated")
-        #expect(Self.has(section, "DisclosureGroup(isExpanded: $isMCPExpanded)"))
-        let content = try #require(S.bracedBody(after: "DisclosureGroup(", in: section), "the disclosure content could not be isolated")
-        try #require(content.body.contains("SessionMCPServerChecklist("), "positive control: the content block renders the checklist")
-
-        try #require(Self.has(section, "} label: {"), "the disclosure has no label block")
-        let label = try #require(S.bracedBody(after: "label:", in: content.remainder)?.body, "the disclosure label could not be isolated")
-        try #require(Self.has(label, #"Text("MCP Servers")"#), "positive control: the label block shows the section title")
-        #expect(!label.contains("Button("))
-        #expect(!label.contains("Toggle("))
-
-        let body = try Self.sheetBody(sheet)
-        #expect(Self.has(body, "mcpSection(projects: projects)"))
-        let placements = Self.conditionalPlacements(of: "mcpSection(", in: body)
-        #expect(placements == [false], "the body must call mcpSection exactly once, outside any if/else/switch block")
-        #expect(!sheet.contains("showsSessionMCPServers"))
-        #expect(!sheet.contains("\"Use Inherited Servers\""))
-
-        let cases = try #require(Self.layoutCases(in: content.body), "the MCP content does not switch on layout with .compact and .fixedHeight cases")
-        #expect(Self.has(cases.fixed, "SessionMCPServerChecklist("))
-        #expect(Self.has(cases.fixed, "Button(\"Reset to Inherited\")"))
-        #expect(Self.has(cases.fixed, ".frame(height: Self.mcpContentHeight, alignment: .topLeading)"))
-        let states = try #require(S.bracedBody(after: "switch model.mcpSectionState(", in: cases.fixed)?.body, "the fixed case does not switch on mcpSectionState")
-        try #require(states.contains("SessionMCPServerChecklist("), "positive control: the state switch holds the checklist")
-        #expect(!states.contains("mcpContentHeight"), "the fixed height must wrap the whole state switch, not one branch")
-        #expect(cases.compact.contains("Text(message)"), "positive control: the compact case shows its message")
-        #expect(!cases.compact.contains("Button("))
-        #expect(!cases.compact.contains("SessionMCPServerChecklist("))
-        #expect(!cases.compact.contains("mcpContentHeight"))
+        let call = "mcpButtonRow("
+        #expect(Self.conditionalPlacements(of: call, in: "VStack { if x { mcpButtonRow(projects: projects, catalog: catalog) } }") == [true])
+        #expect(Self.conditionalPlacements(of: call, in: "Form { if a { Text(\"a\") } else { mcpButtonRow(projects: projects, catalog: catalog) } }") == [true])
+        #expect(Self.conditionalPlacements(of: call, in: "Group { switch s { case .a: mcpButtonRow(projects: projects, catalog: catalog) default: EmptyView() } }") == [true])
+        #expect(Self.conditionalPlacements(of: call, in: "VStack { Form { Section { mcpButtonRow(projects: projects, catalog: catalog) } } }") == [false])
+        #expect(Self.conditionalPlacements(of: call, in: "Form { Section { if a { Text(\"a\") } } Section { mcpButtonRow(projects: projects, catalog: catalog) } }") == [false])
+        #expect(Self.conditionalPlacements(of: call, in: "VStack { if x { mcpButtonRowX(projects: projects, catalog: catalog) } mcpButtonRow(projects: projects, catalog: catalog) }") == [false])
+        #expect(Self.conditionalPlacements(of: call, in: "VStack { Text(\"if { mcpButtonRow(\") }").isEmpty)
     }
 
     // MARK: - S8 Reset to Inherited
 
-    /// **S8.** "Reset to Inherited" installs the inherited draft for the
-    /// model's current (project, workstream) context, tagged with that
-    /// context, and is disabled through the model's rule.
+    /// **S8 (MCP modal plan row N8, N9).** "Reset to Inherited" lives in
+    /// the MCP picker modal, not the New Pane sheet. It replaces the
+    /// modal's own copy (`draft`, `choices`) with the inherited draft and
+    /// fresh choices for the seed's (project, workstream), the context the
+    /// copy was opened for, and it is disabled through the model's static
+    /// rule, which also blocks it while a refusal is showing.
     ///
-    /// Production edit that makes this fail: build the inherited draft from
-    /// a stale project or workstream, install it under another context, or
-    /// replace `.disabled(!model.canResetToInherited(...))` with today's
-    /// catalog-and-selection check.
-    @Test func resetUsesTheCurrentContext() throws {
+    /// Production edit that makes this fail: build the inherited draft for
+    /// any context but `seed.context` (for example the sheet's current
+    /// one), write it into the sheet's model instead of the local copy,
+    /// commit it through `onDone` from Reset, drop the `isBlocked:` input
+    /// (Reset stays enabled after the context changed), or keep a Reset
+    /// button in `ProjectChooserSheet.swift`.
+    @Test func pickerResetUsesTheSeedContext() throws {
+        let picker = try Self.picker()
+        let start = try #require(picker.range(of: "Button(\"Reset to Inherited\")"), "the MCP picker has no Reset to Inherited button")
+        let tail = String(picker[start.lowerBound...])
+        let action = try #require(S.bracedBody(after: "Button(\"Reset to Inherited\")", in: tail)?.body, "the Reset action could not be isolated")
+        #expect(Self.has(action, "draft = workspace.chooserMCPInheritedDraft(projectID: seed.context.projectID, workstreamID: seed.context.workstreamID)"))
+        #expect(Self.has(action, "choices = workspace.chooserMCPServerChoices(projectID: seed.context.projectID, workstreamID: seed.context.workstreamID)"))
+        #expect(!action.contains("onDone("))
+        #expect(!action.contains("model."))
+        let chain = try #require(Self.modifiers(after: "Button(\"Reset to Inherited\")", in: picker), "the Reset button has no modifiers")
+        #expect(chain.contains(".disabled(!NewPaneSheetModel.canResetToInherited(draft:draft,catalogUnavailable:catalogUnavailable,isBlocked:blockingMessage!=nil))"))
+
         let sheet = try Self.sheet()
-        let start = try #require(sheet.range(of: "Button(\"Reset to Inherited\")"), "the sheet has no Reset to Inherited button")
-        let tail = String(sheet[start.lowerBound...])
-        let action = try #require(S.bracedBody(after: "Button(\"Reset to Inherited\")", in: tail)?.body)
-        #expect(Self.has(action, "guard let context = model.requiredDraftContext("))
-        #expect(Self.has(action, "workspace.chooserMCPInheritedDraft(projectID: context.projectID, workstreamID: context.workstreamID)"))
-        #expect(Self.has(action, "workspace.chooserMCPServerChoices(projectID: context.projectID, workstreamID: context.workstreamID)"))
-        let install = S.balancedArguments(of: "model.installDraft(", in: action).map(Self.squeezed)
-        #expect(install.count == 1)
-        #expect(install.allSatisfy { $0.hasSuffix(",for:context") })
-        let chain = try #require(Self.modifiers(after: "Button(\"Reset to Inherited\")", in: sheet))
-        #expect(chain.contains(".disabled(!model.canResetToInherited(projects:projects,workstreamID:effectiveSelection,catalogUnavailable:mcpCatalogUnavailable))"))
+        #expect(!sheet.contains("Button(\"Reset to Inherited\")"), "the New Pane sheet must not keep its own Reset button")
     }
 
     // MARK: - S9 footer
@@ -801,28 +760,26 @@ struct NewPaneSheetWiringScanTests {
         #expect(!readme.contains("Use Inherited Servers"))
     }
 
-    // MARK: - S15 Reload only while the section is enabled
+    // MARK: - S15 Reload only while the button is enabled
 
-    /// **S15 (Amendment 2, finding 6, row R48).** "Reload MCP Servers" is
-    /// shown only while the MCP section is enabled, so after a stale-draft
-    /// refusal a switch to Terminal or API Chat hides it instead of leaving
-    /// a button that discards the kept draft. The condition is the header
-    /// of the brace block that directly encloses the button: the text
-    /// between the previous `{` or `}` and that block's `{`, after its `if`.
-    /// Reload sits in the `.fixedHeight` layout case only (Amendment 3,
-    /// finding 14): the compact layout offers no action.
+    /// **S15 (Amendment 2, finding 6, row R48; MCP modal plan P6, N25).**
+    /// "Reload MCP Servers" stays in the New Pane sheet, beside the
+    /// `MCP Servers…` button, and is shown only while that button is
+    /// enabled, so after a stale-draft refusal a switch to Terminal or API
+    /// Chat hides it instead of leaving a button that discards the kept
+    /// draft. The condition is the header of the brace block that directly
+    /// encloses the button: the text between the previous `{` or `}` and
+    /// that block's `{`, after its `if`. The modal offers no Reload (Q2).
     ///
     /// Production edit that makes this fail: show Reload on
-    /// `canReloadMCPServers` alone (`if canReloadMCPServers {`), or render
-    /// Reload in the compact layout.
-    @Test func reloadShownOnlyWhileTheSectionIsEnabled() throws {
+    /// `canReloadMCPServers` alone (`if canReloadMCPServers {`), make it do
+    /// anything but `resetMCPDraft()`, move it out of `mcpButtonRow`, or
+    /// add a Reload to the picker modal.
+    @Test func reloadShownOnlyWhileTheButtonIsEnabled() throws {
         let sheet = try Self.sheet()
-        let section = try #require(S.bracedBody(after: "func mcpSection(", in: sheet)?.body, "the mcpSection body could not be isolated")
-        let content = try #require(S.bracedBody(after: "DisclosureGroup(", in: section), "the disclosure content could not be isolated")
-        try #require(content.body.contains("SessionMCPServerChecklist("), "positive control: the content block renders the checklist")
-
-        let reload = try #require(content.body.range(of: "Button(\"Reload MCP Servers\")"), "the MCP section has no Reload MCP Servers button")
-        let before = content.body[..<reload.lowerBound]
+        let row = try Self.mcpRow(sheet)
+        let reload = try #require(row.range(of: "Button(\"Reload MCP Servers\")"), "the MCP row has no Reload MCP Servers button")
+        let before = row[..<reload.lowerBound]
         let brace = try #require(before.lastIndex(of: "{"), "the Reload button is not inside a brace block")
         let header = before[..<brace]
         let headerStart = header.lastIndex { $0 == "{" || $0 == "}" }.map { header.index(after: $0) } ?? header.startIndex
@@ -830,34 +787,30 @@ struct NewPaneSheetWiringScanTests {
         let keyword = try #require(segment.range(of: #"\bif\b"#, options: .regularExpression), "the Reload button's enclosing block is not an if")
         let condition = Self.squeezed(String(segment[keyword.upperBound...]))
         #expect(condition.contains("canReloadMCPServers"), "positive control: the isolated condition is the Reload condition")
-        #expect(
-            condition.contains("mcpSectionState(") && condition.contains("==.enabled"),
-            "Reload must also require the MCP section to be enabled"
-        )
+        #expect(condition.contains("state.isEnabled"), "Reload must also require the MCP Servers… button to be enabled")
+        #expect(Self.has(row, #"Button("Reload MCP Servers") { resetMCPDraft() }"#))
 
-        let cases = try #require(Self.layoutCases(in: content.body), "the MCP content does not switch on layout with .compact and .fixedHeight cases")
-        #expect(cases.fixed.contains("Button(\"Reload MCP Servers\")"), "Reload must sit in the fixed-height case")
-        #expect(!cases.compact.contains("Reload MCP Servers"), "the compact case must not offer Reload")
+        let picker = try Self.picker()
+        #expect(!picker.contains("Reload MCP Servers"), "the MCP picker must not offer Reload")
     }
 
-    // MARK: - S16 MCP layout follows the catalog
+    // MARK: - S16 a catalog change rebuilds the draft
 
-    /// **S16 (Amendment 3, finding 14, rows R50, R51, R52, R54; safety
-    /// property S8 as rewritten).** The MCP layout is chosen from the pane
-    /// type and the catalog only: `mcpSection` builds it with
-    /// `NewPaneSheetModel.mcpLayout(` fed by
-    /// `workspace.chooserMCPCatalogHasChoices()`, and nothing selection-
-    /// dependent (`model.mcpChoices`, `model.selection`, `currentProject`)
-    /// reaches that call, so no project click changes the section's height.
-    /// When the catalog crosses between empty and non-empty, or into or out
-    /// of failure, the body's `.onChange` rebuilds the draft. The empty
-    /// message names Settings' "MCP Servers" tab, which must exist.
+    /// **S16 (Amendment 3, rows R50, R51, R52; MCP modal plan N14, N15,
+    /// N39).** The body reads the catalog once as a
+    /// `NewPaneMCPCatalogStatus` (`let catalog = currentCatalogStatus`),
+    /// built from both the has-choices and the unavailable reads, and when
+    /// it changes (crossing empty, or into or out of failure) the body's
+    /// `.onChange(of: catalog)` rebuilds the draft. The empty-catalog
+    /// reason names Settings' "MCP Servers" tab, which must exist.
     ///
-    /// Production edit that makes this fail: base the layout on
-    /// `model.mcpChoices.isEmpty` or any selection input, keep one fixed
-    /// layout with no `mcpLayout` call, or delete the
-    /// `.onChange(of: catalogHasChoices) { _, _ in resetMCPDraft() }`.
-    @Test func mcpLayoutFollowsTheCatalogNotTheSelection() throws {
+    /// Production edit that makes this fail: key the `.onChange` on
+    /// anything but `catalog`, drop its `resetMCPDraft()`, build the status
+    /// without `workspace.sessionMCPCatalogIsUnavailable()` (a catalog
+    /// failure no longer rebuilds the draft) or without
+    /// `workspace.chooserMCPCatalogHasChoices()`, or keep the old
+    /// `catalogHasChoices` key.
+    @Test func catalogChangeRebuildsTheDraft() throws {
         let settings = try Self.strippedSource("UI/SettingsView.swift")
         try #require(settings.contains("struct SettingsView"), "positive control: the Settings source was not read")
         #expect(Self.has(settings, #"Label("MCP Servers""#))
@@ -866,103 +819,172 @@ struct NewPaneSheetWiringScanTests {
         let body = try Self.sheetBody(sheet)
         let onChangeArguments = S.balancedArguments(of: ".onChange(", in: body)
         try #require(onChangeArguments.contains { Self.squeezed($0) == "of:effectiveSelection" }, "positive control: the body's .onChange calls were found")
-        let catalogArgument = onChangeArguments.first { arguments in
-            let squeezedArguments = Self.squeezed(arguments)
-            return squeezedArguments.contains("catalogHasChoices") || squeezedArguments.contains("chooserMCPCatalogHasChoices")
-        }
-        #expect(catalogArgument != nil, "the body has no .onChange keyed on the catalog having choices")
-        if let catalogArgument {
-            if !Self.squeezed(catalogArgument).contains("chooserMCPCatalogHasChoices") {
-                #expect(Self.has(body, "let catalogHasChoices = workspace.chooserMCPCatalogHasChoices()"))
-            }
-            let closure = Self.trailingClosure(of: ".onChange(", arguments: catalogArgument, in: body)
-            #expect(closure?.contains("resetMCPDraft()") == true, "the catalog .onChange must rebuild the draft")
-        }
+        #expect(Self.has(body, "let catalog = currentCatalogStatus"))
+        let closure = try #require(
+            Self.trailingClosure(of: ".onChange(", arguments: "of: catalog", in: body),
+            "the body has no .onChange(of: catalog) handler"
+        )
+        #expect(closure.contains("resetMCPDraft()"), "the catalog .onChange must rebuild the draft")
+        #expect(!body.contains("catalogHasChoices"))
 
-        let section = try #require(S.bracedBody(after: "func mcpSection(", in: sheet)?.body, "the mcpSection body could not be isolated")
-        try #require(section.contains("DisclosureGroup("), "positive control: the mcpSection body renders the disclosure")
-        #expect(Self.has(section, "let layout = NewPaneSheetModel.mcpLayout("))
-        let layoutCalls = S.balancedArguments(of: "NewPaneSheetModel.mcpLayout(", in: section).map(Self.squeezed)
-        #expect(layoutCalls.count == 1, "mcpSection must call NewPaneSheetModel.mcpLayout exactly once")
-        let layoutArguments = try #require(layoutCalls.first, "mcpSection does not call NewPaneSheetModel.mcpLayout")
-        #expect(layoutArguments.contains("catalogHasChoices:workspace.chooserMCPCatalogHasChoices()"))
-        #expect(!layoutArguments.contains("model.mcpChoices"))
-        #expect(!layoutArguments.contains("model.selection"))
-        #expect(!layoutArguments.contains("currentProject"))
+        let status = try #require(S.bracedBody(after: "var currentCatalogStatus", in: sheet)?.body, "the sheet has no currentCatalogStatus")
+        #expect(Self.has(
+            status,
+            "NewPaneMCPCatalogStatus(hasChoices: workspace.chooserMCPCatalogHasChoices(), isUnavailable: workspace.sessionMCPCatalogIsUnavailable())"
+        ))
     }
 
-    // MARK: - S17 the whole disclosure label toggles the MCP section
+    // MARK: - S19 the MCP row
 
-    /// **S17 (finding 17).** Clicking anywhere on the "MCP Servers" label
-    /// row, not only the chevron, opens and closes the section. The label
-    /// widens to the full row, takes that row as its hit area, then toggles
-    /// `isMCPExpanded` on tap, in that order (a `contentShape` before the
-    /// widening frame, or a tap gesture before either, leaves the hit area
-    /// the text's own width). It stays a plain gesture, not a `Button` or
-    /// `Toggle`, which S7 forbids in the label. Expected spelling:
+    /// **S19 (MCP modal plan N2, P4 wiring; carries S7's always-rendered
+    /// clause).** The MCP Servers section is replaced by one row,
+    /// `mcpButtonRow`, called once from the body outside any
+    /// `if`/`else`/`switch`. The row takes its state from
+    /// `model.mcpButtonState` for the body's projects, the effective
+    /// workstream and the body's catalog status; the `MCP Servers…` button
+    /// opens the picker and is disabled exactly when that state is not
+    /// enabled, with the state's text as its accessibility value; the row
+    /// draws the state's text (summary or reason) limited to two lines.
+    /// Nothing of the inline section survives in the sheet.
     ///
-    ///     } label: {
-    ///         Text("MCP Servers")
-    ///             .font(.headline)
-    ///             .frame(maxWidth: .infinity, alignment: .leading)
-    ///             .contentShape(Rectangle())
-    ///             .onTapGesture { isMCPExpanded.toggle() }
-    ///     }
-    ///
-    /// Production edit that makes this fail: leave the label as
-    /// `Text("MCP Servers").font(.headline)`, drop the `.onTapGesture` or
-    /// its `isMCPExpanded.toggle()`, drop `.contentShape(` or the
-    /// `maxWidth: .infinity` frame, or put them in the wrong order.
-    @Test func mcpDisclosureLabelTogglesOnTap() throws {
+    /// Production edit that makes this fail: wrap the row's call in an
+    /// `if`, keep the inline checklist or the `DisclosureGroup`, enable the
+    /// button regardless of the state, compute the state from anything but
+    /// the body's `projects`, `effectiveSelection` and `catalog`, draw the
+    /// text without `.lineLimit(2)`, or open the picker from anything but
+    /// `presentMCPEditor()`.
+    @Test func mcpButtonRowAlwaysRenderedWithStateDrivenButton() throws {
         let sheet = try Self.sheet()
-        let section = try #require(S.bracedBody(after: "func mcpSection(", in: sheet)?.body, "the mcpSection body could not be isolated")
-        let content = try #require(S.bracedBody(after: "DisclosureGroup(", in: section), "the disclosure content could not be isolated")
-        try #require(content.body.contains("SessionMCPServerChecklist("), "positive control: the content block renders the checklist")
-        let label = try #require(S.bracedBody(after: "label:", in: content.remainder)?.body, "the disclosure label could not be isolated")
-        try #require(Self.has(label, #"Text("MCP Servers")"#), "positive control: the label block shows the section title")
+        let row = try Self.mcpRow(sheet)
+        let body = try Self.sheetBody(sheet)
+        #expect(Self.has(body, "mcpButtonRow(projects: projects, catalog: catalog)"))
+        #expect(
+            Self.conditionalPlacements(of: "mcpButtonRow(", in: body) == [false],
+            "the body must call mcpButtonRow exactly once, outside any if/else/switch block"
+        )
 
-        let tap = S.bracedBody(after: ".onTapGesture", in: label)?.body
-        #expect(tap != nil, "the label has no .onTapGesture")
-        #expect(tap.map { Self.has($0, "isMCPExpanded.toggle()") } == true, "the label's tap must toggle isMCPExpanded")
-        #expect(Self.has(label, ".contentShape("))
-        #expect(Self.has(label, "maxWidth: .infinity"))
-        let width = Self.squeezedOffset(of: "maxWidth: .infinity", in: label)
-        let shape = Self.squeezedOffset(of: ".contentShape(", in: label)
-        let gesture = Self.squeezedOffset(of: ".onTapGesture", in: label)
-        if let width, let shape, let gesture {
-            #expect(width < shape && shape < gesture, "the order must be the full-width frame, the content shape, then the tap gesture")
+        #expect(Self.has(row, "let state = model.mcpButtonState(projects: projects, workstreamID: effectiveSelection, catalog: catalog)"))
+        #expect(Self.has(row, #"Button("MCP Servers…") { presentMCPEditor() }"#))
+        let chain = try #require(Self.modifiers(after: #"Button("MCP Servers…")"#, in: row), "the MCP Servers… button has no action block")
+        #expect(chain.contains(".disabled(!state.isEnabled)"))
+        #expect(chain.contains(".accessibilityValue(Text(state.text))"))
+        let drawn = Self.squeezed(row).replacingOccurrences(of: ".accessibilityValue(Text(state.text))", with: "")
+        let textChain = try #require(Self.modifierChain(after: "Text(state.text)", in: drawn), "the row does not draw Text(state.text)")
+        #expect(textChain.contains(".lineLimit(2)"))
+
+        for token in [
+            "SessionMCPServerChecklist(", "DisclosureGroup(", "isMCPExpanded", "mcpContentHeight", "mcpLayout",
+            "Button(\"Reset to Inherited\")", "showsSessionMCPServers", "\"Use Inherited Servers\"",
+        ] {
+            #expect(!sheet.contains(token), "the New Pane sheet must not contain \(token)")
         }
-        #expect(!label.contains("Button("))
-        #expect(!label.contains("Toggle("))
     }
 
-    // MARK: - S18 the MCP section takes only its ideal height
+    // MARK: - S20 the picker's presentation and commit
 
-    /// **S18 (finding 13 reopened, safety property S13).** The
-    /// `DisclosureGroup` that `mcpSection` returns is fixed to its ideal
-    /// height, so it never takes flexible height from the content stack
-    /// (empty space above and below "MCP Servers") and the project list
-    /// stays the only child that grows. The modifier goes on the
-    /// disclosure itself, right after its `label:` block, so every caller
-    /// gets it. Expected spelling:
+    /// **S20 (MCP modal plan N1, N7, N20, N21, N22; P1, P5, P9).** The New
+    /// Pane sheet presents the picker with its one `.sheet(item:
+    /// $mcpEditor)`, passing the route's seed, the model's refusal for the
+    /// seed's context, and an `onDone` that commits for the seed's
+    /// context. `presentMCPEditor()` opens at most one picker and none
+    /// after a successful Open, reading the registry and catalog fresh;
+    /// each route has a fresh `id`, so a reopened picker rebuilds its copy.
+    /// `commitMCPEdit` re-validates with fresh reads and clears the Open
+    /// error only when the commit was accepted.
     ///
-    ///     } label: {
-    ///         ...
-    ///     }
-    ///     .fixedSize(horizontal: false, vertical: true)
-    ///
-    /// Production edit that makes this fail: leave the disclosure without
-    /// `.fixedSize(horizontal: false, vertical: true)`, fix it horizontally
-    /// too (`.fixedSize()`), or move the modifier into the label block.
-    @Test func mcpSectionTakesOnlyItsIdealHeight() throws {
+    /// Production edit that makes this fail: present the picker from
+    /// `ConsoleRootView` or a second `.sheet`, commit for the sheet's
+    /// current context instead of `route.seed.context`, commit with the
+    /// body pass's captured values instead of fresh reads, drop the
+    /// `hasOpened`/`mcpEditor` guard, reuse one route id, or clear
+    /// `openError` on a refused commit.
+    @Test func mcpPickerPresentedFromTheSheetAndCommittedThroughTheModel() throws {
         let sheet = try Self.sheet()
-        let section = try #require(S.bracedBody(after: "func mcpSection(", in: sheet)?.body, "the mcpSection body could not be isolated")
-        let content = try #require(S.bracedBody(after: "DisclosureGroup(", in: section), "the disclosure content could not be isolated")
-        try #require(content.body.contains("SessionMCPServerChecklist("), "positive control: the content block renders the checklist")
-        let label = try #require(S.bracedBody(after: "label:", in: content.remainder), "the disclosure label could not be isolated")
-        try #require(Self.has(label.body, #"Text("MCP Servers")"#), "positive control: the label block shows the section title")
+        let body = try Self.sheetBody(sheet)
+        #expect(S.tokenOffsets(".sheet(", in: sheet).count == 1, "the New Pane sheet must present exactly one sheet")
+        #expect(Self.has(sheet, "@State private var mcpEditor: MCPEditorRoute?"))
+        let presentation = try #require(
+            Self.trailingClosure(of: ".sheet(", arguments: "item: $mcpEditor", in: body),
+            "the body does not present .sheet(item: $mcpEditor)"
+        )
+        #expect(presentation.contains("NewPaneMCPServersSheet("))
+        #expect(Self.has(presentation, "seed: route.seed"))
+        #expect(Self.has(presentation, "blockingMessage: model.mcpEditRefusal(for: route.seed.context,"))
+        #expect(Self.has(presentation, "commitMCPEdit(draft, choices: choices, for: route.seed.context)"))
 
-        let chain = try #require(Self.modifierChain(after: "label:", in: label.remainder), "the label: keyword was not found after removing the label block")
-        #expect(chain.contains(".fixedSize(horizontal:false,vertical:true)"), "the disclosure must carry .fixedSize(horizontal: false, vertical: true)")
+        let present = try #require(S.bracedBody(after: "func presentMCPEditor()", in: sheet)?.body, "the sheet has no presentMCPEditor()")
+        #expect(Self.squeezed(present).hasPrefix("guard!hasOpened,mcpEditor==nilelse{return}"), "presentMCPEditor must start with the hasOpened and mcpEditor guard")
+        #expect(Self.has(present, "workspace.registry.projectsInDisplayOrder"))
+        #expect(Self.has(present, "model.mcpEditorSeed("))
+        #expect(Self.has(present, "catalog: currentCatalogStatus"))
+        #expect(Self.has(present, "mcpEditor = MCPEditorRoute("))
+
+        let commit = try #require(S.bracedBody(after: "func commitMCPEdit(", in: sheet)?.body, "the sheet has no commitMCPEdit(_:choices:for:)")
+        #expect(Self.has(commit, "model.commitMCPEdit("))
+        #expect(Self.has(commit, "workspace.registry.projectsInDisplayOrder"))
+        #expect(Self.has(commit, "workstreamID: effectiveSelection"))
+        #expect(Self.has(commit, "catalog: currentCatalogStatus"))
+        #expect(Self.squeezed(commit).contains("ifrefusal==nil{openError=nil}"), "openError must be cleared only for an accepted commit")
+        #expect(Self.squeezed(commit).components(separatedBy: "openError=nil").count - 1 == 1, "commitMCPEdit clears openError in one place only")
+
+        let route = try #require(S.bracedBody(after: "struct MCPEditorRoute", in: sheet)?.body, "the sheet has no MCPEditorRoute")
+        #expect(Self.has(route, "let id = UUID()"))
+    }
+
+    // MARK: - S21 the picker edits a copy and persists nothing
+
+    /// **S21 (MCP modal plan N4-N8, N20; P2, P3, P5, P8).** The picker in
+    /// `UI/NewPaneMCPServersSheet.swift` edits its own `@State` copy seeded
+    /// from the route's seed, and binds the shared checklist to that copy.
+    /// Cancel only dismisses (Esc); Done (Return) hands the copy to
+    /// `onDone` and dismisses only when it was accepted, else shows the
+    /// refusal; Done is disabled while a refusal is showing, and the
+    /// refusal is drawn. The picker persists nothing, opens no pane,
+    /// presents no sheet, offers no Reload, and uses no `List(selection:)`.
+    ///
+    /// Production edit that makes this fail: bind the checklist to the
+    /// parent's draft, seed the copy from anything but the seed, save on
+    /// Cancel, dismiss before or regardless of `onDone`'s answer, drop
+    /// `.disabled(blockingMessage != nil)` from Done, stop drawing the
+    /// refusal, persist or open a pane from the picker, or present a sheet
+    /// from it.
+    @Test func mcpPickerEditsACopyAndPersistsNothing() throws {
+        let picker = try Self.picker()
+        #expect(Self.has(picker, "@State private var draft: SessionMCPSelectionDraft"))
+        #expect(Self.has(picker, "_draft = State(initialValue: seed.draft)"))
+        #expect(Self.has(picker, "_choices = State(initialValue: seed.choices)"))
+        let pickerBody = try #require(S.bracedBody(after: "var body: some View", in: picker)?.body, "the picker body could not be isolated")
+        let checklist = try #require(
+            S.balancedArguments(of: "SessionMCPServerChecklist(", in: pickerBody).first,
+            "the picker body does not render SessionMCPServerChecklist"
+        )
+        #expect(Self.squeezed(checklist).hasPrefix("choices:choices,draft:$draft,catalogUnavailable:"))
+
+        let cancel = try #require(S.bracedBody(after: "Button(\"Cancel\")", in: pickerBody)?.body, "the picker has no Cancel button")
+        #expect(Self.squeezed(cancel) == "dismiss()")
+        let cancelChain = try #require(Self.modifiers(after: "Button(\"Cancel\")", in: pickerBody))
+        #expect(cancelChain.contains(".keyboardShortcut(.cancelAction)"))
+
+        let done = try #require(S.bracedBody(after: "Button(\"Done\")", in: pickerBody)?.body, "the picker has no Done button")
+        let call = Self.squeezedOffset(of: "onDone(draft, choices)", in: done)
+        let dismissal = Self.squeezedOffset(of: "dismiss()", in: done)
+        #expect(call != nil)
+        #expect(dismissal != nil)
+        if let call, let dismissal {
+            #expect(call < dismissal, "Done must dismiss only after onDone has answered")
+        }
+        #expect(Self.squeezed(done).contains("else{dismiss()}"), "Done must dismiss only when onDone accepted the copy")
+        #expect(Self.has(done, "doneRefusal = refusal"))
+        let doneChain = try #require(Self.modifiers(after: "Button(\"Done\")", in: pickerBody))
+        #expect(doneChain.contains(".keyboardShortcut(.defaultAction)"))
+        #expect(doneChain.contains(".disabled(blockingMessage!=nil)"))
+        #expect(Self.squeezed(pickerBody).contains("ifletmessage=blockingMessage??doneRefusal{Text(message)"), "the picker must draw the refusal")
+
+        for token in [
+            "applySessionMCPSelection", "openPaneFromWorkstreamChooser", "openAPIChatFromWorkstreamChooser",
+            "openPane(", ".sheet(", "Reload MCP Servers", "List(selection:",
+        ] {
+            #expect(!picker.contains(token), "the MCP picker must not contain \(token)")
+        }
     }
 }

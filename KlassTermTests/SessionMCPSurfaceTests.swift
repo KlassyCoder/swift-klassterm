@@ -579,9 +579,12 @@ struct SessionMCPSurfaceTests {
 
     /// V2 review finding 3. Truncate either rendered definition ID, or make
     /// a picker or Settings control announce only the shared server name.
-    /// The chooser half reads the New Pane sheet's `mcpSection(projects:)`,
-    /// whose checklist is bound to the sheet model's choices and draft;
-    /// binding it to anything else also fails this test.
+    /// The chooser half reads the New Pane MCP picker
+    /// (`NewPaneMCPServersSheet`), whose checklist is bound to its own copy
+    /// of the choices and draft, seeded from the sheet model through the
+    /// route's seed; the New Pane sheet still rebuilds those choices in
+    /// `resetMCPDraft()`. Binding the picker's checklist to anything else,
+    /// or seeding the copy from anything but the seed, also fails this test.
     @Test func duplicateDefinitionLabelsAreRenderedAndSpokenInBothPickersAndSettings() throws {
         let sample = "if let definitionIDLabel = row.definitionIDLabel { Text(verbatim: definitionIDLabel) }"
         try #require(rendersFullDefinitionID(model: "row", in: sample))
@@ -591,11 +594,14 @@ struct SessionMCPSurfaceTests {
         try #require(declaration("SessionMCPServerChecklist", in: "struct MisnamedChecklist: View {}") == nil)
         try #require(checklistToggle(in: "var body: some View { ForEach(choices) { _ in Text(\"Unwired\") } }") == nil)
 
+        let picker = try source("NewPaneMCPServersSheet.swift", declaring: "NewPaneMCPServersSheet")
+        let pickerBody = try #require(S.bracedBody(after: "var body: some View", in: picker))
+        let pickerCall = try #require(S.balancedArguments(of: "SessionMCPServerChecklist(", in: pickerBody.body).first)
+        try #require(compact(pickerCall).contains("choices:choices,draft:$draft"))
+        try #require(compact(picker).contains("State(initialValue:seed.choices)"))
+        try #require(compact(picker).contains("State(initialValue:seed.draft)"))
         let chooser = try source("ProjectChooserSheet.swift", declaring: "ProjectChooserSheet")
-        let chooserControls = try #require(S.bracedBody(after: "func mcpSection(projects:", in: chooser))
         let reset = try #require(S.bracedBody(after: "func resetMCPDraft()", in: chooser))
-        let chooserCall = try #require(S.balancedArguments(of: "SessionMCPServerChecklist(", in: chooserControls.body).first)
-        try #require(compact(chooserCall).contains("choices:model.mcpChoices,draft:$model.mcpDraft"))
         try #require(reset.body.contains("workspace.chooserMCPServerChoices("))
 
         let editor = try source("SessionMCPServersEditorSheet.swift", declaring: "SessionMCPServersEditorSheet")
