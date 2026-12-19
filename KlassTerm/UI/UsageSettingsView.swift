@@ -49,7 +49,7 @@ struct UsageSettingsView: View {
                     .foregroundStyle(.secondary)
 
                 if settings.storedValuesWereInvalid {
-                    Text("A saved threshold could not be read, so its default is in use. Change a threshold or restore the defaults to replace it.")
+                    Text("Some saved thresholds could not be used, so defaults are in use in their place. Change a threshold or restore the defaults to replace them.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
