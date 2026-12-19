@@ -32,6 +32,44 @@ nonisolated enum NewPaneMCPLayout: Equatable, Sendable {
     case compact(String)
 }
 
+/// The KlassTerm MCP catalog as the New Pane sheet sees it: it has servers
+/// to choose, it is empty, or it could not be loaded. Unavailable wins over
+/// a stale `hasChoices`.
+nonisolated enum NewPaneMCPCatalogStatus: Equatable, Sendable {
+    case hasChoices
+    case empty
+    case unavailable
+
+    // Test-first stub: always `.hasChoices`; the implementer replaces it.
+    init(hasChoices: Bool, isUnavailable: Bool) {
+        self = .hasChoices
+    }
+}
+
+/// What the New Pane sheet's `MCP Servers…` button shows: enabled with a
+/// summary of the selection, disabled with the reason, or failed (the
+/// catalog could not be loaded; drawn red) with the reason.
+nonisolated enum NewPaneMCPButtonState: Equatable, Sendable {
+    case enabled(summary: String)
+    case disabled(reason: String)
+    case failed(reason: String)
+
+    // Test-first stub: never enabled; the implementer replaces it.
+    var isEnabled: Bool { false }
+
+    /// The summary or the reason. Test-first stub sentinel; the implementer
+    /// replaces it.
+    var text: String { "STUB" }
+}
+
+/// What the MCP picker modal is opened with: the context the draft was
+/// built for, a copy of the draft, and the choices from the last rebuild.
+nonisolated struct NewPaneMCPEditorSeed: Equatable, Sendable {
+    let context: NewPaneMCPDraftContext
+    let draft: SessionMCPSelectionDraft
+    let choices: [SessionMCPServerChoice]
+}
+
 /// Everything Open needs, captured from one consistent model state.
 nonisolated struct NewPaneOpenRequest: Equatable, Sendable {
     let project: ProjectRecord
@@ -237,6 +275,72 @@ nonisolated struct NewPaneSheetModel: Equatable, Sendable {
               let context = requiredDraftContext(projects: projects, workstreamID: workstreamID)
         else { return false }
         return draftContext == context
+    }
+
+    // MARK: - MCP picker modal (test-first stubs; the implementer replaces
+    // every body below)
+
+    /// The refusal shown when the (project, workstream) the picker was
+    /// opened for is no longer the current one.
+    static let contextChangedMessage: String = "STUB"
+
+    /// "Inherited", "None", "1 selected" or "N selected".
+    static func selectionSummary(_ selection: PaneMCPSelection) -> String {
+        "STUB"
+    }
+
+    /// Whether the picker's Reset to Inherited is enabled for its copy.
+    static func canResetToInherited(
+        draft: SessionMCPSelectionDraft,
+        catalogUnavailable: Bool,
+        isBlocked: Bool
+    ) -> Bool {
+        false
+    }
+
+    /// The `MCP Servers…` button's state. Precedence: a pane type without a
+    /// conversation, then an unavailable catalog, then an empty catalog,
+    /// then no workstream, then no current project, then a draft built for
+    /// another context, else enabled with the selection summary.
+    func mcpButtonState(
+        projects: [ProjectRecord],
+        workstreamID: WorkstreamID?,
+        catalog: NewPaneMCPCatalogStatus
+    ) -> NewPaneMCPButtonState {
+        .disabled(reason: "STUB")
+    }
+
+    /// The picker's seed, only while the button is enabled.
+    func mcpEditorSeed(
+        projects: [ProjectRecord],
+        workstreamID: WorkstreamID?,
+        catalog: NewPaneMCPCatalogStatus
+    ) -> NewPaneMCPEditorSeed? {
+        nil
+    }
+
+    /// Why a picker opened for `context` can no longer apply its copy, or
+    /// nil when it can.
+    func mcpEditRefusal(
+        for context: NewPaneMCPDraftContext,
+        projects: [ProjectRecord],
+        workstreamID: WorkstreamID?,
+        catalog: NewPaneMCPCatalogStatus
+    ) -> String? {
+        "STUB"
+    }
+
+    /// Installs the picker's copy under `context` when it is still current;
+    /// otherwise returns the refusal and changes nothing.
+    mutating func commitMCPEdit(
+        _ draft: SessionMCPSelectionDraft,
+        choices: [SessionMCPServerChoice],
+        for context: NewPaneMCPDraftContext,
+        projects: [ProjectRecord],
+        workstreamID: WorkstreamID?,
+        catalog: NewPaneMCPCatalogStatus
+    ) -> String? {
+        "STUB"
     }
 
     /// The request Open sends, or nil when there is no workstream or current

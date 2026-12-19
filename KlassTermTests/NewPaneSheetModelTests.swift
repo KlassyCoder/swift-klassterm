@@ -5,8 +5,9 @@ import Testing
 /// Pins `NewPaneSheetModel`, the New Pane sheet's per-presentation state:
 /// the project filter and its threshold, the project selection and when it
 /// goes stale, the workstream seed and scroll requests, the MCP draft and
-/// the context it was built for, the MCP section's disabled messages, and
-/// the Open request. The model is a pure value with no workspace, so each
+/// the context it was built for, the MCP section's disabled messages, the
+/// `MCP Servers…` button's state and summary, the MCP picker modal's seed,
+/// refusal and commit, and the Open request. The model is a pure value with no workspace, so each
 /// test drives it with fixed project arrays exactly as the sheet's body
 /// passes them.
 ///
@@ -513,28 +514,38 @@ struct NewPaneSheetModelTests {
             == .disabled("Select a project to choose its MCP servers."))
     }
 
-    /// Row M16 (R19). Reset to Inherited is enabled only when it would
-    /// change something the user can see and the catalog can supply it.
+    /// Row M16, rewritten for the MCP picker modal (N8, R19). The picker's
+    /// Reset to Inherited is enabled only when it would change the copy (it
+    /// is not already inherited), the catalog can supply the inherited set,
+    /// and no refusal is showing. The context and Terminal clauses of the
+    /// old instance check moved: the context to `mcpEditRefusal` (M28) and
+    /// `isBlocked`, the Terminal clause to `mcpButtonState` (M25: the modal
+    /// cannot open for Terminal).
     ///
-    /// Production edit that makes this fail: ignore `catalogUnavailable`,
-    /// enable it when the draft is already inherited, enable it for a
-    /// Terminal pane, or skip the `draftContext` comparison (Reset would
-    /// act on a draft built for another workstream).
-    @Test func resetEnablement() throws {
-        var model = NewPaneSheetModel()
-        model.seed(projectID: f.alpha.id, workstreamID: f.w1, in: f.all8)
-        model.installDraft(SessionMCPSelectionDraft(), choices: [], for: f.context(f.alpha, f.w1))
-        #expect(model.canResetToInherited(projects: f.all8, workstreamID: f.w1, catalogUnavailable: false) == true)
+    /// Production edit that makes this fail: ignore `isBlocked` (Reset
+    /// rewrites a copy whose context is gone), ignore `catalogUnavailable`,
+    /// enable it for an inherited draft, or disable it for an explicit
+    /// selection.
+    @Test func resetEnablementInTheEditor() throws {
+        typealias M = NewPaneSheetModel
+        try #require(
+            SessionMCPSelectionDraft().selection == .explicit([]),
+            "premise: the default draft is the explicit empty selection, not inherited"
+        )
+        try #require(
+            M.canResetToInherited(draft: SessionMCPSelectionDraft(), catalogUnavailable: false, isBlocked: false) == true,
+            "positive control: an explicit empty copy can be reset"
+        )
 
-        #expect(model.canResetToInherited(projects: f.all8, workstreamID: f.w1, catalogUnavailable: true) == false)
-        #expect(model.canResetToInherited(projects: f.all8, workstreamID: f.w2, catalogUnavailable: false) == false)
-
-        model.paneType = .cli(.shell)
-        #expect(model.canResetToInherited(projects: f.all8, workstreamID: f.w1, catalogUnavailable: false) == false)
-        model.paneType = .cli(.claude)
-
-        model.installDraft(SessionMCPSelectionDraft(selection: .inherited), choices: [], for: f.context(f.alpha, f.w1))
-        #expect(model.canResetToInherited(projects: f.all8, workstreamID: f.w1, catalogUnavailable: false) == false)
+        let checked = SessionMCPSelectionDraft(selection: .explicit([f.serverID]))
+        #expect(M.canResetToInherited(draft: checked, catalogUnavailable: false, isBlocked: false) == true)
+        #expect(M.canResetToInherited(draft: SessionMCPSelectionDraft(), catalogUnavailable: true, isBlocked: false) == false)
+        #expect(M.canResetToInherited(draft: SessionMCPSelectionDraft(), catalogUnavailable: false, isBlocked: true) == false)
+        #expect(
+            M.canResetToInherited(
+                draft: SessionMCPSelectionDraft(selection: .inherited), catalogUnavailable: false, isBlocked: false
+            ) == false
+        )
     }
 
     /// Row M17 (R4). Installing with no context empties the draft, the
@@ -722,45 +733,367 @@ struct NewPaneSheetModelTests {
         )
     }
 
-    // MARK: - Amendment 3 rows
+    // MARK: - MCP picker modal rows
 
-    /// Row M24 (R12, R19, R54; Amendment 3, finding 14). The MCP layout
-    /// depends only on the pane type and the catalog. Precedence: API Chat,
-    /// then an unavailable catalog (even with a stale `catalogHasChoices`
-    /// of true), then an empty catalog, else the fixed-height box. Terminal
-    /// does not change the empty-catalog message, so Claude Code <->
-    /// Terminal leaves the compact section alone. Every expected value is a
-    /// literal: the API Chat text is `noConversationMessage(for: .apiChat)`
-    /// as shipped, the unavailable text is
-    /// `PaneMCPSelectionError.catalogUnavailable.message`, and the empty
-    /// text is Amendment 3's, naming Settings' "MCP Servers" tab.
+    // Literals used below, each with its provenance outside the function
+    // under test:
+    // - "Terminal panes do not use session MCP servers." and "API Chat
+    //   panes do not use session MCP servers.": `noConversationMessage`,
+    //   pinned by M15.
+    // - "Could not load the KlassTerm MCP servers.":
+    //   `PaneMCPSelectionError.catalogUnavailable.message`
+    //   (`SessionMCPSelection.swift`).
+    // - "No KlassTerm MCP servers are available. Add or enable one in
+    //   Settings > MCP Servers.": Amendment 3's empty-catalog text,
+    //   formerly pinned by M24.
+    // - "Choose a workstream to set MCP servers." and "Select a project to
+    //   choose its MCP servers.": pinned by M15.
+    // - "The project or workstream changed. Choose MCP servers again." and
+    //   the summaries "Inherited", "None", "N selected": this run's plan
+    //   (decisions 3 and 6, section 5.2), approved by Corey (Q3).
+
+    private static let terminalMessage = "Terminal panes do not use session MCP servers."
+    private static let apiChatMessage = "API Chat panes do not use session MCP servers."
+    private static let unavailableMessage = "Could not load the KlassTerm MCP servers."
+    private static let emptyMessage =
+        "No KlassTerm MCP servers are available. Add or enable one in Settings > MCP Servers."
+    private static let noWorkstream = "Choose a workstream to set MCP servers."
+    private static let noProject = "Select a project to choose its MCP servers."
+    private static let contextChanged = "The project or workstream changed. Choose MCP servers again."
+
+    /// A second server id, distinct from the fixture's `serverID`.
+    private func secondServerID() throws -> UUID {
+        let id = try #require(UUID(uuidString: "00000000-0000-0000-0000-000000000202"))
+        try #require(id != f.serverID, "premise: the two server ids differ")
+        return id
+    }
+
+    /// Alpha repointed to another folder at the same id (Change Folder):
+    /// no longer the same selection.
+    private func repointedProjects() -> [ProjectRecord] {
+        [ProjectRecord(
+            id: f.alpha.id, folderPath: "/tmp/np/alpha-moved", displayName: "Alpha",
+            addedAt: Date(timeIntervalSince1970: 0)
+        )] + f.all8.dropFirst()
+    }
+
+    /// Alpha renamed at the same id and folder: still the same selection.
+    private func renamedProjects() -> [ProjectRecord] {
+        [ProjectRecord(
+            id: f.alpha.id, folderPath: "/tmp/np/alpha", displayName: "Alpha Two",
+            addedAt: Date(timeIntervalSince1970: 0)
+        )] + f.all8.dropFirst()
+    }
+
+    /// A model with Alpha seeded for w1 and `draft` installed for
+    /// (Alpha, w1) with one choice, after premise checks that the fixture
+    /// really is in that state.
+    private func alphaModel(draft: SessionMCPSelectionDraft, choices: [SessionMCPServerChoice]) throws -> NewPaneSheetModel {
+        var model = NewPaneSheetModel()
+        model.seed(projectID: f.alpha.id, workstreamID: f.w1, in: f.all8)
+        model.installDraft(draft, choices: choices, for: f.context(f.alpha, f.w1))
+        try #require(model.draftContext == f.context(f.alpha, f.w1), "premise: the draft is built for (Alpha, w1)")
+        try #require(model.mcpDraft == draft, "premise: the draft is installed")
+        try #require(
+            model.mcpSectionState(projects: f.all8, workstreamID: f.w1) == .enabled,
+            "premise: Alpha is current and Claude Code carries a conversation"
+        )
+        return model
+    }
+
+    /// Row M25 (N2, N3, N30, P4). The button's state, in decision 6's
+    /// order: a pane type without a conversation (Terminal, API Chat), then
+    /// an unavailable catalog (the only `.failed`, drawn red), then an
+    /// empty catalog, then no workstream, then no current project, then a
+    /// draft built for another context, else enabled with the summary. The
+    /// draft is the default explicit empty selection, so the enabled
+    /// summary is "None" (N30).
     ///
-    /// Production edit that makes this fail: always return `.fixedHeight`,
-    /// check the catalog before API Chat (the last row becomes the
-    /// unavailable message), let `catalogHasChoices` win over
-    /// `catalogUnavailable`, give Terminal its own compact message, or
-    /// change `emptyCatalogMessage`.
-    @Test func mcpLayoutPrecedence() {
-        let apiChat = "API Chat panes do not use session MCP servers."
-        let unavailable = "Could not load the KlassTerm MCP servers."
-        let empty = "No KlassTerm MCP servers are available. Add or enable one in Settings > MCP Servers."
+    /// Production edit that makes this fail: check the catalog before the
+    /// type (rows 4 and 5 become the unavailable message, and API Chat goes
+    /// red), check the workstream or project before the catalog (row 8
+    /// becomes the no-workstream message), drop the draft-context step (row
+    /// 11 is enabled), return `.disabled` for the unavailable catalog (row
+    /// 6), treat Codex as conversation-less (row 2), or change any message.
+    @Test func mcpButtonStatePrecedence() throws {
         typealias M = NewPaneSheetModel
+        var model = try alphaModel(draft: SessionMCPSelectionDraft(), choices: [f.choice(f.serverID)])
 
-        #expect(M.mcpLayout(paneType: .cli(.claude), catalogHasChoices: true, catalogUnavailable: false) == .fixedHeight)
-        #expect(M.mcpLayout(paneType: .cli(.codex), catalogHasChoices: true, catalogUnavailable: false) == .fixedHeight)
-        #expect(M.mcpLayout(paneType: .cli(.shell), catalogHasChoices: true, catalogUnavailable: false) == .fixedHeight)
-        #expect(M.mcpLayout(paneType: .apiChat, catalogHasChoices: true, catalogUnavailable: false) == .compact(apiChat))
+        let row1 = model.mcpButtonState(projects: f.all8, workstreamID: f.w1, catalog: .hasChoices)
+        try #require(row1 == .enabled(summary: "None"), "positive control: Claude Code with Alpha and w1 is enabled")
+        #expect(row1.isEnabled == true)
+        #expect(row1.text == "None")
 
-        let claudeEmpty = M.mcpLayout(paneType: .cli(.claude), catalogHasChoices: false, catalogUnavailable: false)
-        let terminalEmpty = M.mcpLayout(paneType: .cli(.shell), catalogHasChoices: false, catalogUnavailable: false)
-        #expect(claudeEmpty == .compact(empty))
-        #expect(terminalEmpty == .compact(empty))
-        #expect(terminalEmpty == claudeEmpty)
+        model.paneType = .cli(.codex)
+        #expect(model.mcpButtonState(projects: f.all8, workstreamID: f.w1, catalog: .hasChoices)
+            == .enabled(summary: "None"))
 
-        #expect(M.mcpLayout(paneType: .cli(.claude), catalogHasChoices: false, catalogUnavailable: true) == .compact(unavailable))
-        #expect(M.mcpLayout(paneType: .cli(.claude), catalogHasChoices: true, catalogUnavailable: true) == .compact(unavailable))
-        #expect(M.mcpLayout(paneType: .apiChat, catalogHasChoices: false, catalogUnavailable: true) == .compact(apiChat))
+        model.paneType = .cli(.shell)
+        let row3 = model.mcpButtonState(projects: f.all8, workstreamID: f.w1, catalog: .hasChoices)
+        #expect(row3 == .disabled(reason: Self.terminalMessage))
+        #expect(row3.isEnabled == false)
+        #expect(row3.text == Self.terminalMessage)
+        #expect(model.mcpButtonState(projects: f.all8, workstreamID: f.w1, catalog: .unavailable)
+            == .disabled(reason: Self.terminalMessage))
 
-        #expect(M.emptyCatalogMessage == empty)
+        model.paneType = .apiChat
+        #expect(model.mcpButtonState(projects: f.all8, workstreamID: f.w1, catalog: .unavailable)
+            == .disabled(reason: Self.apiChatMessage))
+
+        model.paneType = .cli(.claude)
+        let row6 = model.mcpButtonState(projects: f.all8, workstreamID: f.w1, catalog: .unavailable)
+        #expect(row6 == .failed(reason: Self.unavailableMessage))
+        #expect(row6.isEnabled == false)
+        #expect(row6.text == Self.unavailableMessage)
+
+        #expect(model.mcpButtonState(projects: f.all8, workstreamID: f.w1, catalog: .empty)
+            == .disabled(reason: Self.emptyMessage))
+        #expect(model.mcpButtonState(projects: f.all8, workstreamID: nil, catalog: .empty)
+            == .disabled(reason: Self.emptyMessage))
+        #expect(model.mcpButtonState(projects: f.all8, workstreamID: nil, catalog: .hasChoices)
+            == .disabled(reason: Self.noWorkstream))
+
+        let fresh = NewPaneSheetModel()
+        try #require(fresh.currentProject(in: f.all8) == nil, "premise: a fresh model has no current project")
+        #expect(fresh.mcpButtonState(projects: f.all8, workstreamID: f.w1, catalog: .hasChoices)
+            == .disabled(reason: Self.noProject))
+
+        try #require(
+            model.requiredDraftContext(projects: f.all8, workstreamID: f.w2) == f.context(f.alpha, f.w2),
+            "premise: w2 requires a draft built for (Alpha, w2), not the installed one"
+        )
+        #expect(model.mcpButtonState(projects: f.all8, workstreamID: f.w2, catalog: .hasChoices)
+            == .disabled(reason: Self.contextChanged))
+
+        #expect(M.contextChangedMessage == Self.contextChanged)
+        #expect(M.emptyCatalogMessage == Self.emptyMessage)
+    }
+
+    /// Row M26 (Q3, decision 3). The summary strings, then the same
+    /// summary reaching the button through the model (the production
+    /// path), for an inherited draft.
+    ///
+    /// Production edit that makes this fail: summarise `.explicit([])` as
+    /// "0 selected" or "No servers", use `Text` interpolation semantics or
+    /// another format for the count, or build the enabled state's summary
+    /// from anything but `mcpDraft.selection`.
+    @Test func selectionSummaryLiterals() throws {
+        typealias M = NewPaneSheetModel
+        let s2 = try secondServerID()
+        try #require(M.selectionSummary(.inherited) == "Inherited", "positive control: inherited")
+        #expect(M.selectionSummary(.explicit([])) == "None")
+        #expect(M.selectionSummary(.explicit([f.serverID])) == "1 selected")
+        #expect(M.selectionSummary(.explicit([f.serverID, s2])) == "2 selected")
+
+        let model = try alphaModel(draft: SessionMCPSelectionDraft(selection: .inherited), choices: [])
+        #expect(model.mcpButtonState(projects: f.all8, workstreamID: f.w1, catalog: .hasChoices)
+            == .enabled(summary: "Inherited"))
+    }
+
+    /// Row M27 (N1, P4). The picker gets a seed (the draft's context, the
+    /// draft and the choices from the last rebuild) exactly when the button
+    /// is enabled, and nil in every disabled state.
+    ///
+    /// Production edit that makes this fail: return a seed whenever
+    /// `draftContext` is set (ignoring the button state), seed with
+    /// `requiredDraftContext` instead of `draftContext`, seed with fresh
+    /// choices rather than `mcpChoices`, or ignore the catalog.
+    @Test func editorSeedOnlyWhileTheButtonIsEnabled() throws {
+        let d = SessionMCPSelectionDraft(selection: .explicit([f.serverID]))
+        var model = try alphaModel(draft: d, choices: [f.choice(f.serverID)])
+        let expected = NewPaneMCPEditorSeed(
+            context: NewPaneMCPDraftContext(projectID: f.alpha.id, folderPath: "/tmp/np/alpha", workstreamID: f.w1),
+            draft: d,
+            choices: [f.choice(f.serverID)]
+        )
+        try #require(
+            model.mcpEditorSeed(projects: f.all8, workstreamID: f.w1, catalog: .hasChoices) == expected,
+            "positive control: the enabled button seeds the picker with the installed draft"
+        )
+
+        #expect(model.mcpEditorSeed(projects: f.all8, workstreamID: f.w2, catalog: .hasChoices) == nil)
+        #expect(model.mcpEditorSeed(projects: f.all8, workstreamID: f.w1, catalog: .empty) == nil)
+        #expect(model.mcpEditorSeed(projects: f.all8, workstreamID: f.w1, catalog: .unavailable) == nil)
+        let repointed = repointedProjects()
+        try #require(model.selectionIsStale(in: repointed), "premise: the repointed array makes the selection stale")
+        #expect(model.mcpEditorSeed(projects: repointed, workstreamID: f.w1, catalog: .hasChoices) == nil)
+
+        model.paneType = .cli(.shell)
+        #expect(model.mcpEditorSeed(projects: f.all8, workstreamID: f.w1, catalog: .hasChoices) == nil)
+        model.paneType = .apiChat
+        #expect(model.mcpEditorSeed(projects: f.all8, workstreamID: f.w1, catalog: .hasChoices) == nil)
+
+        model.paneType = .cli(.claude)
+        #expect(model.mcpEditorSeed(projects: f.all8, workstreamID: f.w1, catalog: .hasChoices) == expected)
+    }
+
+    /// Row M28 (N9-N15, N19). The picker's refusal for a copy opened for
+    /// (Alpha, w1): none while that is still the current context and the
+    /// catalog has choices (a rename keeps it); the context-changed message
+    /// when the workstream moves or the sheet has rebuilt for Beta; the
+    /// catalog's message when it empties or fails; the no-project message
+    /// when Alpha is deleted or repointed. A -> B -> A clears it (N10),
+    /// and a refilled catalog clears it (N19).
+    ///
+    /// Production edit that makes this fail: compare the seed context with
+    /// `draftContext` only (the Beta row passes after the sheet reseeds
+    /// Beta, since the model's own draft then matches), compare by project
+    /// id only (the repointed row passes), ignore the catalog, or compare
+    /// the display name (the rename row refuses).
+    @Test func editRefusalFollowsTheContextAndTheCatalog() throws {
+        var model = try alphaModel(
+            draft: SessionMCPSelectionDraft(selection: .explicit([f.serverID])), choices: [f.choice(f.serverID)]
+        )
+        let c = f.context(f.alpha, f.w1)
+        try #require(
+            model.mcpEditRefusal(for: c, projects: f.all8, workstreamID: f.w1, catalog: .hasChoices) == nil,
+            "positive control: no refusal while (Alpha, w1) is current"
+        )
+
+        let renamed = renamedProjects()
+        try #require(
+            model.currentProject(in: renamed)?.displayName == "Alpha Two",
+            "premise: the renamed Alpha is still the current project"
+        )
+        #expect(model.mcpEditRefusal(for: c, projects: renamed, workstreamID: f.w1, catalog: .hasChoices) == nil)
+
+        #expect(model.mcpEditRefusal(for: c, projects: f.all8, workstreamID: f.w2, catalog: .hasChoices)
+            == Self.contextChanged)
+        #expect(model.mcpEditRefusal(for: c, projects: f.all8, workstreamID: f.w1, catalog: .empty)
+            == Self.emptyMessage)
+        #expect(model.mcpEditRefusal(for: c, projects: f.all8, workstreamID: f.w1, catalog: .unavailable)
+            == Self.unavailableMessage)
+        #expect(model.mcpEditRefusal(for: c, projects: f.all8, workstreamID: f.w1, catalog: .hasChoices) == nil)
+
+        let repointed = repointedProjects()
+        let deleted = Array(f.all8.dropFirst())
+        try #require(model.currentProject(in: repointed) == nil, "premise: the repointed Alpha is not current")
+        try #require(model.currentProject(in: deleted) == nil, "premise: the deleted Alpha is not current")
+        #expect(model.mcpEditRefusal(for: c, projects: repointed, workstreamID: f.w1, catalog: .hasChoices)
+            == Self.noProject)
+        #expect(model.mcpEditRefusal(for: c, projects: deleted, workstreamID: f.w1, catalog: .hasChoices)
+            == Self.noProject)
+
+        model.seed(projectID: f.beta.id, workstreamID: f.w1, in: f.all8)
+        model.installDraft(SessionMCPSelectionDraft(), choices: [], for: f.context(f.beta, f.w1))
+        try #require(
+            model.draftContext == f.context(f.beta, f.w1)
+                && model.requiredDraftContext(projects: f.all8, workstreamID: f.w1) == f.context(f.beta, f.w1),
+            "premise: after the Beta reseed the sheet's own draft is current for (Beta, w1)"
+        )
+        #expect(model.mcpEditRefusal(for: c, projects: f.all8, workstreamID: f.w1, catalog: .hasChoices)
+            == Self.contextChanged)
+
+        model.seed(projectID: f.alpha.id, workstreamID: f.w1, in: f.all8)
+        model.installDraft(SessionMCPSelectionDraft(), choices: [], for: c)
+        #expect(model.mcpEditRefusal(for: c, projects: f.all8, workstreamID: f.w1, catalog: .hasChoices) == nil)
+    }
+
+    /// Row M29 (N4, N5, N20, N23; safety property P1). Done installs the
+    /// picker's copy and its choices only while the copy's context is the
+    /// current one, re-validating with the inputs given (fresh reads in the
+    /// sheet); a refused commit changes nothing, and after the sheet has
+    /// rebuilt for Beta a copy made for Alpha is refused rather than
+    /// relabelled. Open then carries the committed draft.
+    ///
+    /// Production edit that makes this fail: install without checking (the
+    /// w2 and empty-catalog rows overwrite `mcpDraft`), install under
+    /// `requiredDraftContext` instead of the seed's context (the Beta row
+    /// accepts and relabels Alpha's edits as Beta's), or install the draft
+    /// without the choices.
+    @Test func commitInstallsOnlyForTheCurrentContext() throws {
+        let s2 = try secondServerID()
+        var model = try alphaModel(draft: SessionMCPSelectionDraft(), choices: [f.choice(f.serverID)])
+        let c = f.context(f.alpha, f.w1)
+        let edited = SessionMCPSelectionDraft(selection: .explicit([f.serverID]))
+        let refreshed = [f.choice(f.serverID), f.choice(s2)]
+
+        let accepted = model.commitMCPEdit(
+            edited, choices: refreshed, for: c, projects: f.all8, workstreamID: f.w1, catalog: .hasChoices
+        )
+        try #require(accepted == nil, "positive control: a commit for the current context is accepted")
+        #expect(model.mcpDraft == edited)
+        #expect(model.mcpChoices.map(\.id) == [f.serverID, s2])
+        #expect(model.draftContext == c)
+        #expect(model.openRequest(projects: f.all8, workstreamID: f.w1)?.draft == edited)
+
+        // N4: Done with no further edits installs the same draft again.
+        #expect(model.commitMCPEdit(
+            edited, choices: refreshed, for: c, projects: f.all8, workstreamID: f.w1, catalog: .hasChoices
+        ) == nil)
+        #expect(model.mcpDraft == edited)
+
+        let other = SessionMCPSelectionDraft(selection: .explicit([s2]))
+        #expect(model.commitMCPEdit(
+            other, choices: [], for: c, projects: f.all8, workstreamID: f.w2, catalog: .hasChoices
+        ) == Self.contextChanged)
+        #expect(model.mcpDraft == edited)
+        #expect(model.mcpChoices.map(\.id) == [f.serverID, s2])
+        #expect(model.draftContext == c)
+
+        #expect(model.commitMCPEdit(
+            other, choices: [], for: c, projects: f.all8, workstreamID: f.w1, catalog: .empty
+        ) == Self.emptyMessage)
+        #expect(model.mcpDraft == edited)
+        #expect(model.commitMCPEdit(
+            other, choices: [], for: c, projects: f.all8, workstreamID: f.w1, catalog: .unavailable
+        ) == Self.unavailableMessage)
+        #expect(model.mcpDraft == edited)
+
+        model.seed(projectID: f.beta.id, workstreamID: f.w1, in: f.all8)
+        model.installDraft(SessionMCPSelectionDraft(), choices: [], for: f.context(f.beta, f.w1))
+        try #require(model.draftContext == f.context(f.beta, f.w1), "premise: the sheet rebuilt for (Beta, w1)")
+        #expect(model.commitMCPEdit(
+            other, choices: [f.choice(s2)], for: c, projects: f.all8, workstreamID: f.w1, catalog: .hasChoices
+        ) == Self.contextChanged)
+        #expect(model.mcpDraft == SessionMCPSelectionDraft())
+        #expect(model.mcpChoices.isEmpty)
+        #expect(model.draftContext == f.context(f.beta, f.w1))
+    }
+
+    /// Row M30 (N39). The catalog status: unavailable wins over a stale
+    /// `hasChoices`, then choices, else empty.
+    ///
+    /// Production edit that makes this fail: let `hasChoices` win over
+    /// `isUnavailable` (the last row becomes `.hasChoices`), or map
+    /// "no choices, loaded" to anything but `.empty`.
+    @Test func catalogStatusPrecedence() throws {
+        try #require(
+            NewPaneMCPCatalogStatus(hasChoices: false, isUnavailable: false) == .empty,
+            "positive control: a loaded catalog with no choices is empty"
+        )
+        #expect(NewPaneMCPCatalogStatus(hasChoices: true, isUnavailable: false) == .hasChoices)
+        #expect(NewPaneMCPCatalogStatus(hasChoices: false, isUnavailable: true) == .unavailable)
+        #expect(NewPaneMCPCatalogStatus(hasChoices: true, isUnavailable: true) == .unavailable)
+    }
+
+    /// Row M31 (N29). A type round trip with two servers checked: Terminal
+    /// and API Chat disable the button with their messages and keep the
+    /// draft, so Codex shows "2 selected" again.
+    ///
+    /// Production edit that makes this fail: reset `mcpDraft` or
+    /// `draftContext` when `paneType` changes, or summarise from anything
+    /// but the kept draft.
+    @Test func typeRoundTripKeepsTheSummary() throws {
+        let s2 = try secondServerID()
+        var model = try alphaModel(
+            draft: SessionMCPSelectionDraft(selection: .explicit([f.serverID, s2])),
+            choices: [f.choice(f.serverID), f.choice(s2)]
+        )
+        try #require(
+            model.mcpButtonState(projects: f.all8, workstreamID: f.w1, catalog: .hasChoices)
+                == .enabled(summary: "2 selected"),
+            "positive control: two checked servers summarise as 2 selected"
+        )
+
+        model.paneType = .cli(.shell)
+        #expect(model.mcpButtonState(projects: f.all8, workstreamID: f.w1, catalog: .hasChoices)
+            == .disabled(reason: Self.terminalMessage))
+        model.paneType = .apiChat
+        #expect(model.mcpButtonState(projects: f.all8, workstreamID: f.w1, catalog: .hasChoices)
+            == .disabled(reason: Self.apiChatMessage))
+        model.paneType = .cli(.codex)
+        #expect(model.mcpButtonState(projects: f.all8, workstreamID: f.w1, catalog: .hasChoices)
+            == .enabled(summary: "2 selected"))
     }
 }
