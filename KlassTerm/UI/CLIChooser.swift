@@ -40,8 +40,8 @@ struct CLIChooser: View {
         self._selection = Binding(
             get: { .cli(selection.wrappedValue) },
             set: { newValue in
-                if let cli = newValue.cli {
-                    selection.wrappedValue = cli
+                if let kind = newValue.cli {
+                    selection.wrappedValue = kind
                 }
             }
         )

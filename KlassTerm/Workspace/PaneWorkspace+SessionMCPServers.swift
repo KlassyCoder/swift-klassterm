@@ -45,12 +45,8 @@ extension PaneWorkspace {
     /// is open, hosts it, and it exists. Both entry points (targeted and
     /// plain) use it; the targeted sheet additionally checks its own target
     /// in `effectiveSelection`.
-    ///
-    /// **STUB (New Pane sheet layout, step 3):** renamed only. The body still
-    /// requires a chooser target, so an untargeted window is refused.
     func isChooserWorkstream(_ workstreamID: WorkstreamID, inWindow windowID: WindowID) -> Bool {
         windows.openWindowIDs.contains(windowID)
-            && presentation(inWindow: windowID).projectChooserTargetWorkstreamID != nil
             && windows.window(hosting: workstreamID) == windowID
             && workstreams.workstreams.contains { $0.id == workstreamID }
     }
