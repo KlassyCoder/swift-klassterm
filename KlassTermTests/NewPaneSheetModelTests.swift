@@ -689,4 +689,36 @@ struct NewPaneSheetModelTests {
         #expect(recapture.selection == NewPaneProjectSelection(projectID: f.alpha.id, folderPath: "/tmp/np/alpha-moved"))
         #expect(recapture.selectionIsStale(in: repointedMatching) == false)
     }
+
+    // MARK: - Amendment 2 rows
+
+    /// Row M23 (R49, R14; Amendment 2, finding 11). The filter "caf"
+    /// matches only Café, so the fallback selects it. Renaming Café to
+    /// "Hotel" at the same id and folder hides it from the filter without
+    /// making it stale: no project is current (no highlight, MCP shows the
+    /// no-project message), but the selection is still valid, so the sheet
+    /// shows no `.staleProject` error.
+    ///
+    /// Production edit that makes this fail: have `selectionIsStale` check
+    /// only visible rows (`return !visibleProjects(projects).contains {`).
+    @Test func filterHidingAValidSelectionIsNotStale() throws {
+        var model = NewPaneSheetModel()
+        #expect(model.setFilterText("caf", projects: f.all8) == true)
+        try #require(model.currentProject(in: f.all8)?.id == f.cafe.id, "positive control: the filter selected Café")
+
+        let hotel = ProjectRecord(
+            id: f.cafe.id, folderPath: "/tmp/np/h-folder", displayName: "Hotel", addedAt: Date(timeIntervalSince1970: 0)
+        )
+        let renamed = [f.alpha, f.beta, hotel, f.docs, f.emile, f.gamma, f.omega, f.zeta]
+        try #require(hotel.folderPath == "/tmp/np/h-folder", "premise: the renamed project keeps Café's folder")
+        try #require(renamed.count == 8, "premise: eight projects, so the filter is active")
+        try #require(model.visibleProjects(renamed).isEmpty, "premise: the filter hides the renamed project")
+
+        #expect(model.currentProject(in: renamed) == nil)
+        #expect(model.selectionIsStale(in: renamed) == false)
+        #expect(
+            model.mcpSectionState(projects: renamed, workstreamID: f.w1)
+                == .disabled("Select a project to choose its MCP servers.")
+        )
+    }
 }

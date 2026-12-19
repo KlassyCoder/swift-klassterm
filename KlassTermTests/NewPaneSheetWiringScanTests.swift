@@ -232,15 +232,21 @@ struct NewPaneSheetWiringScanTests {
     /// disclosure, and its two initialisers choose whether API Chat is
     /// offered.
     ///
+    /// The disclosure pin (Amendment 2, finding 12) covers the whole
+    /// condition and the block's first view, so an extra clause such as
+    /// `, selection.cli != .codex` cannot hide the disclosure unnoticed.
+    ///
     /// Production edit that makes this fail: keep `ForEach(CLIKind.allCases`
-    /// in the body, or leave `includesAPIChat = false` in `init(paneType:)`.
+    /// in the body, leave `includesAPIChat = false` in `init(paneType:)`,
+    /// add any condition to the disclosure `if let`, or render something
+    /// other than `Text(disclosure)`.
     @Test func cliChooserOffersOptionsAndDisclosure() throws {
         let chooser = try Self.strippedSource(Self.chooserPath)
         try #require(chooser.contains("struct CLIChooser: View"), "positive control: the CLIChooser source was not read")
         #expect(Self.has(chooser, "ForEach(NewPaneType.options(includingAPIChat: includesAPIChat)"))
         #expect(Self.has(chooser, ".pickerStyle(.segmented)"))
         #expect(Self.has(chooser, ".labelsHidden()"))
-        #expect(Self.has(chooser, "if let disclosure = selection.hookTrustDisclosure"))
+        #expect(Self.has(chooser, "if let disclosure = selection.hookTrustDisclosure { Text(disclosure)"))
 
         try #require(Self.has(chooser, "init(selection: Binding<CLIKind>)"), "the CLI-only initialiser is missing")
         let cliOnly = try #require(S.bracedBody(after: "init(selection:", in: chooser)?.body)
@@ -257,18 +263,34 @@ struct NewPaneSheetWiringScanTests {
     /// list scrolls only when `model.scrollRequest` changes, synchronously.
     /// The empty-registry state offers Add Folder.
     ///
+    /// The highlight follows the current project, not the snapshot
+    /// (Amendment 2, finding 2, row R15): a repointed project keeps its id,
+    /// so a snapshot getter would keep the row highlighted while the sheet
+    /// reports it stale, and a click on it would never reach the setter.
+    ///
     /// Production edit that makes this fail: bind the list's selection
-    /// straight to state without `chooseProject`, key the scroll on the
-    /// selection (so a click scrolls), drop `initial: true`, add a
-    /// `DispatchQueue`/`Task` hop, or open from `primaryAction` without
-    /// `model.isPrimaryAction(on:)`.
+    /// straight to state without `chooseProject`, bind the selection getter
+    /// to the snapshot (`model.selection`) instead of the current project,
+    /// key the scroll on the selection (so a click scrolls), drop
+    /// `initial: true`, add a `DispatchQueue`/`Task` hop, or open from
+    /// `primaryAction` without `model.isPrimaryAction(on:)`.
     @Test func projectListSelectionScrollAndDoubleClick() throws {
         let sheet = try Self.sheet()
         #expect(sheet.contains("func projectList("))
         let list = try #require(S.bracedBody(after: "func projectList(", in: sheet)?.body, "the projectList body could not be isolated")
         try #require(!list.isEmpty, "premise: the projectList body is empty")
         #expect(Self.has(list, "ScrollViewReader { proxy in"))
-        #expect(Self.has(list, "List(selection: Binding(get: { model.selection?.projectID }, set: { chooseProject($0) }))"))
+        let listArguments = try #require(S.balancedArguments(of: "List(", in: list).first, "the project list has no List( call")
+        let arguments = Self.squeezed(listArguments)
+        try #require(arguments.hasPrefix("selection:"), "the List is not selection-driven")
+        let getStart = try #require(arguments.range(of: "get:"), "the List selection binding has no getter")
+        let setStart = try #require(arguments.range(of: ",set:"), "the List selection binding has no setter")
+        try #require(getStart.upperBound <= setStart.lowerBound, "the List selection getter must precede its setter")
+        let getter = String(arguments[getStart.upperBound..<setStart.lowerBound])
+        let setter = String(arguments[setStart.upperBound...])
+        #expect(getter.contains("model.currentProject(in:"))
+        #expect(!getter.contains("model.selection"))
+        #expect(setter.contains("chooseProject($0)"))
         #expect(Self.has(list, "ForEach(model.visibleProjects(projects))"))
         let contextMenus = S.balancedArguments(of: ".contextMenu(", in: list).map(Self.squeezed)
         #expect(contextMenus.contains { arguments in
@@ -292,11 +314,15 @@ struct NewPaneSheetWiringScanTests {
     // MARK: - S6 filter field
 
     /// **S6.** The filter field appears only at the model's threshold, has
-    /// its own accessible name, and routes edits through `applyFilter`.
+    /// its own accessible name, and routes edits through `applyFilter`. A
+    /// filter that matches nothing shows the no-match line instead of an
+    /// empty list (Amendment 2, finding 8).
     ///
     /// Production edit that makes this fail: show the field
     /// unconditionally, drop its `.accessibilityLabel("Filter projects")`,
-    /// or bind it straight to state so a hidden selection is never moved.
+    /// bind it straight to state so a hidden selection is never moved, or
+    /// remove the `else if model.visibleProjects(projects).isEmpty` branch
+    /// with its `Text(NewPaneSheetModel.noMatchMessage(filter:))`.
     @Test func filterFieldAtThresholdWithAccessibleName() throws {
         let sheet = try Self.sheet()
         let section = try #require(S.bracedBody(after: "func projectSection(", in: sheet)?.body, "the projectSection body could not be isolated")
@@ -307,6 +333,8 @@ struct NewPaneSheetWiringScanTests {
         #expect(Self.has(gated, #".accessibilityLabel("Filter projects")"#))
         #expect(Self.has(gated, "get: { model.filterText }"))
         #expect(Self.has(gated, "set: { applyFilter($0) }"))
+        #expect(Self.has(section, "Text(NewPaneSheetModel.noMatchMessage(filter:"))
+        #expect(Self.has(section, "model.visibleProjects(projects).isEmpty"))
     }
 
     // MARK: - S7 MCP section
@@ -330,14 +358,22 @@ struct NewPaneSheetWiringScanTests {
     /// **S7 (safety properties S8 and S10).** The MCP section is always in
     /// the layout, its content box keeps one height in every state (the
     /// frame wraps the whole state switch, not one branch), and its
-    /// disclosure label holds nothing actionable.
+    /// disclosure label holds nothing actionable. The section starts
+    /// expanded (Amendment 2, finding 8).
     ///
     /// Production edit that makes this fail: wrap `mcpSection(projects:)`
     /// in an `if`, put the `.frame(height: Self.mcpContentHeight, ...)` on
-    /// one branch only, or move "Reset to Inherited" into `label:`.
+    /// one branch only, move "Reset to Inherited" into `label:`, or start
+    /// the section collapsed (`@State private var isMCPExpanded = false`).
     @Test func mcpSectionAlwaysRenderedFixedHeightNothingActionableInLabel() throws {
         let sheet = try Self.sheet()
         #expect(sheet.contains("func mcpSection("))
+        let squeezedSheet = Self.squeezed(sheet)
+        #expect(
+            squeezedSheet.contains("@StateprivatevarisMCPExpanded=true")
+                || squeezedSheet.contains("@StateprivatevarisMCPExpanded:Bool=true"),
+            "the MCP section must start expanded"
+        )
         let section = try #require(S.bracedBody(after: "func mcpSection(", in: sheet)?.body, "the mcpSection body could not be isolated")
         #expect(Self.has(section, "DisclosureGroup(isExpanded: $isMCPExpanded)"))
         let content = try #require(S.bracedBody(after: "DisclosureGroup(", in: section), "the disclosure content could not be isolated")
@@ -391,11 +427,14 @@ struct NewPaneSheetWiringScanTests {
 
     /// **S9.** One Open button, wired to `openSelected()`, is the default
     /// action and is disabled through `canOpen(projects:)`; Cancel dismisses
-    /// on Esc; Close is gone; the sheet is 560x600.
+    /// on Esc; Close is gone; the sheet is 560x600. `canOpen(projects:)`
+    /// refuses whenever `contextError(projects:)` reports a reason
+    /// (Amendment 2, finding 8).
     ///
     /// Production edit that makes this fail: keep a second Open (per row or
     /// targeted-only), drop `.keyboardShortcut(.defaultAction)` or
-    /// `.cancelAction`, or keep `Button("Close")`.
+    /// `.cancelAction`, keep `Button("Close")`, or drop
+    /// `contextError(projects: projects) == nil` from `canOpen(projects:)`.
     @Test func footerShortcutsAndSingleOpen() throws {
         let sheet = try Self.sheet()
         #expect(S.tokenOffsets("Button(\"Open\")", in: sheet).count == 1)
@@ -403,6 +442,9 @@ struct NewPaneSheetWiringScanTests {
         let open = try #require(Self.modifiers(after: "Button(\"Open\")", in: sheet), "the Open button has no action block")
         #expect(open.contains(".keyboardShortcut(.defaultAction)"))
         #expect(open.contains(".disabled(!canOpen(projects:projects))"))
+        let canOpen = try #require(S.bracedBody(after: "func canOpen(projects:", in: sheet)?.body, "the sheet has no canOpen(projects:)")
+        try #require(canOpen.contains("model.openRequest("), "positive control: the canOpen body was isolated")
+        #expect(Self.has(canOpen, "contextError(projects: projects) == nil"))
         #expect(Self.has(sheet, "Button(\"Cancel\") { dismiss() }"))
         let cancel = try #require(Self.modifiers(after: "Button(\"Cancel\")", in: sheet), "the sheet has no Cancel button")
         #expect(cancel.contains(".keyboardShortcut(.cancelAction)"))
@@ -419,11 +461,20 @@ struct NewPaneSheetWiringScanTests {
     /// request's draft. The direct workspace verbs are gone from the sheet,
     /// and only the targeted sheet reports a stale workstream.
     ///
+    /// Safety property S12 (Amendment 2, finding 1, rows R47, R47b, R27):
+    /// a presentation inserts at most one pane. `open` and `openSelected()`
+    /// both start with `guard !hasOpened else { return }`; the one write of
+    /// `hasOpened = true` is the statement right before `dismiss()`, after
+    /// the failure block, which never touches the flag, so a failed open
+    /// can be retried.
+    ///
     /// Production edit that makes this fail: call
     /// `workspace.openPane(record:` again on the plain path, pass
     /// `model.mcpDraft` instead of `request.draft`, drop the
-    /// `request.project.id == project.id` check, or make `openSelected()`
-    /// call a workspace verb directly.
+    /// `request.project.id == project.id` check, make `openSelected()`
+    /// call a workspace verb directly, drop the `hasOpened` guard from
+    /// `open` or `openSelected()`, set it before the failure check, or set
+    /// it anywhere else in the sheet.
     @Test func openGoesThroughTheChooserVerbsOnBothPaths() throws {
         let sheet = try Self.sheet()
         let open = try #require(S.bracedBody(after: "func open(project: ProjectRecord,", in: sheet)?.body, "the open body could not be isolated")
@@ -443,6 +494,27 @@ struct NewPaneSheetWiringScanTests {
         #expect(Self.has(selected, "model.currentProject(in:"))
         #expect(Self.has(selected, "open(project: project, workstreamID: workstreamID)"))
         #expect(!selected.contains("workspace.open"))
+
+        // S12: at most one pane per presentation.
+        #expect(Self.has(sheet, "@State private var hasOpened = false"))
+        #expect(Self.squeezed(open).hasPrefix("guard!hasOpenedelse{return}"), "open must start with the hasOpened guard")
+        #expect(Self.squeezed(selected).hasPrefix("guard!hasOpenedelse{return}"), "openSelected() must start with the hasOpened guard")
+        #expect(Self.squeezed(open).contains("hasOpened=truedismiss()"), "hasOpened = true must be the statement right before dismiss()")
+        let trueAssignments = Self.squeezed(sheet).components(separatedBy: "hasOpened=true").count - 1
+        #expect(trueAssignments == 1, "exactly one hasOpened = true in the sheet")
+        let writePattern = try NSRegularExpression(pattern: #"\bhasOpened\s*=(?!=)"#)
+        let writes = writePattern.numberOfMatches(in: sheet, range: NSRange(sheet.startIndex..., in: sheet))
+        #expect(writes == 2, "hasOpened is written only by its declaration and the one success assignment")
+        let failureCheck = Self.squeezedOffset(of: "if case .failure(let error) = result", in: open)
+        let success = Self.squeezedOffset(of: "hasOpened = true", in: open)
+        #expect(failureCheck != nil)
+        #expect(success != nil)
+        if let failureCheck, let success {
+            #expect(failureCheck < success, "hasOpened = true must follow the failure check")
+        }
+        let failure = try #require(S.bracedBody(after: "if case .failure(let error) = result", in: open)?.body, "the open body has no failure block")
+        try #require(failure.contains("openError = error.message"), "positive control: the failure block was isolated")
+        #expect(!failure.contains("hasOpened"))
 
         let contextError = try #require(S.bracedBody(after: "func contextError(projects:", in: sheet)?.body, "the sheet has no contextError(projects:)")
         #expect(Self.has(contextError, "isTargetedWorkstreamChooser ? .staleWorkstream : nil"))
@@ -568,5 +640,37 @@ struct NewPaneSheetWiringScanTests {
         try #require(readme.contains("Session MCP servers"), "positive control: the README's MCP paragraph was read")
         #expect(readme.contains("Reset to Inherited"))
         #expect(!readme.contains("Use Inherited Servers"))
+    }
+
+    // MARK: - S15 Reload only while the section is enabled
+
+    /// **S15 (Amendment 2, finding 6, row R48).** "Reload MCP Servers" is
+    /// shown only while the MCP section is enabled, so after a stale-draft
+    /// refusal a switch to Terminal or API Chat hides it instead of leaving
+    /// a button that discards the kept draft. The condition is the header
+    /// of the brace block that directly encloses the button: the text
+    /// between the previous `{` or `}` and that block's `{`, after its `if`.
+    ///
+    /// Production edit that makes this fail: show Reload on
+    /// `canReloadMCPServers` alone (`if canReloadMCPServers {`).
+    @Test func reloadShownOnlyWhileTheSectionIsEnabled() throws {
+        let sheet = try Self.sheet()
+        let section = try #require(S.bracedBody(after: "func mcpSection(", in: sheet)?.body, "the mcpSection body could not be isolated")
+        let content = try #require(S.bracedBody(after: "DisclosureGroup(", in: section), "the disclosure content could not be isolated")
+        try #require(content.body.contains("SessionMCPServerChecklist("), "positive control: the content block renders the checklist")
+
+        let reload = try #require(content.body.range(of: "Button(\"Reload MCP Servers\")"), "the MCP section has no Reload MCP Servers button")
+        let before = content.body[..<reload.lowerBound]
+        let brace = try #require(before.lastIndex(of: "{"), "the Reload button is not inside a brace block")
+        let header = before[..<brace]
+        let headerStart = header.lastIndex { $0 == "{" || $0 == "}" }.map { header.index(after: $0) } ?? header.startIndex
+        let segment = String(header[headerStart...])
+        let keyword = try #require(segment.range(of: #"\bif\b"#, options: .regularExpression), "the Reload button's enclosing block is not an if")
+        let condition = Self.squeezed(String(segment[keyword.upperBound...]))
+        #expect(condition.contains("canReloadMCPServers"), "positive control: the isolated condition is the Reload condition")
+        #expect(
+            condition.contains("mcpSectionState(") && condition.contains("==.enabled"),
+            "Reload must also require the MCP section to be enabled"
+        )
     }
 }
