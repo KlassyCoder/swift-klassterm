@@ -22,8 +22,8 @@ KlassTerm is a native macOS terminal workspace for Claude Code, Codex, and your 
 KlassTerm requires macOS 14 or later. For an agent pane, install the CLI you want to use, sign in through that CLI, and make sure it runs in your terminal. Shell panes work without either CLI. [Claude Code setup](https://code.claude.com/docs/en/quickstart) · [Codex CLI setup](https://developers.openai.com/codex/cli)
 
 1. Launch KlassTerm and choose **Workstream → New Workstream…** or click the toolbar’s **+** button.
-2. Choose **Pane → New Pane…** (`⌘T`). Select the workstream and choose **Claude Code**, **Codex**, or **Terminal** for the new terminal pane.
-3. Open a registered project or use **Add Folder…** to register a folder, then **Open**. Repeat for the other repositories, worktrees, or shells you want in the workstream.
+2. Choose **Pane → New Pane…** (`⌘T`). Select the workstream and use the **Type** control to choose **Claude Code**, **Codex**, **Terminal**, or **API Chat** for the new pane.
+3. Select a registered project and click **Open** (or double-click the project), or use **Add Folder…** to register and select a folder, then **Open**. Repeat for the other repositories, worktrees, or shells you want in the workstream.
 4. Use **Open Workstream** in the toolbar to return to saved work. In a dormant agent pane, choose **Resume** to continue its saved conversation.
 
 | Shortcut | Action |
