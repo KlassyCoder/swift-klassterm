@@ -3,9 +3,6 @@ import SwiftUI
 /// The New Pane sheet's MCP server picker: edits a copy of the sheet's
 /// draft for one (project, workstream) context and hands it back on Done.
 /// Persists nothing; Open in the New Pane sheet does.
-///
-/// Test-first stub: the real initialiser, storing its arguments, and an
-/// empty body. The implementer replaces it with the picker.
 struct NewPaneMCPServersSheet: View {
     let workspace: PaneWorkspace
     let seed: NewPaneMCPEditorSeed
@@ -14,6 +11,11 @@ struct NewPaneMCPServersSheet: View {
     let blockingMessage: String?
     /// Applies the copy; returns a refusal message, or nil when applied.
     let onDone: (SessionMCPSelectionDraft, [SessionMCPServerChoice]) -> String?
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var draft: SessionMCPSelectionDraft
+    @State private var choices: [SessionMCPServerChoice]
+    @State private var doneRefusal: String?
 
     init(
         workspace: PaneWorkspace,
@@ -27,9 +29,49 @@ struct NewPaneMCPServersSheet: View {
         self.projectName = projectName
         self.blockingMessage = blockingMessage
         self.onDone = onDone
+        _draft = State(initialValue: seed.draft)
+        _choices = State(initialValue: seed.choices)
     }
 
     var body: some View {
-        EmptyView()
+        VStack(alignment: .leading, spacing: 12) {
+            Text("MCP Servers").font(.headline)
+            Text(projectName)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .help(projectName)
+            SessionMCPServerChecklist(choices: choices, draft: $draft, catalogUnavailable: catalogUnavailable)
+            if let message = blockingMessage ?? doneRefusal {
+                Text(message)
+                    .foregroundStyle(.red)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            HStack {
+                Button("Reset to Inherited") {
+                    draft = workspace.chooserMCPInheritedDraft(projectID: seed.context.projectID, workstreamID: seed.context.workstreamID)
+                    choices = workspace.chooserMCPServerChoices(projectID: seed.context.projectID, workstreamID: seed.context.workstreamID)
+                }
+                .disabled(!NewPaneSheetModel.canResetToInherited(draft: draft, catalogUnavailable: catalogUnavailable, isBlocked: blockingMessage != nil))
+                Spacer()
+                Button("Cancel") { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+                Button("Done") {
+                    if let refusal = onDone(draft, choices) {
+                        doneRefusal = refusal
+                    } else {
+                        dismiss()
+                    }
+                }
+                .keyboardShortcut(.defaultAction)
+                .disabled(blockingMessage != nil)
+            }
+        }
+        .padding(24)
+        .frame(width: 500)
+    }
+
+    private var catalogUnavailable: Bool {
+        workspace.sessionMCPCatalogIsUnavailable()
     }
 }

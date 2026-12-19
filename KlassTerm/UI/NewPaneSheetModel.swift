@@ -16,20 +16,10 @@ nonisolated struct NewPaneMCPDraftContext: Equatable, Sendable {
     let workstreamID: WorkstreamID
 }
 
-/// What the always-present MCP Servers section shows: the checklist, or one
-/// message explaining why it is disabled.
+/// Why the selection allows no MCP servers, or that it does.
 nonisolated enum NewPaneMCPSectionState: Equatable, Sendable {
     case enabled
     case disabled(String)
-}
-
-/// How the MCP Servers section is laid out: the fixed-height box (checklist
-/// or a disabled message, then the Reset row), or one message at its natural
-/// height. Depends only on the pane type and the catalog, never on the
-/// selection.
-nonisolated enum NewPaneMCPLayout: Equatable, Sendable {
-    case fixedHeight
-    case compact(String)
 }
 
 /// The KlassTerm MCP catalog as the New Pane sheet sees it: it has servers
@@ -100,22 +90,6 @@ nonisolated struct NewPaneSheetModel: Equatable, Sendable {
     static let noProjectMessage: String = "Select a project to choose its MCP servers."
 
     static let emptyCatalogMessage: String = "No KlassTerm MCP servers are available. Add or enable one in Settings > MCP Servers."
-
-    /// Precedence: API Chat, then an unavailable catalog, then an empty
-    /// catalog, else the fixed-height box. There is deliberately no project
-    /// or workstream input, so no selection change can move the section.
-    static func mcpLayout(paneType: NewPaneType, catalogHasChoices: Bool, catalogUnavailable: Bool) -> NewPaneMCPLayout {
-        if paneType == .apiChat {
-            return .compact(noConversationMessage(for: .apiChat))
-        }
-        if catalogUnavailable {
-            return .compact(PaneMCPSelectionError.catalogUnavailable.message)
-        }
-        if !catalogHasChoices {
-            return .compact(emptyCatalogMessage)
-        }
-        return .fixedHeight
-    }
 
     static func noConversationMessage(for type: NewPaneType) -> String {
         "\(type.displayName) panes do not use session MCP servers."
@@ -271,19 +245,6 @@ nonisolated struct NewPaneSheetModel: Equatable, Sendable {
         guard workstreamID != nil else { return .disabled(Self.noWorkstreamMessage) }
         guard currentProject(in: projects) != nil else { return .disabled(Self.noProjectMessage) }
         return .enabled
-    }
-
-    func canResetToInherited(
-        projects: [ProjectRecord],
-        workstreamID: WorkstreamID?,
-        catalogUnavailable: Bool
-    ) -> Bool {
-        guard mcpSectionState(projects: projects, workstreamID: workstreamID) == .enabled,
-              !catalogUnavailable,
-              mcpDraft.selection != .inherited,
-              let context = requiredDraftContext(projects: projects, workstreamID: workstreamID)
-        else { return false }
-        return draftContext == context
     }
 
     // MARK: - MCP picker modal

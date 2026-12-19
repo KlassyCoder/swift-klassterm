@@ -12,7 +12,9 @@ enum ProjectChooserAddFolderPreparation: Equatable {
 /// Pane in Workstream…", the menu's "New Pane…" and the empty-pane button).
 /// A fixed-frame sheet with no outer scroller holds the workstream, the Type control (Claude Code,
 /// Codex, Terminal or API Chat), the API Chat fields, the project list with
-/// its filter, and an always-present MCP Servers section; the footer has
+/// its filter, and an MCP Servers… button with a summary of the selection,
+/// which opens `NewPaneMCPServersSheet` over this sheet to edit a copy of
+/// the draft; the footer has
 /// "Add Folder…", "Manage Projects…", Cancel (Esc) and Open (Return). A
 /// double-click on a project row opens it. Attaches to `ConsoleRootView` as
 /// a sheet driven by `workspace.presentation(inWindow:).isProjectChooserPresented`
@@ -46,13 +48,6 @@ struct ProjectChooserSheet: View {
 
     /// The gap between the sheet's three groups (fields, project, MCP).
     private static let sectionSpacing: CGFloat = 20
-
-    /// The MCP section's content box: holds the checklist's own 144 pt
-    /// list plus its footer line, and is also the height of every disabled
-    /// message, so the section never changes size. Used only while the
-    /// catalog has eligible servers and the type is not API Chat; otherwise
-    /// the section shows one message at its natural height.
-    private static let mcpContentHeight: CGFloat = 172
 
     let workspace: PaneWorkspace
     let providers: AIProviderRegistry
@@ -106,8 +101,8 @@ struct ProjectChooserSheet: View {
     ///   `PaneWorkspace.openPane(cli:)`'s own default, so a caller that
     ///   skips the picker entirely and this sheet's un-touched state agree.
     @State private var model = NewPaneSheetModel()
-    @State private var isMCPExpanded = true
     @State private var canReloadMCPServers = false
+    @State private var mcpEditor: MCPEditorRoute?
     @State private var selectedProviderID: UUID?
     @State private var selectedModel = ""
     @State private var systemPrompt = ""
@@ -126,7 +121,7 @@ struct ProjectChooserSheet: View {
 
     var body: some View {
         let projects = workspace.registry.projectsInDisplayOrder
-        let catalogHasChoices = workspace.chooserMCPCatalogHasChoices()
+        let catalog = currentCatalogStatus
         let blockingError = contextError(projects: projects)
         VStack(alignment: .leading, spacing: 0) {
             Text("New Pane")
@@ -172,7 +167,7 @@ struct ProjectChooserSheet: View {
                 }
                 .frame(maxHeight: .infinity, alignment: .top)
 
-                mcpSection(projects: projects)
+                mcpButtonRow(projects: projects, catalog: catalog)
             }
             .padding(.horizontal)
             .padding(.bottom, 12)
@@ -224,11 +219,21 @@ struct ProjectChooserSheet: View {
         .onChange(of: model.paneType) { _, _ in
             openError = nil
         }
-        .onChange(of: catalogHasChoices) { _, _ in
+        .onChange(of: catalog) { _, _ in
             resetMCPDraft()
         }
         .onChange(of: workspace.registry.projects.count) { _, count in
             model.projectCountDidChange(count)
+        }
+        .sheet(item: $mcpEditor) { route in
+            NewPaneMCPServersSheet(
+                workspace: workspace,
+                seed: route.seed,
+                projectName: route.projectName,
+                blockingMessage: model.mcpEditRefusal(for: route.seed.context, projects: projects,
+                                                      workstreamID: effectiveSelection, catalog: catalog),
+                onDone: { draft, choices in commitMCPEdit(draft, choices: choices, for: route.seed.context) }
+            )
         }
     }
 
@@ -273,8 +278,16 @@ struct ProjectChooserSheet: View {
         chooserTargetWorkstreamID != nil
     }
 
-    private var mcpCatalogUnavailable: Bool {
-        workspace.sessionMCPCatalogIsUnavailable()
+    private var currentCatalogStatus: NewPaneMCPCatalogStatus {
+        NewPaneMCPCatalogStatus(hasChoices: workspace.chooserMCPCatalogHasChoices(), isUnavailable: workspace.sessionMCPCatalogIsUnavailable())
+    }
+
+    /// One presentation of the MCP picker: a fresh `id` per open, so a
+    /// reopened picker rebuilds its copy from its seed.
+    private struct MCPEditorRoute: Identifiable {
+        let id = UUID()
+        let seed: NewPaneMCPEditorSeed
+        let projectName: String
     }
 
     /// Why Open is refused for the current selection, if it is. Recomputed
@@ -361,72 +374,53 @@ struct ProjectChooserSheet: View {
         )
     }
 
-    /// The always-present MCP Servers section. The content box keeps one
-    /// height whether it shows the checklist or a disabled message. The
-    /// disclosure label holds no button or toggle (one there contends with
-    /// the expand click and stays clickable while collapsed); its only
-    /// action is the disclosure toggle itself.
-    private func mcpSection(projects: [ProjectRecord]) -> some View {
-        let layout = NewPaneSheetModel.mcpLayout(
-            paneType: model.paneType,
-            catalogHasChoices: workspace.chooserMCPCatalogHasChoices(),
-            catalogUnavailable: mcpCatalogUnavailable
+    /// Opens the MCP picker on a copy of the current draft. Reads the
+    /// registry and catalog fresh (the button's closure may be a pass old).
+    private func presentMCPEditor() {
+        guard !hasOpened, mcpEditor == nil else { return }
+        let projects = workspace.registry.projectsInDisplayOrder
+        guard let seed = model.mcpEditorSeed(projects: projects, workstreamID: effectiveSelection, catalog: currentCatalogStatus),
+              let project = model.currentProject(in: projects)
+        else { return }
+        mcpEditor = MCPEditorRoute(seed: seed, projectName: project.displayName)
+    }
+
+    /// Applies the picker's copy when its context is still current; returns
+    /// the refusal otherwise. Fresh reads, so a stale refusal on screen
+    /// cannot let a commit through.
+    private func commitMCPEdit(
+        _ draft: SessionMCPSelectionDraft,
+        choices: [SessionMCPServerChoice],
+        for context: NewPaneMCPDraftContext
+    ) -> String? {
+        let refusal = model.commitMCPEdit(
+            draft, choices: choices, for: context,
+            projects: workspace.registry.projectsInDisplayOrder,
+            workstreamID: effectiveSelection, catalog: currentCatalogStatus
         )
-        return DisclosureGroup(isExpanded: $isMCPExpanded) {
-            switch layout {
-            case .compact(let message):
-                Text(message)
-                    .foregroundStyle(mcpCatalogUnavailable ? Color.red : Color.secondary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            case .fixedHeight:
-                VStack(alignment: .leading, spacing: 8) {
-                    Group {
-                        switch model.mcpSectionState(projects: projects, workstreamID: effectiveSelection) {
-                        case .enabled:
-                            SessionMCPServerChecklist(
-                                choices: model.mcpChoices,
-                                draft: $model.mcpDraft,
-                                catalogUnavailable: mcpCatalogUnavailable
-                            )
-                        case .disabled(let message):
-                            Text(message).foregroundStyle(.secondary)
-                        }
-                    }
-                    .frame(maxWidth: .infinity, alignment: .topLeading)
-                    .frame(height: Self.mcpContentHeight, alignment: .topLeading)
-                    HStack {
-                        Button("Reset to Inherited") {
-                            guard let context = model.requiredDraftContext(projects: projects, workstreamID: effectiveSelection) else { return }
-                            model.installDraft(
-                                workspace.chooserMCPInheritedDraft(projectID: context.projectID, workstreamID: context.workstreamID),
-                                choices: workspace.chooserMCPServerChoices(projectID: context.projectID, workstreamID: context.workstreamID),
-                                for: context
-                            )
-                            openError = nil
-                            canReloadMCPServers = false
-                        }
-                        .disabled(!model.canResetToInherited(
-                            projects: projects,
-                            workstreamID: effectiveSelection,
-                            catalogUnavailable: mcpCatalogUnavailable
-                        ))
-                        if canReloadMCPServers,
-                           model.mcpSectionState(projects: projects, workstreamID: effectiveSelection) == .enabled {
-                            Button("Reload MCP Servers") {
-                                resetMCPDraft()
-                            }
-                        }
-                    }
-                }
-            }
-        } label: {
-            Text("MCP Servers")
-                .font(.headline)
+        if refusal == nil { openError = nil }
+        return refusal
+    }
+
+    /// The MCP row: a button that opens the server picker for the current
+    /// (project, workstream), the selection summary or the reason the button
+    /// is disabled, and Reload after a stale refusal while the button is
+    /// enabled.
+    private func mcpButtonRow(projects: [ProjectRecord], catalog: NewPaneMCPCatalogStatus) -> some View {
+        let state = model.mcpButtonState(projects: projects, workstreamID: effectiveSelection, catalog: catalog)
+        return HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Button("MCP Servers…") { presentMCPEditor() }
+                .disabled(!state.isEnabled)
+                .accessibilityValue(Text(state.text))
+            Text(state.text)
+                .foregroundStyle(state == .failed(reason: state.text) ? Color.red : Color.secondary)
+                .lineLimit(2)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .contentShape(Rectangle())
-                .onTapGesture { isMCPExpanded.toggle() }
+                .accessibilityHidden(true)
+            if canReloadMCPServers, state.isEnabled {
+                Button("Reload MCP Servers") { resetMCPDraft() }
+            }
         }
-        .fixedSize(horizontal: false, vertical: true)
     }
 
     /// A workstream is REQUIRED to open any pane (`pane.workstreamId NOT NULL`) -
