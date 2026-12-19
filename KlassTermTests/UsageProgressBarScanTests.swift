@@ -139,21 +139,29 @@ struct UsageProgressBarScanTests {
         #expect(guardRange.upperBound <= help.lowerBound, "the tooltip is installed outside its guard")
     }
 
-    /// **V5, V6.** The bar is a capsule track with a capsule fill: a
-    /// quaternary track 4 pt high, an animation that is gated by the Reduce
-    /// Motion environment value (the `@Environment` line alone does not
-    /// satisfy the scan) and keyed to the fraction, and the three level
-    /// colours (accent, orange, red). The one `GeometryReader` in the file
-    /// lives inside this struct, so the row layout stays unmeasured. Paired
-    /// positive for the absence checks above: the same scanner does see
-    /// `Capsule()` and the reader here.
+    /// **V5, V6, R48 (source half).** The bar is a capsule track with a
+    /// capsule fill: a quaternary track 4 pt high, an animation that is
+    /// gated by the Reduce Motion environment value (the `@Environment` line
+    /// alone does not satisfy the scan) and keyed to the fraction, and a
+    /// fill drawn in `level.barColor`. Usage Threshold Preferences (D9)
+    /// moved the three level colours (accent, orange, red) out of the bar
+    /// into `extension UsageLevel { var barColor }`, shared with the
+    /// Settings swatches, so the colours are pinned in that block and are
+    /// absent from the bar (one mapping, not two that can drift). The
+    /// behaviour of the mapping is pinned by `UsageLevelBarColorTests`. The
+    /// one `GeometryReader` in the file lives inside the bar, so the row
+    /// layout stays unmeasured. Paired positive for the absence checks: the
+    /// same scanner does see `Capsule()` and the reader in the bar, and the
+    /// colour tokens in the extension.
     ///
     /// Production edit that makes this fail: use a native `ProgressView`
     /// track (no capsule); a taller or untokenised track; an animation that
     /// ignores Reduce Motion, such as `.animation(.easeOut(duration: 0.25),
     /// value: fraction)` with the `@Environment` property left unused; key
-    /// the animation to something other than `fraction`; drop a level colour;
-    /// or move the `GeometryReader` out of the bar into a row.
+    /// the animation to something other than `fraction`; fill the bar from
+    /// a private copy of the mapping instead of `level.barColor` (the bar
+    /// and the swatches can disagree); drop a level colour from the
+    /// extension; or move the `GeometryReader` out of the bar into a row.
     @Test func theBarIsACapsuleThatHonoursReduceMotionAndDrawsEveryLevelColour() throws {
         let source = try Self.source()
         let body = try Self.block("private struct UsageBar", in: source)
@@ -163,9 +171,16 @@ struct UsageProgressBarScanTests {
         #expect(body.contains("@Environment(\\.accessibilityReduceMotion) private var reduceMotion"), "the bar does not read the Reduce Motion setting")
         #expect(body.contains(".animation(reduceMotion ? nil :"), "the bar's animation is not gated by Reduce Motion")
         #expect(body.contains("value: fraction"), "the bar's animation is not keyed to the fraction")
-        #expect(body.contains("Color.accentColor"))
-        #expect(body.contains(".orange"))
-        #expect(body.contains(".red"))
+        #expect(body.contains("Capsule().fill(level.barColor)"), "the bar's fill is not drawn in level.barColor")
+        let barColours = ["Color.accentColor", ".orange", ".red"].filter { body.contains($0) }
+        #expect(barColours.isEmpty, "the bar keeps its own copy of the level colours")
+
+        let mapping = try Self.block("extension UsageLevel", in: source)
+        try #require(mapping.contains("var barColor"), "scan premise: the extension block declares barColor")
+        #expect(mapping.contains("Color.accentColor"), "the mapping has no accent colour")
+        #expect(mapping.contains(".orange"), "the mapping has no orange")
+        #expect(mapping.contains(".red"), "the mapping has no red")
+
         let inBar = Self.occurrences(of: "GeometryReader", in: body)
         let inFile = Self.occurrences(of: "GeometryReader", in: source)
         #expect(inFile == inBar, "a GeometryReader sits outside the bar's own track")

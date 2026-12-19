@@ -800,13 +800,15 @@ struct ProjectSettingsSourceScanTests {
     /// **Row P26, the Settings half (plan step 15).** `SettingsView` reads
     /// the same `@AppStorage(SettingsTab.storageKey)`, binds
     /// `TabView(selection:` through `SettingsTab(storedValue:` (so an
-    /// unknown stored value falls back, SP11), and tags each of the five
-    /// tabs `.tag(SettingsTab.<case>)` exactly once.
+    /// unknown stored value falls back, SP11), and tags each of the six
+    /// tabs `.tag(SettingsTab.<case>)` exactly once (Usage Threshold
+    /// Preferences R45 adds `.usage`).
     ///
     /// Production edit that makes this fail: leave `TabView` without a
     /// selection (the modal's write selects nothing); bind
     /// `SettingsTab(rawValue:` with a force-unwrap or `??` (bypassing the
-    /// fallback); or drop a tab's tag.
+    /// fallback); or drop a tab's tag (including leaving the Usage tab out
+    /// of `SettingsView`).
     @Test func settingsSelectsItsTabFromTheSharedKey() throws {
         let settings = try Self.requiredSource(Self.settingsPath)
         let view = try #require(M.bracedBody(after: "struct SettingsView", in: settings)?.body, "scan premise: SettingsView's body was not found")
@@ -816,9 +818,9 @@ struct ProjectSettingsSourceScanTests {
         #expect(view.contains("SettingsTab(storedValue:"), "the selection does not decode through SettingsTab(storedValue:)")
         #expect(!view.contains("SettingsTab(rawValue:"), "the selection decodes through rawValue, bypassing the fallback")
         #expect(!settings.contains("\"settings.selectedTab\""), "SettingsView spells the storage key as a literal")
-        try #require(SettingsTab.allCases.count == 5, "scan premise: five Settings tabs")
+        try #require(SettingsTab.allCases.count == 6, "scan premise: six Settings tabs")
         for tab in SettingsTab.allCases {
-            #expect(Self.ranges(of: ".tag(SettingsTab.\(tab.rawValue))", in: view).count == 1, "a Settings tab is not tagged exactly once")
+            #expect(Self.ranges(of: ".tag(SettingsTab.\(tab.rawValue))", in: view).count == 1, "the \(tab.rawValue) tab is not tagged exactly once")
         }
     }
 

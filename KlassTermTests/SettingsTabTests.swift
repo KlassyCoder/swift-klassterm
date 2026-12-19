@@ -24,8 +24,9 @@ import Testing
 @Suite("Settings tab stored value")
 struct SettingsTabTests {
 
-    /// P27, round-trip half: each persisted raw value maps back to its own
-    /// tab. Production edit that makes a row fail: parse case-insensitively
+    /// P27, round-trip half (and Usage Threshold Preferences R45): each
+    /// persisted raw value maps back to its own tab, including the sixth
+    /// tab's "usage". Production edit that makes a row fail: parse case-insensitively
     /// against display labels instead of raw values, return the fallback
     /// unconditionally, or map by any rule other than exact raw-value
     /// equality (for example `SettingsTab(rawValue:) ?? .environment`
@@ -36,6 +37,7 @@ struct SettingsTabTests {
         ("aiProviders", SettingsTab.aiProviders),
         ("mcpServers", SettingsTab.mcpServers),
         ("messaging", SettingsTab.messaging),
+        ("usage", SettingsTab.usage),
     ])
     func aStoredRawValueRoundTripsToItsTab(stored: String, expected: SettingsTab) {
         // Premise: the literal really is that case's persisted form, so a
@@ -46,11 +48,13 @@ struct SettingsTabTests {
 
     /// P27, round-trip half, over every case the enum declares: catches a
     /// case added to `SettingsTab` that the parser does not recognise (the
-    /// literal table above would not know about it). Production edit that
+    /// literal table above would not know about it). Usage Threshold
+    /// Preferences (R45) adds the sixth tab, Usage. Production edit that
     /// makes this fail: a hand-written `switch` over strings that omits a
-    /// case, or any constant result.
+    /// case, or any constant result; drop or add a tab without updating
+    /// this count.
     @Test func everyDeclaredCaseRoundTrips() {
-        #expect(SettingsTab.allCases.count == 5, "premise: the plan's section 6 declares five tabs")
+        #expect(SettingsTab.allCases.count == 6, "premise: five Project Settings Modal tabs plus Usage")
         for tab in SettingsTab.allCases {
             #expect(SettingsTab(storedValue: tab.rawValue) == tab, "round trip for \(tab.rawValue)")
         }
@@ -81,6 +85,8 @@ struct SettingsTabTests {
         ("3", SettingsTab.mcpServers),                 // index into allCases
         ("messaging\n", SettingsTab.messaging),        // trailing junk on SP11's wrong fallback
         ("aiProviders ", SettingsTab.aiProviders),     // trailing junk on another case
+        ("usage ", SettingsTab.usage),                 // R45: trailing space on the sixth tab
+        ("Usage", SettingsTab.usage),                  // R45: the sixth tab's display label
     ] as [(String, SettingsTab?)])
     func aStoredValueThatIsNotExactlyARawValueFallsBackToEnvironment(
         stored: String,
@@ -99,12 +105,15 @@ struct SettingsTabTests {
     /// the persisted format. The raw values and the key are what a user's
     /// `UserDefaults` already holds after one launch; renaming a case or
     /// the key silently drops every user back to the fallback tab. This
-    /// pins the declaration, not the parser. Production edit that makes
-    /// this fail: rename or reorder a case, or change `storageKey`.
+    /// pins the declaration, not the parser. Usage Threshold Preferences
+    /// (R45) appends "usage" after "messaging", so no existing raw value or
+    /// position changes. Production edit that makes this fail: rename or
+    /// reorder a case (inserting `usage` anywhere but last), or change
+    /// `storageKey`.
     @Test func thePersistedFormatIsTheDeclaredRawValuesAndKey() {
         #expect(
             SettingsTab.allCases.map(\.rawValue)
-                == ["environment", "displayProfiles", "aiProviders", "mcpServers", "messaging"]
+                == ["environment", "displayProfiles", "aiProviders", "mcpServers", "messaging", "usage"]
         )
         #expect(SettingsTab.storageKey == "settings.selectedTab")
     }

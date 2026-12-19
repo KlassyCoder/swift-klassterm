@@ -489,6 +489,10 @@ final class PaneWorkspace {
     /// property read (decision 8, Rule 1).
     let usageMonitor: UsageMonitor
 
+    /// Usage Threshold Preferences: the footer's warning and critical
+    /// thresholds. Settings edits them; only `usageRows(now:)` reads them.
+    let usageThresholds: UsageThresholdSettings
+
     /// Slice F test seam: "does any settings scope define a `statusLine` for
     /// a pane in this folder". `nil` in production, which reads the real
     /// scopes through `HookConfigWriter.definingScope`. Amendment 7: given
@@ -717,7 +721,11 @@ final class PaneWorkspace {
         codexPeerQueueRunner: (@MainActor @Sendable (CodexPeerQueueRequest) async -> CodexPeerQueueOutcome)? = nil,
         codexPeerQueueTerminationScope: ProcessRunner.TerminationScope = ProcessRunner.TerminationScope(),
         codexAutoCompactionStore: (any CodexAutoCompactionStore)? = nil,
-        sessionMCPRestartPreference: SessionMCPRestartPreference? = nil
+        sessionMCPRestartPreference: SessionMCPRestartPreference? = nil,
+        // Usage Threshold Preferences: `nil` means a store over
+        // `UserDefaults.standard` outside the test host and a memory-only
+        // store under it, so tests never write the Debug app's defaults.
+        usageThresholdSettings: UsageThresholdSettings? = nil
     ) {
         // P-5 (2026-09-20 Flaky Suite Repair): computed once, ahead of
         // `registry`'s own construction, so `ProjectRegistry` and this
@@ -860,6 +868,8 @@ final class PaneWorkspace {
         self.mcpHomeDirectory = mcpHomeDirectory
         self.sessionMCPRestartPreference = sessionMCPRestartPreference
             ?? (AppRuntimeConfig.isRunningUnderTestHost ? nil : SessionMCPRestartPreference(defaults: .standard))
+        self.usageThresholds = usageThresholdSettings
+            ?? UsageThresholdSettings(defaults: AppRuntimeConfig.isRunningUnderTestHost ? nil : .standard)
         self.apiChatStore = apiChatStore ?? GRDBAPIChatStore(queue: database.queue, isReadOnly: database.isReadOnly)
         self.apiChatClient = APIChatClient(
             transport: apiChatTransport ?? BoundedURLSessionChatTransport(),
@@ -3294,7 +3304,7 @@ final class PaneWorkspace {
     /// were a `CODEX_HOME` root.
     func usageRows(now: Date) -> [UsageRowModel] {
         let defaultCodexRoot = CodexSessionTails.defaultSessionsRoot(homeDirectory: FileManager.default.homeDirectoryForCurrentUser.path, codexHome: nil).path
-        return UsageFormatting.rows(installed: usageMonitor.installed, claude: usageMonitor.claude, codex: usageMonitor.codex, now: now, defaultCodexRoot: defaultCodexRoot)
+        return UsageFormatting.rows(installed: usageMonitor.installed, claude: usageMonitor.claude, codex: usageMonitor.codex, now: now, defaultCodexRoot: defaultCodexRoot, thresholds: usageThresholds.current)
     }
 
     /// Slice F, SP-F2: whether a Claude pane in `folderPath` gets
