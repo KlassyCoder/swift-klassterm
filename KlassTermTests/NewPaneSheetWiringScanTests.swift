@@ -207,8 +207,17 @@ struct NewPaneSheetWiringScanTests {
     /// The two patterns are checked against samples first, so a pattern
     /// that matches nothing cannot pass the absence clauses vacuously.
     ///
+    /// The project list is also the only greedy child (finding 15): the
+    /// body holds exactly two `maxHeight: .infinity` frames, the Project
+    /// group's and the content stack's, none of them before the Project
+    /// section (so no top field competes with the list for height), and
+    /// the MCP section holds none.
+    ///
     /// Production edit that makes this fail: wrap the content in a `Form`
-    /// or `ScrollView`, or move the footer above the sections.
+    /// or `ScrollView`, move the footer above the sections, or give a
+    /// second child `maxHeight: .infinity` (the MCP section, a top field,
+    /// or the `mcpSection(projects: projects)` call), or drop one of the
+    /// two existing greedy frames.
     @Test func noFormNoOuterScrollFooterLast() throws {
         let sheet = try Self.sheet()
         let body = try Self.sheetBody(sheet)
@@ -238,6 +247,16 @@ struct NewPaneSheetWiringScanTests {
         let found = offsets.compactMap { $0 }
         #expect(found.count == 5, "the body must render the picker, both sections, the divider and Cancel")
         #expect(zip(found, found.dropFirst()).allSatisfy { $0 < $1 }, "the order must be picker, project, MCP, divider, footer")
+
+        let greedy = "maxHeight:.infinity"
+        #expect(!Self.squeezed(mcp).contains(greedy), "the MCP section must not be greedy")
+        let squeezedBody = Self.squeezed(body)
+        let projectCall = try #require(squeezedBody.range(of: "projectSection(projects:projects)"), "the body does not call projectSection(projects:)")
+        let beforeProject = squeezedBody[..<projectCall.lowerBound]
+        try #require(beforeProject.contains("workstreamPicker"), "positive control: the text before the Project section holds the top fields")
+        #expect(!beforeProject.contains(greedy), "no field above the Project section may be greedy")
+        let greedyCount = squeezedBody.components(separatedBy: greedy).count - 1
+        #expect(greedyCount == 2, "the body must hold exactly the Project group's and the content stack's greedy frames")
     }
 
     // MARK: - S3 one Type control
@@ -796,5 +815,50 @@ struct NewPaneSheetWiringScanTests {
         #expect(!layoutArguments.contains("model.mcpChoices"))
         #expect(!layoutArguments.contains("model.selection"))
         #expect(!layoutArguments.contains("currentProject"))
+    }
+
+    // MARK: - S17 the whole disclosure label toggles the MCP section
+
+    /// **S17 (finding 17).** Clicking anywhere on the "MCP Servers" label
+    /// row, not only the chevron, opens and closes the section. The label
+    /// widens to the full row, takes that row as its hit area, then toggles
+    /// `isMCPExpanded` on tap, in that order (a `contentShape` before the
+    /// widening frame, or a tap gesture before either, leaves the hit area
+    /// the text's own width). It stays a plain gesture, not a `Button` or
+    /// `Toggle`, which S7 forbids in the label. Expected spelling:
+    ///
+    ///     } label: {
+    ///         Text("MCP Servers")
+    ///             .font(.headline)
+    ///             .frame(maxWidth: .infinity, alignment: .leading)
+    ///             .contentShape(Rectangle())
+    ///             .onTapGesture { isMCPExpanded.toggle() }
+    ///     }
+    ///
+    /// Production edit that makes this fail: leave the label as
+    /// `Text("MCP Servers").font(.headline)`, drop the `.onTapGesture` or
+    /// its `isMCPExpanded.toggle()`, drop `.contentShape(` or the
+    /// `maxWidth: .infinity` frame, or put them in the wrong order.
+    @Test func mcpDisclosureLabelTogglesOnTap() throws {
+        let sheet = try Self.sheet()
+        let section = try #require(S.bracedBody(after: "func mcpSection(", in: sheet)?.body, "the mcpSection body could not be isolated")
+        let content = try #require(S.bracedBody(after: "DisclosureGroup(", in: section), "the disclosure content could not be isolated")
+        try #require(content.body.contains("SessionMCPServerChecklist("), "positive control: the content block renders the checklist")
+        let label = try #require(S.bracedBody(after: "label:", in: content.remainder)?.body, "the disclosure label could not be isolated")
+        try #require(Self.has(label, #"Text("MCP Servers")"#), "positive control: the label block shows the section title")
+
+        let tap = S.bracedBody(after: ".onTapGesture", in: label)?.body
+        #expect(tap != nil, "the label has no .onTapGesture")
+        #expect(tap.map { Self.has($0, "isMCPExpanded.toggle()") } == true, "the label's tap must toggle isMCPExpanded")
+        #expect(Self.has(label, ".contentShape("))
+        #expect(Self.has(label, "maxWidth: .infinity"))
+        let width = Self.squeezedOffset(of: "maxWidth: .infinity", in: label)
+        let shape = Self.squeezedOffset(of: ".contentShape(", in: label)
+        let gesture = Self.squeezedOffset(of: ".onTapGesture", in: label)
+        if let width, let shape, let gesture {
+            #expect(width < shape && shape < gesture, "the order must be the full-width frame, the content shape, then the tap gesture")
+        }
+        #expect(!label.contains("Button("))
+        #expect(!label.contains("Toggle("))
     }
 }
