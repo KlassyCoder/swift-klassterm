@@ -167,15 +167,14 @@ struct UsageSettingsSourceScanTests {
     /// "Restore Defaults" calls `settings.restoreDefaults()` and is
     /// disabled by `!settings.canRestoreDefaults` on the button itself.
     ///
-    /// Caption copy (review finding 3): the gated caption must read "A saved
-    /// threshold could not be read, so its default is in use. Change a
-    /// threshold or restore the defaults to replace it." It is pinned by
-    /// its distinguishing sentence, so the old wording ("The saved
-    /// thresholds could not be read, so the defaults are in use...") fails.
-    /// This test is red against the current head with no mutation, until
-    /// the implementer rewords the caption.
+    /// Caption copy (review findings 3, 9): the gated caption must read
+    /// "Some saved thresholds could not be used, so defaults are in use in
+    /// their place. Change a threshold or restore the defaults to replace
+    /// them." It covers a pair that falls back for order as well as a single
+    /// unreadable key, and is pinned by its distinguishing first sentence.
     ///
-    /// Production edit that makes this fail: restore the old caption text
+    /// Production edit that makes this fail: restore an earlier caption wording
+    /// ("A saved threshold could not be read, so its default is in use...")
     /// in `UsageSettingsView.swift`; show the unreadable caption
     /// unconditionally; drop the restore button or its action; enable it
     /// always; disable it on a different condition; put the disable on the
@@ -193,7 +192,7 @@ struct UsageSettingsSourceScanTests {
             ProjectsWindowScanTests.block(after: "if settings.storedValuesWereInvalid", in: raw),
             "the unreadable-values caption is not gated on settings.storedValuesWereInvalid"
         )
-        #expect(Self.squeezed(invalid.body).contains("Asavedthresholdcouldnotberead,soitsdefaultisinuse."), "the gated block does not draw the accurate unreadable-values caption")
+        #expect(Self.squeezed(invalid.body).contains("Somesavedthresholdscouldnotbeused,sodefaultsareinuseintheirplace."), "the gated block does not draw the accurate unreadable-values caption")
 
         let restore = try #require(
             ProjectsWindowScanTests.block(after: "Button(\"Restore Defaults\")", in: raw),
