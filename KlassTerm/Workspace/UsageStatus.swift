@@ -223,26 +223,16 @@ nonisolated enum ClaudeUsageState: Equatable, Sendable {
 nonisolated enum UsageLevel: Equatable, Sendable {
     case normal, warning, critical
 
-    /// Whole displayed percent at or above which a window is a warning.
-    static let warningThreshold: Double = 70
-    /// Whole displayed percent at or above which a window is critical.
-    static let criticalThreshold: Double = 90
-
-    /// Level from the rounded whole percent: `rounded() >= 90` is critical,
-    /// `>= 70` warning, else normal. A non-finite input never reaches here
-    /// (the shared window guard in `UsageParsers.window(...)` rejects it).
-    static func level(usedPercent: Double) -> UsageLevel {
-        let whole = usedPercent.rounded()
-        if whole >= criticalThreshold { return .critical }
-        if whole >= warningThreshold { return .warning }
-        return .normal
-    }
-
-    /// Usage Threshold Preferences, test-first stub: always `.normal`. The
-    /// implementation compares the rounded whole percent with the given
-    /// thresholds and replaces the fixed constants above.
+    /// Level from the rounded whole percent: `rounded() >= thresholds.critical`
+    /// is critical, `>= thresholds.warning` warning, else normal. The percent
+    /// is never converted to `Int` (it is unbounded above). A non-finite
+    /// input never reaches here (the shared window guard in
+    /// `UsageParsers.window(...)` rejects it).
     static func level(usedPercent: Double, thresholds: UsageThresholds) -> UsageLevel {
-        .normal
+        let whole = usedPercent.rounded()
+        if whole >= Double(thresholds.critical) { return .critical }
+        if whole >= Double(thresholds.warning) { return .warning }
+        return .normal
     }
 }
 
@@ -356,69 +346,68 @@ nonisolated enum UsageFormatting {
     /// (`PaneWorkspace.usageRows`) always supplies the real one from
     /// `CodexSessionTails.defaultSessionsRoot`.
     ///
-    /// Usage Threshold Preferences, test-first stub: `thresholds` is accepted
-    /// and not yet used; every bar's level still comes from the fixed
-    /// constants on `UsageLevel`.
+    /// `thresholds` sets the whole percents at which each bar's level turns
+    /// warning and critical; production passes the user's preference.
     static func rows(installed: Set<CLIKind>, claude: [String?: ClaudeUsageState], codex: [String: CodexUsageResult], now: Date, defaultCodexRoot: String? = nil, thresholds: UsageThresholds = .defaults) -> [UsageRowModel] {
         var rows: [UsageRowModel] = []
         if installed.contains(.claude) {
-            rows.append(contentsOf: claudeRows(claude, now: now))
+            rows.append(contentsOf: claudeRows(claude, now: now, thresholds: thresholds))
         }
         if installed.contains(.codex) {
-            rows.append(contentsOf: codexRows(codex, defaultCodexRoot: defaultCodexRoot, now: now))
+            rows.append(contentsOf: codexRows(codex, defaultCodexRoot: defaultCodexRoot, now: now, thresholds: thresholds))
         }
         return rows
     }
 
-    private static func claudeRows(_ claude: [String?: ClaudeUsageState], now: Date) -> [UsageRowModel] {
+    private static func claudeRows(_ claude: [String?: ClaudeUsageState], now: Date, thresholds: UsageThresholds) -> [UsageRowModel] {
         let keys = claude.isEmpty ? [nil] : claude.keys.sorted { ($0 ?? "") < ($1 ?? "") }
         let labelled = keys.count > 1
         return keys.map { key in
             let state = claude[key] ?? .waiting
             let suffix = (labelled ? key.map { " (\(($0 as NSString).lastPathComponent))" } : nil) ?? ""
-            return claudeRow(state, scope: labelled ? key : nil, suffix: suffix, now: now)
+            return claudeRow(state, scope: labelled ? key : nil, suffix: suffix, now: now, thresholds: thresholds)
         }
     }
 
-    private static func codexRows(_ codex: [String: CodexUsageResult], defaultCodexRoot: String?, now: Date) -> [UsageRowModel] {
+    private static func codexRows(_ codex: [String: CodexUsageResult], defaultCodexRoot: String?, now: Date, thresholds: UsageThresholds) -> [UsageRowModel] {
         guard !codex.isEmpty else {
-            return [codexRow(.none, scope: nil, suffix: "", now: now)]
+            return [codexRow(.none, scope: nil, suffix: "", now: now, thresholds: thresholds)]
         }
         let keys = codex.keys.sorted()
         let labelled = keys.count > 1
         return keys.map { key in
             let result = codex[key] ?? .none
             let suffix = (labelled && key != defaultCodexRoot) ? " (\(URL(fileURLWithPath: key).deletingLastPathComponent().lastPathComponent))" : ""
-            return codexRow(result, scope: labelled ? key : nil, suffix: suffix, now: now)
+            return codexRow(result, scope: labelled ? key : nil, suffix: suffix, now: now, thresholds: thresholds)
         }
     }
 
-    private static func claudeRow(_ state: ClaudeUsageState, scope: String?, suffix: String, now: Date) -> UsageRowModel {
+    private static func claudeRow(_ state: ClaudeUsageState, scope: String?, suffix: String, now: Date, thresholds: UsageThresholds) -> UsageRowModel {
         switch state {
         case .waiting:
             return UsageRowModel(kind: .claude, scope: scope, label: "Claude\(suffix)", detail: "shows after a Claude reply", text: "Claude\(suffix) · shows after a Claude reply", isStale: false)
         case .yielding:
             return UsageRowModel(kind: .claude, scope: scope, label: "Claude\(suffix)", detail: "your own status line is set", text: "Claude\(suffix) · your own status line is set", isStale: false)
         case .reading(let reading):
-            return readingRow(id: .claude, label: "Claude\(suffix)", scope: scope, reading: reading, now: now)
+            return readingRow(id: .claude, label: "Claude\(suffix)", scope: scope, reading: reading, now: now, thresholds: thresholds)
         }
     }
 
-    private static func codexRow(_ result: CodexUsageResult, scope: String?, suffix: String, now: Date) -> UsageRowModel {
+    private static func codexRow(_ result: CodexUsageResult, scope: String?, suffix: String, now: Date, thresholds: UsageThresholds) -> UsageRowModel {
         switch result {
         case .none:
             return UsageRowModel(kind: .codex, scope: scope, label: "Codex\(suffix)", detail: "no usage recorded yet", text: "Codex\(suffix) · no usage recorded yet", isStale: false)
         case .unrecognised:
             return UsageRowModel(kind: .codex, scope: scope, label: "Codex\(suffix)", detail: "usage format not recognised", text: "Codex\(suffix) · usage format not recognised", isStale: false)
         case .reading(let reading):
-            return readingRow(id: .codex, label: "Codex\(suffix)", scope: scope, reading: reading, now: now)
+            return readingRow(id: .codex, label: "Codex\(suffix)", scope: scope, reading: reading, now: now, thresholds: thresholds)
         }
     }
 
     /// SP-3: the bar and the detail's exclusion come from ONE index set
     /// (`barred`) so a window can never be dropped from both (excluding by
     /// kind would lose a second window of an already-barred kind, D15).
-    private static func readingRow(id: CLIKind, label: String, scope: String?, reading: CLIUsageReading, now: Date) -> UsageRowModel {
+    private static func readingRow(id: CLIKind, label: String, scope: String?, reading: CLIUsageReading, now: Date, thresholds: UsageThresholds) -> UsageRowModel {
         let orderedWindows = reading.windows.sorted { windowSeconds($0.kind) < windowSeconds($1.kind) }
         let sessionIndex = orderedWindows.firstIndex { $0.kind == .fiveHour }
         let weeklyIndex = orderedWindows.firstIndex { $0.kind == .week }
@@ -428,8 +417,8 @@ nonisolated enum UsageFormatting {
         let text = ([label] + windowTexts + [age]).joined(separator: " · ")
         let detail = windowTexts.indices.filter { !barred.contains($0) }.map { windowTexts[$0] }.joined(separator: " · ")
         let isStale = now.timeIntervalSince(reading.observedAt) > staleAfterSeconds
-        let sessionProgress = sessionIndex.map { progress(for: orderedWindows[$0], rowLabel: label, now: now) }
-        let weeklyProgress = weeklyIndex.map { progress(for: orderedWindows[$0], rowLabel: label, now: now) }
+        let sessionProgress = sessionIndex.map { progress(for: orderedWindows[$0], rowLabel: label, now: now, thresholds: thresholds) }
+        let weeklyProgress = weeklyIndex.map { progress(for: orderedWindows[$0], rowLabel: label, now: now, thresholds: thresholds) }
         return UsageRowModel(
             kind: id,
             scope: scope,
@@ -498,7 +487,7 @@ nonisolated enum UsageFormatting {
     /// Produces a native progress value only for known semantic windows.
     /// `text` and `detail` remain independently derived above, preserving
     /// their established reset and unknown-window wording exactly.
-    private static func progress(for window: UsageWindow, rowLabel: String, now: Date) -> UsageProgressModel {
+    private static func progress(for window: UsageWindow, rowLabel: String, now: Date, thresholds: UsageThresholds) -> UsageProgressModel {
         let label = windowLabel(window.kind)
         let name = windowAccessibilityName(window.kind)
         if let resetsAt = window.resetsAt, resetsAt <= now {
@@ -520,7 +509,7 @@ nonisolated enum UsageFormatting {
             label: label,
             valueText: percentText(window.usedPercent),
             fraction: min(max(window.usedPercent / 100, 0), 1),
-            level: UsageLevel.level(usedPercent: window.usedPercent),
+            level: UsageLevel.level(usedPercent: window.usedPercent, thresholds: thresholds),
             accessibilityLabel: accessibilityLabel,
             resetText: window.resetsAt.map { resetCountdownText(until: $0, now: now) },
             resetAccessibilityText: resetAccessibilityText
