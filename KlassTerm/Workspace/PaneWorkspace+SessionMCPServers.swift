@@ -6,7 +6,7 @@ extension PaneWorkspace {
     }
 
     func defaultProjectForWorkstreamChooser(workstreamID: WorkstreamID, inWindow: WindowID) -> UUID? {
-        guard isTargetedChooserWorkstream(workstreamID, inWindow: inWindow),
+        guard isChooserWorkstream(workstreamID, inWindow: inWindow),
               let projectID = workstreams.defaultProjectID(for: workstreamID),
               registry.record(id: projectID) != nil else { return nil }
         return projectID
@@ -41,7 +41,14 @@ extension PaneWorkspace {
         inheritedMCPSelectionDraft(projectID: projectID, workstreamID: workstreamID)
     }
 
-    func isTargetedChooserWorkstream(_ workstreamID: WorkstreamID, inWindow windowID: WindowID) -> Bool {
+    /// A workstream this window's New Pane sheet may open into: the window
+    /// is open, hosts it, and it exists. Both entry points (targeted and
+    /// plain) use it; the targeted sheet additionally checks its own target
+    /// in `effectiveSelection`.
+    ///
+    /// **STUB (New Pane sheet layout, step 3):** renamed only. The body still
+    /// requires a chooser target, so an untargeted window is refused.
+    func isChooserWorkstream(_ workstreamID: WorkstreamID, inWindow windowID: WindowID) -> Bool {
         windows.openWindowIDs.contains(windowID)
             && presentation(inWindow: windowID).projectChooserTargetWorkstreamID != nil
             && windows.window(hosting: workstreamID) == windowID
@@ -222,7 +229,7 @@ extension PaneWorkspace {
         _ projectID: UUID, expectedFolderPath: String, workstreamID: WorkstreamID, inWindow windowID: WindowID
     ) throws -> ProjectRecord {
         guard !workstreamChooserIsReadOnly() else { throw PaneMCPSelectionError.readOnly }
-        guard isTargetedChooserWorkstream(workstreamID, inWindow: windowID) else {
+        guard isChooserWorkstream(workstreamID, inWindow: windowID) else {
             throw PaneMCPSelectionError.staleWorkstream
         }
         guard let project = registry.record(id: projectID), project.folderPath == expectedFolderPath else {

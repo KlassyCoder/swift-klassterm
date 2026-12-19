@@ -239,7 +239,7 @@ struct ProjectChooserSheet: View {
         if isTargetedWorkstreamChooser {
             guard let selectedWorkstreamID,
                   workspace.presentation(inWindow: windowID).projectChooserTargetWorkstreamID == chooserTargetWorkstreamID,
-                  workspace.isTargetedChooserWorkstream(selectedWorkstreamID, inWindow: windowID)
+                  workspace.isChooserWorkstream(selectedWorkstreamID, inWindow: windowID)
             else { return nil }
             return selectedWorkstreamID
         }

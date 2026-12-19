@@ -29,7 +29,10 @@ struct SessionMCPSurfaceTests {
 
     /// B1. Seed the first project instead of the designated project, carry
     /// the previous workstream's seed across reselection, or ignore the
-    /// originating window and the targeted presentation.
+    /// originating window. An untargeted window (the plain "New Pane..."
+    /// path) seeds the default of a workstream it hosts, and still never
+    /// one hosted by another window: restore the chooser-target clause in
+    /// `isChooserWorkstream` and the `differentWindow` seed goes nil.
     @Test func targetedChooserSeedsRegisteredDefaultsAndOpensTheDisplayedProject() throws {
         let fixture = try SessionMCPWorkspaceFixture()
         defer { fixture.closeAll() }
@@ -57,7 +60,7 @@ struct SessionMCPSurfaceTests {
         #expect(workspace.defaultProjectForWorkstreamChooser(workstreamID: another, inWindow: origin) == first.id)
         #expect(workspace.defaultProjectForWorkstreamChooser(workstreamID: noDefault, inWindow: origin) == nil)
         #expect(workspace.defaultProjectForWorkstreamChooser(workstreamID: selected, inWindow: untargeted) == nil)
-        #expect(workspace.defaultProjectForWorkstreamChooser(workstreamID: differentWindow, inWindow: untargeted) == nil)
+        #expect(workspace.defaultProjectForWorkstreamChooser(workstreamID: differentWindow, inWindow: untargeted) == second.id)
         #expect(workspace.canOpenProjectFromWorkstreamChooser(projectID: second.id, workstreamID: selected, inWindow: origin))
 
         let resolved = try #require(workspace.registry.projects.first { $0.id == displayed })
