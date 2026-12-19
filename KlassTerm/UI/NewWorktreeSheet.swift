@@ -33,12 +33,11 @@ struct NewWorktreeSheet: View {
     /// Which CLI the worktree pane this sheet creates runs (Amendment 2,
     /// section 5.2: "the worktree it creates ... is otherwise unchanged.
     /// ... defaulting to Claude Code and resetting to it every time the
-    /// sheet is presented"). Same plain `@State`, same reset-not-persisted
-    /// shape as `ProjectChooserSheet.selectedCLI`, and for the same reason:
+    /// sheet is presented"). Plain `@State`, reset rather than persisted:
     /// SwiftUI destroys this view's `@State` every time the sheet is
     /// dismissed, so `.claude`'s declared default already IS "reset every
     /// time" with no extra code, and this sheet's choice does not seed - or
-    /// get seeded by - `ProjectChooserSheet`'s own.
+    /// get seeded by - the New Pane sheet's `NewPaneSheetModel.paneType`.
     @State private var selectedCLI: CLIKind = .claude
 
     var body: some View {

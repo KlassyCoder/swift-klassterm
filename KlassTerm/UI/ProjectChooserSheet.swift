@@ -106,6 +106,10 @@ struct ProjectChooserSheet: View {
     @State private var selectedModel = ""
     @State private var systemPrompt = ""
     @State private var openError: String?
+    /// Set once an Open has succeeded, just before `dismiss()`: the sheet
+    /// stays on screen through the dismiss animation, so a second Open event
+    /// (double-click then Return, a second click) must not insert a second pane.
+    @State private var hasOpened = false
 
     init(workspace: PaneWorkspace, providers: AIProviderRegistry, windowID: WindowID) {
         self.workspace = workspace
@@ -378,7 +382,8 @@ struct ProjectChooserSheet: View {
                         workstreamID: effectiveSelection,
                         catalogUnavailable: mcpCatalogUnavailable
                     ))
-                    if canReloadMCPServers {
+                    if canReloadMCPServers,
+                       model.mcpSectionState(projects: projects, workstreamID: effectiveSelection) == .enabled {
                         Button("Reload MCP Servers") {
                             resetMCPDraft()
                         }
@@ -400,10 +405,10 @@ struct ProjectChooserSheet: View {
     /// built-in label is hidden).
     ///
     /// With zero HOSTED workstreams, `effectiveSelection` is `nil`, and
-    /// every action below that needs a workstream (`Button.disabled
-    /// (effectiveSelection == nil)`, on both "Add Folder…" buttons and
-    /// Open) is disabled rather than left to fail silently -
-    /// a plain SwiftUI `Button.disabled(...)` in a SHEET, unlike a
+    /// every action that needs a workstream is refused rather than left to
+    /// fail silently: Open is disabled through `canOpen(projects:)`, and
+    /// `openSelected()` reports `.staleWorkstream` if it is reached anyway.
+    /// A plain SwiftUI `Button.disabled(...)` in a SHEET, unlike a
     /// `Commands` menu item, is not subject to CLAUDE.md's "never
     /// `.disabled`" rule (that rule is specifically about `NSMenuItem` key
     /// equivalents being swallowed silently; nothing here intercepts a
@@ -462,7 +467,7 @@ struct ProjectChooserSheet: View {
     /// synchronously, so a click never moves it.
     private func projectList(projects: [ProjectRecord], missingSelectedFolder: Bool) -> some View {
         ScrollViewReader { proxy in
-            List(selection: Binding(get: { model.selection?.projectID }, set: { chooseProject($0) })) {
+            List(selection: Binding(get: { model.currentProject(in: projects)?.id }, set: { chooseProject($0) })) {
                 ForEach(model.visibleProjects(projects)) { project in
                     HStack {
                         projectLabel(for: project)
@@ -513,6 +518,7 @@ struct ProjectChooserSheet: View {
     /// The one Open path for the button, Return and a double-click: the
     /// visible, current selection in the effective workstream.
     private func openSelected() {
+        guard !hasOpened else { return }
         let projects = workspace.registry.projectsInDisplayOrder
         guard let workstreamID = effectiveSelection else {
             openError = PaneMCPSelectionError.staleWorkstream.message
@@ -523,6 +529,7 @@ struct ProjectChooserSheet: View {
     }
 
     private func open(project: ProjectRecord, workstreamID: WorkstreamID) {
+        guard !hasOpened else { return }
         openError = nil
         if model.paneType == .apiChat {
             guard Self.systemPromptIsValid(systemPrompt) else {
@@ -559,6 +566,7 @@ struct ProjectChooserSheet: View {
             canReloadMCPServers = error == .staleDraft || error == .catalogUnavailable
             return
         }
+        hasOpened = true
         dismiss()
     }
 
