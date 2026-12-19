@@ -118,8 +118,9 @@ nonisolated struct NewPaneOpenRequest: Equatable, Sendable {
 
 /// The New Pane sheet's per-presentation state, as a pure value: pane type,
 /// project filter, project selection, the MCP draft and the context it was
-/// built for, the seeded workstream, and the scroll-request counter. It
-/// holds no workspace reference; the sheet passes the projects (in display
+/// built for, the seeded workstream, the scroll-request counter, and the
+/// chosen MCP servers with how a move to another project carries them over.
+/// It holds no workspace reference; the sheet passes the projects (in display
 /// order) and the effective workstream into every query.
 nonisolated struct NewPaneSheetModel: Equatable, Sendable {
     /// The project count at which the filter field appears. Below it the
@@ -168,10 +169,13 @@ nonisolated struct NewPaneSheetModel: Equatable, Sendable {
     private(set) var mcpChoices: [SessionMCPServerChoice] = []
     private(set) var draftContext: NewPaneMCPDraftContext?
     private(set) var scrollRequest = 0
-    /// STUB (batch D, Amendment 1): declared, never written yet.
-    private(set) var chosenServers: NewPaneMCPCarrySource? = nil
-    /// STUB (batch D, Amendment 1): declared, never written yet.
-    private(set) var carryNotice: String? = nil
+    /// The servers the user last chose with Done (anything but None) or
+    /// last carried over. Outlives every draft rebuild, so a later move to
+    /// another project can still carry them.
+    private(set) var chosenServers: NewPaneMCPCarrySource?
+    /// What the last carry over did that the user should know, or nil.
+    /// Cleared by every draft install.
+    private(set) var carryNotice: String?
 
     init() {}
 
@@ -268,6 +272,7 @@ nonisolated struct NewPaneSheetModel: Equatable, Sendable {
         choices: [SessionMCPServerChoice],
         for context: NewPaneMCPDraftContext?
     ) {
+        carryNotice = nil
         guard let context else {
             mcpDraft = SessionMCPSelectionDraft()
             mcpChoices = []
@@ -408,53 +413,115 @@ nonisolated struct NewPaneSheetModel: Equatable, Sendable {
             return refusal
         }
         installDraft(draft, choices: choices, for: context)
+        chosenServers = draft.selection == .explicit([])
+            ? nil
+            : NewPaneMCPCarrySource(context: context, draft: draft, choices: choices)
         return nil
     }
 
     // MARK: - Carrying the chosen MCP servers over (Amendment 1)
-    // STUB (batch D): every member below is a sentinel or a no-op until
-    // implemented.
 
     /// The notice when a carry over is refused because the context moved.
-    static let carryOverRefusedMessage: String = "STUB"
+    static let carryOverRefusedMessage: String =
+        "The project or workstream changed before the MCP servers could be carried over. They are kept until you choose a project."
+
+    /// `name`, or `name (definitionIDLabel)` when the choice has a label.
+    private static func label(_ choice: SessionMCPServerChoice) -> String {
+        choice.definitionIDLabel.map { "\(choice.name) (\($0))" } ?? choice.name
+    }
 
     /// The chosen servers rebuilt for a target's fresh choices and
-    /// inherited draft.
+    /// inherited draft. Inherited carries as the target's own inherited
+    /// draft. An explicit selection carries as a new draft of the chosen ids
+    /// that are among the fresh eligible choices (fresh definitions, the
+    /// fresh choices' order, no baseline or preview); the rest are named as
+    /// dropped: by the chosen draft's definitions, then the chosen choices,
+    /// then "an unnamed server".
     static func carryOver(
         _ source: NewPaneMCPCarrySource,
         choices: [SessionMCPServerChoice],
         inherited: SessionMCPSelectionDraft
     ) -> NewPaneMCPCarryOver {
-        NewPaneMCPCarryOver(draft: SessionMCPSelectionDraft(), droppedNames: ["STUB"])
+        guard case .explicit(let ids) = source.draft.selection else {
+            return NewPaneMCPCarryOver(draft: inherited, droppedNames: [])
+        }
+        let kept = choices.filter { ids.contains($0.id) && $0.isEligible }
+        let keptIDs = Set(kept.map(\.id))
+        let droppedIDs = ids.subtracting(keptIDs)
+        var names: [String] = []
+        var named = Set<UUID>()
+        for choice in source.draft.selectedDefinitions where droppedIDs.contains(choice.id) && named.insert(choice.id).inserted {
+            names.append(label(choice))
+        }
+        for choice in source.choices where droppedIDs.contains(choice.id) && named.insert(choice.id).inserted {
+            names.append(label(choice))
+        }
+        names += Array(repeating: "an unnamed server", count: droppedIDs.count - named.count)
+        return NewPaneMCPCarryOver(
+            draft: SessionMCPSelectionDraft(selection: .explicit(keptIDs), selectedDefinitions: kept),
+            droppedNames: names
+        )
     }
 
     /// The notice after a carry over, or nil when nothing was dropped.
     static func carryOverNotice(_ carry: NewPaneMCPCarryOver) -> String? {
-        "STUB"
+        guard !carry.droppedNames.isEmpty else { return nil }
+        if carry.keepsNothing {
+            return "None of the chosen MCP servers are still available, so none were carried over."
+        }
+        return "Not carried over (no longer available): \(carry.droppedNames.joined(separator: ", "))."
     }
 
     /// The carry-over prompt's title.
     static func carryPromptTitle(targetName: String) -> String {
-        "STUB"
+        "Carry over your MCP servers to \u{201C}\(targetName)\u{201D}?"
     }
 
-    /// The carry-over prompt's message.
+    /// The carry-over prompt's message: what Carry Over keeps, what is no
+    /// longer available (only when something is), what Discard does, and
+    /// where Cancel returns (only when it can).
     static func carryPromptMessage(carry: NewPaneMCPCarryOver, targetName: String, returnName: String?) -> String {
-        "STUB"
+        let target = "\u{201C}\(targetName)\u{201D}"
+        var parts: [String] = []
+        if carry.draft.selection == .inherited {
+            parts.append("Carry Over uses the inherited servers for \(target).")
+        } else {
+            let labels = carry.draft.selectedDefinitions.map(label).joined(separator: ", ")
+            parts.append("Carry Over keeps \(labels) for \(target).")
+        }
+        if !carry.droppedNames.isEmpty {
+            parts.append("No longer available, so not carried over: \(carry.droppedNames.joined(separator: ", ")).")
+        }
+        parts.append("Discard starts with none.")
+        if let returnName {
+            parts.append("Cancel returns to \u{201C}\(returnName)\u{201D}.")
+        }
+        return parts.joined(separator: " ")
     }
 
     /// Forgets the chosen servers.
-    mutating func discardChosenServers() {}
+    mutating func discardChosenServers() {
+        chosenServers = nil
+    }
 
     /// What the move that made the current selection does with the chosen
     /// servers.
     func carryDecision(projects: [ProjectRecord], workstreamID: WorkstreamID?, prompting: Bool) -> NewPaneMCPCarryDecision {
-        .nothingChosen
+        guard let chosenServers else { return .nothingChosen }
+        guard let required = requiredDraftContext(projects: projects, workstreamID: workstreamID) else { return .hold }
+        if !prompting || !paneType.carriesConversation || required.projectID == chosenServers.context.projectID {
+            return .carry(required)
+        }
+        return .ask(required)
     }
 
-    /// The project Cancel returns to, when it can.
+    /// The project Cancel returns to, when it can: the chosen servers'
+    /// project, visible at the same id and folder, in the same workstream.
     func restorableProjectName(projects: [ProjectRecord], workstreamID: WorkstreamID?) -> String? {
-        nil
+        guard let chosenServers, workstreamID == chosenServers.context.workstreamID else { return nil }
+        return visibleProjects(projects).first {
+            $0.id == chosenServers.context.projectID && $0.folderPath == chosenServers.context.folderPath
+        }?.displayName
     }
 
     /// Applies a carry-over answer for `target` with fresh inputs.
@@ -466,7 +533,34 @@ nonisolated struct NewPaneSheetModel: Equatable, Sendable {
         projects: [ProjectRecord],
         workstreamID: WorkstreamID?,
         catalog: NewPaneMCPCatalogStatus
-    ) {}
+    ) {
+        switch answer {
+        case .discard:
+            chosenServers = nil
+            return
+        case .cancel:
+            if let chosenServers, restorableProjectName(projects: projects, workstreamID: workstreamID) != nil {
+                select(projectID: chosenServers.context.projectID, in: projects)
+                installDraft(chosenServers.draft, choices: chosenServers.choices, for: chosenServers.context)
+                scrollRequest += 1
+                return
+            }
+        case .carryOver:
+            break
+        }
+        guard let chosenServers else { return }
+        guard catalog == .hasChoices else { return }
+        guard requiredDraftContext(projects: projects, workstreamID: workstreamID) == target else {
+            carryNotice = Self.carryOverRefusedMessage
+            return
+        }
+        let carry = Self.carryOver(chosenServers, choices: choices, inherited: inherited)
+        installDraft(carry.draft, choices: choices, for: target)
+        self.chosenServers = carry.keepsNothing
+            ? nil
+            : NewPaneMCPCarrySource(context: target, draft: carry.draft, choices: choices)
+        carryNotice = Self.carryOverNotice(carry)
+    }
 
     /// The request Open sends, or nil when there is no workstream or current
     /// project, or a conversational pane's draft was built for another
