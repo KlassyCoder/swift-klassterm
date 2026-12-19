@@ -413,8 +413,9 @@ struct ProjectChooserSheet: View {
                 .disabled(!state.isEnabled)
                 .accessibilityValue(Text(state.text))
             Text(state.text)
-                .foregroundStyle(state == .failed(reason: state.text) ? Color.red : Color.secondary)
+                .foregroundStyle(state.isFailure ? Color.red : Color.secondary)
                 .lineLimit(2)
+                .help(state.text)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .accessibilityHidden(true)
             if canReloadMCPServers, state.isEnabled {

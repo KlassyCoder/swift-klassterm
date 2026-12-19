@@ -42,7 +42,7 @@ struct NewPaneMCPServersSheet: View {
                 .truncationMode(.middle)
                 .help(projectName)
             SessionMCPServerChecklist(choices: choices, draft: $draft, catalogUnavailable: catalogUnavailable)
-            if let message = blockingMessage ?? doneRefusal {
+            if let message = NewPaneSheetModel.pickerRefusalLine(blockingMessage: blockingMessage, doneRefusal: doneRefusal, catalogUnavailable: catalogUnavailable) {
                 Text(message)
                     .foregroundStyle(.red)
                     .fixedSize(horizontal: false, vertical: true)

@@ -53,9 +53,9 @@ nonisolated enum NewPaneMCPButtonState: Equatable, Sendable {
     }
 
     /// Whether the row draws the state red: true only for `.failed`.
-    /// STUB (review-fix batch C, finding 2): returns false until implemented.
     var isFailure: Bool {
-        false
+        if case .failed = self { return true }
+        return false
     }
 
     /// The summary or the reason.
@@ -259,26 +259,36 @@ nonisolated struct NewPaneSheetModel: Equatable, Sendable {
     /// opened for is no longer the current one.
     static let contextChangedMessage: String = "The project or workstream changed. Choose MCP servers again."
 
-    /// "Inherited", "None", or the selected servers' names.
-    /// STUB (review-fix batch C, finding 10): the signature takes the
-    /// choices; the body still returns the old count summary.
+    /// "Inherited", "None", or the selected servers' names in `choices`
+    /// order (`name`, or `name (definitionIDLabel)` when the choice has a
+    /// label), joined with ", ". When a selected id has no choice (the
+    /// catalog moved since the last rebuild) the names would be incomplete,
+    /// so it falls back to "N selected".
     static func selectionSummary(_ selection: PaneMCPSelection, choices: [SessionMCPServerChoice]) -> String {
         switch selection {
-        case .inherited: "Inherited"
-        case .explicit(let ids): ids.isEmpty ? "None" : "\(ids.count) selected"
+        case .inherited:
+            return "Inherited"
+        case .explicit(let ids):
+            guard !ids.isEmpty else { return "None" }
+            let selected = choices.filter { ids.contains($0.id) }
+            guard selected.count == ids.count else { return "\(ids.count) selected" }
+            return selected
+                .map { choice in choice.definitionIDLabel.map { "\(choice.name) (\($0))" } ?? choice.name }
+                .joined(separator: ", ")
         }
     }
 
     /// The refusal line the picker draws: `blockingMessage ?? doneRefusal`,
     /// or nil when the catalog is unavailable and that line is the
     /// catalog's own message (the checklist already draws it).
-    /// STUB (review-fix batch C, finding 3): returns a sentinel.
     static func pickerRefusalLine(
         blockingMessage: String?,
         doneRefusal: String?,
         catalogUnavailable: Bool
     ) -> String? {
-        "STUB"
+        guard let line = blockingMessage ?? doneRefusal else { return nil }
+        if catalogUnavailable, line == PaneMCPSelectionError.catalogUnavailable.message { return nil }
+        return line
     }
 
     /// Whether the picker's Reset to Inherited is enabled for its copy.
@@ -299,19 +309,20 @@ nonisolated struct NewPaneSheetModel: Equatable, Sendable {
         workstreamID: WorkstreamID?,
         catalog: NewPaneMCPCatalogStatus
     ) -> NewPaneMCPButtonState {
-        guard paneType.carriesConversation else {
-            return .disabled(reason: Self.noConversationMessage(for: paneType))
+        let section = mcpSectionState(projects: projects, workstreamID: workstreamID)
+        // The catalog outranks the workstream and the project, but not the
+        // pane type, which `mcpSectionState` alone decides.
+        if paneType.carriesConversation {
+            switch catalog {
+            case .unavailable:
+                return .failed(reason: PaneMCPSelectionError.catalogUnavailable.message)
+            case .empty:
+                return .disabled(reason: Self.emptyCatalogMessage)
+            case .hasChoices:
+                break
+            }
         }
-        switch catalog {
-        case .unavailable:
-            return .failed(reason: PaneMCPSelectionError.catalogUnavailable.message)
-        case .empty:
-            return .disabled(reason: Self.emptyCatalogMessage)
-        case .hasChoices:
-            break
-        }
-        guard workstreamID != nil else { return .disabled(reason: Self.noWorkstreamMessage) }
-        guard currentProject(in: projects) != nil else { return .disabled(reason: Self.noProjectMessage) }
+        if case .disabled(let message) = section { return .disabled(reason: message) }
         guard let context = requiredDraftContext(projects: projects, workstreamID: workstreamID),
               draftContext == context
         else { return .disabled(reason: Self.contextChangedMessage) }
