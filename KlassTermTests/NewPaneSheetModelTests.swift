@@ -1,0 +1,692 @@
+import Foundation
+import Testing
+@testable import KlassTerm
+
+/// Pins `NewPaneSheetModel`, the New Pane sheet's per-presentation state:
+/// the project filter and its threshold, the project selection and when it
+/// goes stale, the workstream seed and scroll requests, the MCP draft and
+/// the context it was built for, the MCP section's disabled messages, and
+/// the Open request. The model is a pure value with no workspace, so each
+/// test drives it with fixed project arrays exactly as the sheet's body
+/// passes them.
+///
+/// Fixture (`Fixture`, display order, fixed ids 1-8):
+///
+/// | Name        | Folder                 |
+/// |-------------|------------------------|
+/// | Alpha       | /tmp/np/alpha          |
+/// | Beta        | /tmp/np/beta           |
+/// | Café        | /tmp/np/h-folder       |
+/// | Docs        | /tmp/np/klassterm-docs |
+/// | Émile Tools | /tmp/np/emile-tools    |
+/// | Gamma       | /tmp/np/gamma          |
+/// | Omega       | /tmp/np/omega          |
+/// | Zeta        | /tmp/np/zeta           |
+///
+/// `all8` is that list; `seven` drops Zeta. The filter `"e"` matches Beta,
+/// Café, Docs (folder), Émile Tools, Omega and Zeta, and not Alpha or
+/// Gamma, so its first visible match is Beta while the first project
+/// overall is Alpha: that is the discriminant for the filter fallback.
+///
+/// Every expected value is a literal; none is computed by the model.
+@Suite("New Pane sheet model")
+struct NewPaneSheetModelTests {
+    private struct Fixture {
+        let alpha: ProjectRecord
+        let beta: ProjectRecord
+        let cafe: ProjectRecord
+        let docs: ProjectRecord
+        let emile: ProjectRecord
+        let gamma: ProjectRecord
+        let omega: ProjectRecord
+        let zeta: ProjectRecord
+        let w1: WorkstreamID
+        let w2: WorkstreamID
+        /// A server id for drafts that must differ from the default draft.
+        let serverID: UUID
+
+        var all8: [ProjectRecord] { [alpha, beta, cafe, docs, emile, gamma, omega, zeta] }
+        var seven: [ProjectRecord] { [alpha, beta, cafe, docs, emile, gamma, omega] }
+
+        init() throws {
+            func project(_ n: Int, _ folder: String, _ name: String) throws -> ProjectRecord {
+                let id = try #require(UUID(uuidString: "00000000-0000-0000-0000-00000000000\(n)"))
+                return ProjectRecord(
+                    id: id, folderPath: folder, displayName: name, addedAt: Date(timeIntervalSince1970: 0)
+                )
+            }
+            alpha = try project(1, "/tmp/np/alpha", "Alpha")
+            beta = try project(2, "/tmp/np/beta", "Beta")
+            // Precomposed U+00E9 and U+00C9, written as escapes so an editor
+            // cannot silently change the normalisation.
+            cafe = try project(3, "/tmp/np/h-folder", "Caf\u{E9}")
+            docs = try project(4, "/tmp/np/klassterm-docs", "Docs")
+            emile = try project(5, "/tmp/np/emile-tools", "\u{C9}mile Tools")
+            gamma = try project(6, "/tmp/np/gamma", "Gamma")
+            omega = try project(7, "/tmp/np/omega", "Omega")
+            zeta = try project(8, "/tmp/np/zeta", "Zeta")
+            let w1Raw = try #require(UUID(uuidString: "00000000-0000-0000-0000-000000000101"))
+            let w2Raw = try #require(UUID(uuidString: "00000000-0000-0000-0000-000000000102"))
+            w1 = WorkstreamID(w1Raw)
+            w2 = WorkstreamID(w2Raw)
+            serverID = try #require(UUID(uuidString: "00000000-0000-0000-0000-000000000201"))
+        }
+
+        func context(_ project: ProjectRecord, _ workstreamID: WorkstreamID) -> NewPaneMCPDraftContext {
+            NewPaneMCPDraftContext(projectID: project.id, folderPath: project.folderPath, workstreamID: workstreamID)
+        }
+
+        func choice(_ id: UUID) -> SessionMCPServerChoice {
+            SessionMCPServerChoice(
+                id: id, name: "fixture", scope: .global, scopeLabel: "Global",
+                isEligible: true, updatedAt: Date(timeIntervalSince1970: 0)
+            )
+        }
+    }
+
+    private let f: Fixture
+
+    /// Premise checks shared by every test: `ProjectRecord.init` standardizes
+    /// its folder path, so the literal paths below are confirmed to survive
+    /// it, and the fixture really is in the display order the sheet passes.
+    init() throws {
+        f = try Fixture()
+        try #require(
+            f.all8.map(\.folderPath) == [
+                "/tmp/np/alpha", "/tmp/np/beta", "/tmp/np/h-folder", "/tmp/np/klassterm-docs",
+                "/tmp/np/emile-tools", "/tmp/np/gamma", "/tmp/np/omega", "/tmp/np/zeta",
+            ],
+            "premise: ProjectRecord keeps the fixture's literal folder paths"
+        )
+        try #require(Set(f.all8.map(\.id)).count == 8, "premise: the eight fixture ids are distinct")
+        try #require(f.w1 != f.w2, "premise: the two workstream ids differ")
+        try #require(
+            ProjectRecord.displayOrdered(f.all8, locale: Locale(identifier: "en_US")).map(\.id) == f.all8.map(\.id),
+            "premise: the fixture is already in display order"
+        )
+    }
+
+    // MARK: - Filter threshold and matcher
+
+    /// Row M1 (R8). Production edit that makes this fail: compare with `>`
+    /// instead of `>=` (the field appears at 9, not 8), or change
+    /// `filterThreshold` from 8.
+    @Test func filterAppearsAtEightNotSeven() {
+        #expect([0, 7, 8, 9].map { NewPaneSheetModel.showsFilter(projectCount: $0) } == [false, false, true, true])
+        #expect(NewPaneSheetModel.filterThreshold == 8)
+    }
+
+    /// Row M2 (Q7). Each filter is run over all eight projects, so a match
+    /// on the wrong project fails as surely as a missing one. "klassterm"
+    /// appears only in Docs's folder name; "cafe" only in Café's display
+    /// name (its folder is "h-folder"); "np" only in the parent folder.
+    ///
+    /// Production edit that makes this fail: drop `.diacriticInsensitive`
+    /// or `.caseInsensitive`, stop testing the folder's last path
+    /// component, or test the whole `folderPath` instead (then "np"
+    /// matches all eight).
+    @Test func matchesNameOrFolderNameIgnoringCaseAndDiacritics() {
+        func matching(_ filter: String) -> [UUID] {
+            f.all8.filter { NewPaneSheetModel.matches($0, filter: filter) }.map(\.id)
+        }
+        #expect(matching("zeta") == [f.zeta.id])
+        #expect(matching("cafe") == [f.cafe.id])
+        #expect(matching("CAF\u{C9}") == [f.cafe.id])
+        #expect(matching("klassterm") == [f.docs.id])
+        #expect(matching("tools") == [f.emile.id])
+        #expect(matching("np") == [])
+    }
+
+    /// Row M3 (R7, the matcher's trailing-junk row). Production edit that
+    /// makes this fail: match the untrimmed text (then "  emile  " matches
+    /// nothing and "   " hides every row), or split the text into words
+    /// and match any of them (then "emile x" matches Émile Tools).
+    @Test func matcherTrimsAndTreatsBlankAsNoFilter() {
+        #expect(NewPaneSheetModel.matches(f.emile, filter: "  emile  "))
+        #expect(NewPaneSheetModel.matches(f.alpha, filter: ""))
+        #expect(NewPaneSheetModel.matches(f.alpha, filter: "   "))
+        #expect(!NewPaneSheetModel.matches(f.emile, filter: "emile x"))
+
+        var model = NewPaneSheetModel()
+        model.setFilterText("   ", projects: f.all8)
+        #expect(model.filterText == "   ")
+        #expect(model.visibleProjects(f.all8).map(\.id) == f.all8.map(\.id))
+    }
+
+    /// Row M4 (R9, safety property S3). The count drops from 8 to 7 while
+    /// "alpha" is stored: rows are unfiltered even before
+    /// `projectCountDidChange` clears the text.
+    ///
+    /// Production edit that makes this fail: apply `filterText` in
+    /// `visibleProjects` regardless of `showsFilter(projects.count)`, or
+    /// make `projectCountDidChange` keep the text below the threshold.
+    @Test func hiddenFilterNeverHidesRows() throws {
+        var model = NewPaneSheetModel()
+        model.setFilterText("alpha", projects: f.all8)
+        try #require(
+            model.visibleProjects(f.all8).map(\.id) == [f.alpha.id],
+            "positive control: at eight projects the filter applies"
+        )
+
+        #expect(model.filterText == "alpha")
+        #expect(model.visibleProjects(f.seven).map(\.id) == f.seven.map(\.id))
+
+        model.projectCountDidChange(7)
+        #expect(model.filterText == "")
+    }
+
+    // MARK: - Filter and selection (amendment 1, Q2)
+
+    /// Row M5 (R5, R5c; safety properties S1, S2). Alpha is selected with a
+    /// draft built for it; "e" hides Alpha, so the selection moves to Beta,
+    /// the first visible match, not Alpha's neighbour or the first project
+    /// overall. Until the sheet reinstalls the draft, Open refuses: the
+    /// draft is still Alpha's. Clearing the filter keeps Beta.
+    ///
+    /// Production edit that makes this fail: skip the fallback in
+    /// `setFilterText` (the selection becomes nil), fall back to
+    /// `projects.first` instead of `visibleProjects(projects).first` (it
+    /// stays Alpha), drop the `draftContext` comparison in `openRequest`,
+    /// or restore the pre-filter selection when the filter is cleared.
+    @Test func filterHidingTheSelectionSelectsTheFirstVisibleMatch() throws {
+        var model = NewPaneSheetModel()
+        model.seed(projectID: f.alpha.id, workstreamID: f.w1, in: f.all8)
+        let draft = SessionMCPSelectionDraft(selection: .explicit([f.serverID]))
+        model.installDraft(draft, choices: [], for: f.context(f.alpha, f.w1))
+        try #require(model.currentProject(in: f.all8)?.id == f.alpha.id, "positive control: Alpha is selected")
+        try #require(
+            model.openRequest(projects: f.all8, workstreamID: f.w1)?.project.id == f.alpha.id,
+            "positive control: Alpha's draft opens Alpha"
+        )
+
+        #expect(model.setFilterText("e", projects: f.all8) == true)
+        #expect(model.selection == NewPaneProjectSelection(projectID: f.beta.id, folderPath: "/tmp/np/beta"))
+        #expect(model.requiredDraftContext(projects: f.all8, workstreamID: f.w1) == f.context(f.beta, f.w1))
+        #expect(model.draftContext == f.context(f.alpha, f.w1))
+        #expect(model.openRequest(projects: f.all8, workstreamID: f.w1) == nil)
+
+        #expect(model.setFilterText("", projects: f.all8) == false)
+        #expect(model.selection?.projectID == f.beta.id)
+    }
+
+    /// Row M5b (R25). Add Folder clears the filter before seeding the new
+    /// project, so a project the filter hid is selected.
+    ///
+    /// Production edit that makes this fail: make `clearFilter` a no-op,
+    /// or have `seed` snapshot from a list still filtered by stale text.
+    @Test func clearFilterThenSeedSelectsAProjectTheFilterHid() throws {
+        var model = NewPaneSheetModel()
+        model.setFilterText("beta", projects: f.all8)
+        try #require(model.visibleProjects(f.all8).map(\.id) == [f.beta.id], "positive control: the filter hides Alpha")
+
+        model.clearFilter()
+        #expect(model.filterText == "")
+        model.seed(projectID: f.alpha.id, workstreamID: f.w1, in: f.all8)
+        #expect(model.currentProject(in: f.all8)?.id == f.alpha.id)
+    }
+
+    /// Row M5c (R5b, R5c). Text matching nothing clears the selection and
+    /// leaves no draft context; clearing the text does not bring the old
+    /// selection back.
+    ///
+    /// Production edit that makes this fail: keep a hidden selection when
+    /// nothing matches, or restore the pre-filter selection on clear.
+    @Test func filterMatchingNothingClearsTheSelectionAndClearingDoesNotRestore() throws {
+        var model = NewPaneSheetModel()
+        model.seed(projectID: f.alpha.id, workstreamID: f.w1, in: f.all8)
+        try #require(model.selection?.projectID == f.alpha.id, "positive control: Alpha is selected")
+
+        #expect(model.setFilterText("zzz", projects: f.all8) == true)
+        #expect(model.selection == nil)
+        #expect(model.requiredDraftContext(projects: f.all8, workstreamID: f.w1) == nil)
+
+        #expect(model.setFilterText("", projects: f.all8) == false)
+        #expect(model.selection == nil)
+    }
+
+    /// Row M6 (R5d). A filter that still shows the selection changes
+    /// nothing: no selection change is reported, so the sheet keeps the
+    /// draft.
+    ///
+    /// Production edit that makes this fail: always reselect the first
+    /// visible match on a filter edit, or always return true.
+    @Test func filterKeepingTheSelectionKeepsIt() throws {
+        var model = NewPaneSheetModel()
+        model.seed(projectID: f.alpha.id, workstreamID: f.w1, in: f.all8)
+        let draft = SessionMCPSelectionDraft(selection: .explicit([f.serverID]))
+        model.installDraft(draft, choices: [], for: f.context(f.alpha, f.w1))
+        try #require(model.selection?.projectID == f.alpha.id, "positive control: Alpha is selected")
+
+        #expect(model.setFilterText("alp", projects: f.all8) == false)
+        #expect(model.filterText == "alp")
+        #expect(model.selection == NewPaneProjectSelection(projectID: f.alpha.id, folderPath: "/tmp/np/alpha"))
+        #expect(model.mcpDraft == draft)
+        #expect(model.openRequest(projects: f.all8, workstreamID: f.w1)?.draft == draft)
+    }
+
+    /// Row M7 (R5b). Production edit that makes this fail: show the
+    /// untrimmed text in the message, use straight quotes, or let a filter
+    /// with no match fall back to showing every row.
+    @Test func filterMatchingNothing() throws {
+        var model = NewPaneSheetModel()
+        try #require(model.visibleProjects(f.all8).count == 8, "positive control: no filter shows every row")
+
+        model.setFilterText("zzz", projects: f.all8)
+        #expect(model.filterText == "zzz")
+        #expect(model.visibleProjects(f.all8).isEmpty)
+        #expect(NewPaneSheetModel.noMatchMessage(filter: " zzz ") == "No projects match \u{201C}zzz\u{201D}.")
+    }
+
+    /// Row M8 (R1, R41). Seeds and real filter edits request a scroll; a
+    /// user click and a repeated identical text do not.
+    ///
+    /// Production edit that makes this fail: increment `scrollRequest` in
+    /// `select` (a click would scroll the list), skip it in `seed` or
+    /// `setFilterText`, or touch `seededWorkstreamID` in `select`.
+    @Test func seedAndFilterRequestScrollButClickDoesNot() throws {
+        var model = NewPaneSheetModel()
+        try #require(model.scrollRequest == 0, "premise: a fresh model has requested no scroll")
+
+        model.seed(projectID: f.alpha.id, workstreamID: f.w1, in: f.all8)
+        #expect(model.scrollRequest == 1)
+
+        model.select(projectID: f.beta.id, in: f.all8)
+        #expect(model.selection == NewPaneProjectSelection(projectID: f.beta.id, folderPath: "/tmp/np/beta"))
+        #expect(model.scrollRequest == 1)
+        #expect(model.seededWorkstreamID == f.w1)
+
+        model.setFilterText("b", projects: f.all8)
+        #expect(model.scrollRequest == 2)
+        #expect(model.selection?.projectID == f.beta.id)
+
+        model.setFilterText("b", projects: f.all8)
+        #expect(model.scrollRequest == 2)
+    }
+
+    /// Row M9 (R1, R36 as rewritten). A workstream change whose default the
+    /// active filter hides, or with no default, selects the first visible
+    /// match; with nothing matching it selects nothing. The filter is never
+    /// cleared by a seed.
+    ///
+    /// Production edit that makes this fail: skip the fallback in `seed`
+    /// (the selection becomes nil), let `seed` keep the previous selection
+    /// when the default is hidden or nil (it stays Omega), clear the filter
+    /// in `seed`, or skip the scroll request.
+    @Test func seedOfAProjectTheFilterHidesSelectsTheFirstMatch() throws {
+        var model = NewPaneSheetModel()
+        model.seed(projectID: f.alpha.id, workstreamID: f.w1, in: f.all8)
+        try #require(model.selection?.projectID == f.alpha.id, "positive control: with no filter the default is selected")
+
+        model.setFilterText("e", projects: f.all8)
+        try #require(model.selection?.projectID == f.beta.id, "premise: the filter moved the selection to Beta")
+
+        let before = model.scrollRequest
+        model.seed(projectID: f.alpha.id, workstreamID: f.w2, in: f.all8)
+        #expect(model.selection == NewPaneProjectSelection(projectID: f.beta.id, folderPath: "/tmp/np/beta"))
+        #expect(model.seededWorkstreamID == f.w2)
+        #expect(model.scrollRequest == before + 1)
+        #expect(model.filterText == "e")
+
+        // A nil default under the filter: the first match, not the
+        // previous (still visible) selection.
+        model.select(projectID: f.omega.id, in: f.all8)
+        try #require(model.selection?.projectID == f.omega.id, "premise: Omega is visible under \"e\" and selected")
+        model.seed(projectID: nil, workstreamID: f.w1, in: f.all8)
+        #expect(model.selection?.projectID == f.beta.id)
+
+        model.setFilterText("zzz", projects: f.all8)
+        model.seed(projectID: f.alpha.id, workstreamID: f.w1, in: f.all8)
+        #expect(model.selection == nil)
+        #expect(model.seededWorkstreamID == f.w1)
+    }
+
+    // MARK: - Seed tracking and staleness
+
+    /// Row M10 (R1, R2; safety property S9). Production edit that makes
+    /// this fail: `needsReseed` returns false whenever a selection exists
+    /// (a workstream change would carry the previous seed), or `seed`
+    /// does not record its workstream.
+    @Test func needsReseedTracksTheSeededWorkstream() throws {
+        var model = NewPaneSheetModel()
+        #expect(model.needsReseed(for: f.w1) == true)
+
+        model.seed(projectID: f.alpha.id, workstreamID: f.w1, in: f.all8)
+        try #require(model.seededWorkstreamID == f.w1, "premise: the seed recorded its workstream")
+        #expect(model.needsReseed(for: f.w2) == true)
+        #expect(model.needsReseed(for: nil) == true)
+        #expect(model.needsReseed(for: f.w1) == false)
+
+        model.seed(projectID: nil, workstreamID: nil, in: f.all8)
+        #expect(model.selection == nil)
+        #expect(model.needsReseed(for: f.w1) == true)
+        #expect(model.needsReseed(for: nil) == false)
+    }
+
+    /// Row M11 (R14, R15, R16; safety property S2). The model holds only
+    /// the id and the folder path, so a rename keeps the selection current,
+    /// while a repointed or deleted project makes it stale.
+    ///
+    /// Production edit that makes this fail: compare the display name in
+    /// `currentProject` (a rename goes stale), compare only the id (a
+    /// repointed folder stays current), or return the snapshot instead of
+    /// the record from `projects` (the renamed label is lost).
+    @Test func staleSelectionIsNotCurrent() throws {
+        var model = NewPaneSheetModel()
+        model.seed(projectID: f.alpha.id, workstreamID: f.w1, in: f.all8)
+        try #require(model.currentProject(in: f.all8)?.id == f.alpha.id, "positive control: Alpha is current")
+        #expect(model.selectionIsStale(in: f.all8) == false)
+
+        let renamed = [ProjectRecord(id: f.alpha.id, folderPath: "/tmp/np/alpha", displayName: "Alpha Two")]
+            + f.all8.dropFirst()
+        #expect(model.currentProject(in: renamed)?.displayName == "Alpha Two")
+        #expect(model.selectionIsStale(in: renamed) == false)
+
+        let repointed = [ProjectRecord(id: f.alpha.id, folderPath: "/tmp/np/alpha-moved", displayName: "Alpha")]
+            + f.all8.dropFirst()
+        #expect(model.currentProject(in: repointed) == nil)
+        #expect(model.selectionIsStale(in: repointed) == true)
+
+        let deleted = Array(f.all8.dropFirst())
+        #expect(model.currentProject(in: deleted) == nil)
+        #expect(model.selectionIsStale(in: deleted) == true)
+        #expect(model.currentProject(in: []) == nil)
+        #expect(model.selectionIsStale(in: []) == true)
+
+        #expect(model.selection == NewPaneProjectSelection(projectID: f.alpha.id, folderPath: "/tmp/np/alpha"))
+    }
+
+    // MARK: - Draft context and Open
+
+    /// Row M12. Production edit that makes this fail: return a context for
+    /// the selection alone when the workstream is nil, or for a workstream
+    /// with no selection, or take the folder path from somewhere other than
+    /// the current project.
+    @Test func draftContextNeedsWorkstreamAndProject() {
+        var model = NewPaneSheetModel()
+        model.seed(projectID: f.alpha.id, workstreamID: f.w1, in: f.all8)
+        #expect(
+            model.requiredDraftContext(projects: f.all8, workstreamID: f.w1)
+                == NewPaneMCPDraftContext(projectID: f.alpha.id, folderPath: "/tmp/np/alpha", workstreamID: f.w1)
+        )
+        #expect(model.requiredDraftContext(projects: f.all8, workstreamID: nil) == nil)
+
+        let unselected = NewPaneSheetModel()
+        #expect(unselected.requiredDraftContext(projects: f.all8, workstreamID: f.w1) == nil)
+    }
+
+    /// Row M13 (safety property S1). A draft built for (Alpha, w1) is never
+    /// sent to w2 for a conversational pane; a Terminal pane ignores the
+    /// draft, so it may open into w2.
+    ///
+    /// Production edit that makes this fail: drop the `draftContext`
+    /// comparison from `openRequest` (w2 gets Alpha/w1's draft), apply it
+    /// to Terminal panes too, or return a default draft instead of
+    /// `mcpDraft`.
+    @Test func openRequestRefusesADraftBuiltForAnotherContext() throws {
+        var model = NewPaneSheetModel()
+        model.seed(projectID: f.alpha.id, workstreamID: f.w1, in: f.all8)
+        let draft = SessionMCPSelectionDraft(selection: .explicit([f.serverID]))
+        model.installDraft(draft, choices: [], for: f.context(f.alpha, f.w1))
+
+        #expect(
+            model.openRequest(projects: f.all8, workstreamID: f.w1)
+                == NewPaneOpenRequest(project: f.alpha, workstreamID: f.w1, paneType: .cli(.claude), draft: draft)
+        )
+        #expect(model.openRequest(projects: f.all8, workstreamID: f.w2) == nil)
+
+        model.paneType = .cli(.shell)
+        let shellRequest = try #require(model.openRequest(projects: f.all8, workstreamID: f.w2))
+        #expect(shellRequest.workstreamID == f.w2)
+        #expect(shellRequest.paneType == .cli(.shell))
+        #expect(shellRequest.draft == draft)
+
+        model.paneType = .apiChat
+        #expect(model.openRequest(projects: f.all8, workstreamID: f.w2)?.workstreamID == f.w2)
+    }
+
+    /// Row M14 (R11, R12, R13). The draft survives a round trip through
+    /// every pane type.
+    ///
+    /// Production edit that makes this fail: reset `mcpDraft` or
+    /// `draftContext` when `paneType` changes (for example in a `didSet`).
+    @Test func typeSwitchKeepsTheDraft() throws {
+        var model = NewPaneSheetModel()
+        model.seed(projectID: f.alpha.id, workstreamID: f.w1, in: f.all8)
+        let draft = SessionMCPSelectionDraft(selection: .explicit([f.serverID]))
+        model.installDraft(draft, choices: [f.choice(f.serverID)], for: f.context(f.alpha, f.w1))
+        try #require(model.mcpDraft == draft, "positive control: the draft is installed")
+
+        let round: [NewPaneType] = [.cli(.codex), .cli(.shell), .apiChat, .cli(.claude)]
+        for type in round {
+            model.paneType = type
+            #expect(model.mcpDraft == draft)
+            #expect(model.draftContext == f.context(f.alpha, f.w1))
+            #expect(model.openRequest(projects: f.all8, workstreamID: f.w1)?.draft == draft)
+            #expect(model.openRequest(projects: f.all8, workstreamID: f.w1)?.paneType == type)
+        }
+    }
+
+    // MARK: - MCP section
+
+    /// Row M15 (R3, R4, R12, R14, R20). Precedence: pane type, then
+    /// workstream, then a current project. The messages are literals here,
+    /// not the model's statics.
+    ///
+    /// Production edit that makes this fail: check the project before the
+    /// pane type, treat Codex as conversation-less, accept a stale
+    /// selection as a project, or change any message text.
+    @Test func sectionStatePrecedence() throws {
+        #expect(NewPaneSheetModel.noWorkstreamMessage == "Choose a workstream to set MCP servers.")
+        #expect(NewPaneSheetModel.noProjectMessage == "Select a project to choose its MCP servers.")
+        #expect(
+            NewPaneSheetModel.noConversationMessage(for: .cli(.shell))
+                == "Terminal panes do not use session MCP servers."
+        )
+
+        var model = NewPaneSheetModel()
+        model.paneType = .cli(.shell)
+        #expect(model.mcpSectionState(projects: f.all8, workstreamID: nil)
+            == .disabled("Terminal panes do not use session MCP servers."))
+        model.paneType = .cli(.claude)
+        #expect(model.mcpSectionState(projects: f.all8, workstreamID: nil)
+            == .disabled("Choose a workstream to set MCP servers."))
+        #expect(model.mcpSectionState(projects: f.all8, workstreamID: f.w1)
+            == .disabled("Select a project to choose its MCP servers."))
+
+        model.seed(projectID: f.alpha.id, workstreamID: f.w1, in: f.all8)
+        #expect(model.mcpSectionState(projects: f.all8, workstreamID: f.w1) == .enabled)
+        model.paneType = .cli(.codex)
+        #expect(model.mcpSectionState(projects: f.all8, workstreamID: f.w1) == .enabled)
+        model.paneType = .apiChat
+        #expect(model.mcpSectionState(projects: f.all8, workstreamID: f.w1)
+            == .disabled("API Chat panes do not use session MCP servers."))
+        model.paneType = .cli(.shell)
+        #expect(model.mcpSectionState(projects: f.all8, workstreamID: f.w1)
+            == .disabled("Terminal panes do not use session MCP servers."))
+
+        model.paneType = .cli(.claude)
+        #expect(model.mcpSectionState(projects: f.all8, workstreamID: nil)
+            == .disabled("Choose a workstream to set MCP servers."))
+        let repointed = [ProjectRecord(id: f.alpha.id, folderPath: "/tmp/np/alpha-moved", displayName: "Alpha")]
+            + f.all8.dropFirst()
+        #expect(model.mcpSectionState(projects: repointed, workstreamID: f.w1)
+            == .disabled("Select a project to choose its MCP servers."))
+    }
+
+    /// Row M16 (R19). Reset to Inherited is enabled only when it would
+    /// change something the user can see and the catalog can supply it.
+    ///
+    /// Production edit that makes this fail: ignore `catalogUnavailable`,
+    /// enable it when the draft is already inherited, enable it for a
+    /// Terminal pane, or skip the `draftContext` comparison (Reset would
+    /// act on a draft built for another workstream).
+    @Test func resetEnablement() throws {
+        var model = NewPaneSheetModel()
+        model.seed(projectID: f.alpha.id, workstreamID: f.w1, in: f.all8)
+        model.installDraft(SessionMCPSelectionDraft(), choices: [], for: f.context(f.alpha, f.w1))
+        #expect(model.canResetToInherited(projects: f.all8, workstreamID: f.w1, catalogUnavailable: false) == true)
+
+        #expect(model.canResetToInherited(projects: f.all8, workstreamID: f.w1, catalogUnavailable: true) == false)
+        #expect(model.canResetToInherited(projects: f.all8, workstreamID: f.w2, catalogUnavailable: false) == false)
+
+        model.paneType = .cli(.shell)
+        #expect(model.canResetToInherited(projects: f.all8, workstreamID: f.w1, catalogUnavailable: false) == false)
+        model.paneType = .cli(.claude)
+
+        model.installDraft(SessionMCPSelectionDraft(selection: .inherited), choices: [], for: f.context(f.alpha, f.w1))
+        #expect(model.canResetToInherited(projects: f.all8, workstreamID: f.w1, catalogUnavailable: false) == false)
+    }
+
+    /// Row M17 (R4). Installing with no context empties the draft, the
+    /// choices and the context together.
+    ///
+    /// Production edit that makes this fail: leave `mcpChoices` or
+    /// `draftContext` in place when the context is nil.
+    @Test func installingNoContextClearsDraftAndChoices() throws {
+        var model = NewPaneSheetModel()
+        let draft = SessionMCPSelectionDraft(selection: .explicit([f.serverID]))
+        model.installDraft(draft, choices: [f.choice(f.serverID)], for: f.context(f.alpha, f.w1))
+        try #require(model.mcpDraft == draft, "positive control: the draft is installed")
+        try #require(model.mcpChoices.map(\.id) == [f.serverID], "positive control: the choice is installed")
+        try #require(model.draftContext == f.context(f.alpha, f.w1), "positive control: the context is installed")
+
+        model.installDraft(SessionMCPSelectionDraft(), choices: [], for: nil)
+        #expect(model.mcpDraft == SessionMCPSelectionDraft())
+        #expect(model.mcpChoices.isEmpty)
+        #expect(model.draftContext == nil)
+    }
+
+    // MARK: - Double-click and project count
+
+    /// Row M18 (R28, R4). Only a double-click on the one selected row opens.
+    ///
+    /// Production edit that makes this fail: accept any id set containing
+    /// the selection (a multi-row double-click opens), or accept a set
+    /// whose single id is not the selection.
+    @Test func primaryActionOnlyOnTheSingleSelectedRow() {
+        var model = NewPaneSheetModel()
+        model.seed(projectID: f.alpha.id, workstreamID: f.w1, in: f.all8)
+        #expect(model.isPrimaryAction(on: [f.alpha.id]) == true)
+        #expect(model.isPrimaryAction(on: [f.beta.id]) == false)
+        #expect(model.isPrimaryAction(on: []) == false)
+        #expect(model.isPrimaryAction(on: [f.alpha.id, f.beta.id]) == false)
+
+        model.select(projectID: nil, in: f.all8)
+        #expect(model.selection == nil)
+        #expect(model.isPrimaryAction(on: [f.alpha.id]) == false)
+    }
+
+    /// Row M19 (R9, R10). Production edit that makes this fail: clear the
+    /// text at the threshold itself (8), keep it below it, or leave the
+    /// filter field's old text to reappear when the count returns to 8.
+    @Test func projectCountAtThresholdKeepsFilter() throws {
+        var model = NewPaneSheetModel()
+        model.setFilterText("a", projects: f.all8)
+        try #require(model.filterText == "a", "positive control: the text is stored")
+
+        model.projectCountDidChange(9)
+        #expect(model.filterText == "a")
+        model.projectCountDidChange(8)
+        #expect(model.filterText == "a")
+        model.projectCountDidChange(7)
+        #expect(model.filterText == "")
+
+        #expect(model.visibleProjects(f.all8).map(\.id) == f.all8.map(\.id))
+    }
+
+    // MARK: - Amendment 1 rows
+
+    /// Row M20 (R5e). With nothing selected, an active filter selects its
+    /// first match; whitespace-only text is not active, and below the
+    /// threshold the text is ignored.
+    ///
+    /// Production edit that makes this fail: gate the fallback on an
+    /// existing selection (nothing is selected), treat untrimmed
+    /// whitespace as an active filter, or apply the fallback below the
+    /// threshold.
+    @Test func blankSelectionTakesTheFirstMatchOnlyUnderAnActiveFilter() {
+        var active = NewPaneSheetModel()
+        #expect(active.setFilterText("omega", projects: f.all8) == true)
+        #expect(active.selection?.projectID == f.omega.id)
+
+        var blank = NewPaneSheetModel()
+        #expect(blank.setFilterText("   ", projects: f.all8) == false)
+        #expect(blank.filterText == "   ")
+        #expect(blank.selection == nil)
+
+        var belowThreshold = NewPaneSheetModel()
+        #expect(belowThreshold.setFilterText("omega", projects: f.seven) == false)
+        #expect(belowThreshold.filterText == "omega")
+        #expect(belowThreshold.selection == nil)
+        #expect(belowThreshold.visibleProjects(f.seven).map(\.id) == f.seven.map(\.id))
+    }
+
+    /// Row M21 (R5f). A user deselect under the filter stays empty until
+    /// the text really changes; a user click cannot select a hidden row.
+    ///
+    /// Production edit that makes this fail: apply the fallback in
+    /// `select`, drop the same-text early return in `setFilterText` (the
+    /// binding re-setting "e" would reselect Beta and scroll), or let
+    /// `select` snapshot from `projects` instead of the visible rows.
+    @Test func userDeselectUnderAFilterStaysDeselected() throws {
+        var model = NewPaneSheetModel()
+        model.setFilterText("e", projects: f.all8)
+        try #require(model.selection?.projectID == f.beta.id, "positive control: the filter selected Beta")
+
+        model.select(projectID: nil, in: f.all8)
+        #expect(model.selection == nil)
+        model.select(projectID: f.alpha.id, in: f.all8)
+        #expect(model.selection == nil)
+
+        let before = model.scrollRequest
+        #expect(model.setFilterText("e", projects: f.all8) == false)
+        #expect(model.selection == nil)
+        #expect(model.scrollRequest == before)
+
+        model.setFilterText("ez", projects: f.all8)
+        #expect(model.selection == nil)
+        #expect(model.setFilterText("et", projects: f.all8) == true)
+        #expect(model.selection?.projectID == f.beta.id)
+    }
+
+    /// Row M22 (R14b). A stale selection counts as hidden on the next
+    /// filter edit, so it moves to the first visible match and stops being
+    /// stale.
+    ///
+    /// Amendment 1 used Alpha repointed to "/tmp/np/alpha-moved" here, but
+    /// that folder name contains "e", so the moved Alpha is itself the
+    /// first match. The first arm uses "/tmp/np/alpha-2", which does not;
+    /// the second arm keeps "alpha-moved" and pins that the same project
+    /// is recaptured at its new path.
+    ///
+    /// Production edit that makes this fail: gate the fallback on a hidden
+    /// selection only (`selection` is still in `visibleProjects` by id)
+    /// rather than on `currentProject == nil`, so a stale selection is
+    /// kept; or fall back to `projects.first`.
+    @Test func staleSelectionMovesToTheFirstMatchOnAFilterEdit() throws {
+        let movedOut = ProjectRecord(id: f.alpha.id, folderPath: "/tmp/np/alpha-2", displayName: "Alpha")
+        try #require(
+            !movedOut.folderPath.contains("e") && !movedOut.displayName.lowercased().contains("e"),
+            "premise: the repointed Alpha does not match \"e\""
+        )
+        let repointed = [movedOut] + f.all8.dropFirst()
+
+        var model = NewPaneSheetModel()
+        model.seed(projectID: f.alpha.id, workstreamID: f.w1, in: f.all8)
+        try #require(model.selectionIsStale(in: repointed), "positive control: the selection is stale")
+
+        #expect(model.setFilterText("e", projects: repointed) == true)
+        #expect(model.selection == NewPaneProjectSelection(projectID: f.beta.id, folderPath: "/tmp/np/beta"))
+        #expect(model.selectionIsStale(in: repointed) == false)
+
+        let movedIn = ProjectRecord(id: f.alpha.id, folderPath: "/tmp/np/alpha-moved", displayName: "Alpha")
+        let repointedMatching = [movedIn] + f.all8.dropFirst()
+        var recapture = NewPaneSheetModel()
+        recapture.seed(projectID: f.alpha.id, workstreamID: f.w1, in: f.all8)
+        try #require(recapture.selectionIsStale(in: repointedMatching), "positive control: the selection is stale")
+
+        #expect(recapture.setFilterText("e", projects: repointedMatching) == true)
+        #expect(recapture.selection == NewPaneProjectSelection(projectID: f.alpha.id, folderPath: "/tmp/np/alpha-moved"))
+        #expect(recapture.selectionIsStale(in: repointedMatching) == false)
+    }
+}
