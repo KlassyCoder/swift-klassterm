@@ -770,11 +770,18 @@ struct NewPaneSheetWiringScanTests {
     /// draft. The condition is the header of the brace block that directly
     /// encloses the button: the text between the previous `{` or `}` and
     /// that block's `{`, after its `if`. The modal offers no Reload (Q2).
+    /// Reload calls `reloadMCPServers()`, which rebuilds the draft and then
+    /// carries the chosen servers that are still available back into it
+    /// silently, so the next Open succeeds without losing them (Amendment
+    /// 1 Q4, C30).
     ///
     /// Production edit that makes this fail: show Reload on
     /// `canReloadMCPServers` alone (`if canReloadMCPServers {`), make it do
-    /// anything but `resetMCPDraft()`, move it out of `mcpButtonRow`, or
-    /// add a Reload to the picker modal.
+    /// anything but `reloadMCPServers()` (for example the old
+    /// `resetMCPDraft()` alone, which discards the chosen servers), make
+    /// `reloadMCPServers()` skip the settle, settle before the rebuild, or
+    /// prompt from it, move it out of `mcpButtonRow`, or add a Reload to
+    /// the picker modal.
     @Test func reloadShownOnlyWhileTheButtonIsEnabled() throws {
         let sheet = try Self.sheet()
         let row = try Self.mcpRow(sheet)
@@ -788,7 +795,12 @@ struct NewPaneSheetWiringScanTests {
         let condition = Self.squeezed(String(segment[keyword.upperBound...]))
         #expect(condition.contains("canReloadMCPServers"), "positive control: the isolated condition is the Reload condition")
         #expect(condition.contains("state.isEnabled"), "Reload must also require the MCP Servers… button to be enabled")
-        #expect(Self.has(row, #"Button("Reload MCP Servers") { resetMCPDraft() }"#))
+        #expect(Self.has(row, #"Button("Reload MCP Servers") { reloadMCPServers() }"#))
+        let reloadBody = try #require(
+            S.bracedBody(after: "func reloadMCPServers()", in: sheet)?.body,
+            "the sheet has no reloadMCPServers()"
+        )
+        #expect(Self.squeezed(reloadBody) == "resetMCPDraft()settleChosenServers(prompting:false)")
 
         let picker = try Self.picker()
         #expect(!picker.contains("Reload MCP Servers"), "the MCP picker must not offer Reload")
@@ -1015,5 +1027,195 @@ struct NewPaneSheetWiringScanTests {
         ] {
             #expect(!picker.contains(token), "the MCP picker must not contain \(token)")
         }
+    }
+
+    // MARK: - S22 and S23 carrying the chosen servers over (Amendment 1)
+
+    /// Whether every needle occurs in `text` (both squeezed) and their
+    /// first occurrences are in the given order.
+    private static func inOrder(_ needles: [String], in text: String) -> Bool {
+        let offsets = needles.map { squeezedOffset(of: $0, in: text) }
+        let found = offsets.compactMap { $0 }
+        guard found.count == needles.count else { return false }
+        return zip(found, found.dropFirst()).allSatisfy { $0 < $1 }
+    }
+
+    /// Self-test for `inOrder`: it rejects a missing needle and a reversed
+    /// pair, so the S23 order clauses cannot pass on text they did not
+    /// find. Fails only if `inOrder` is broken.
+    @Test func inOrderMatcherRejectsMissingAndReversedNeedles() {
+        let sample = "model.select(projectID: id)\nresetMCPDraft()\nsettleChosenServers(prompting: true)"
+        #expect(Self.inOrder(["model.select(", "resetMCPDraft()", "settleChosenServers(prompting: true)"], in: sample))
+        #expect(!Self.inOrder(["settleChosenServers(prompting: true)", "resetMCPDraft()"], in: sample))
+        #expect(!Self.inOrder(["resetMCPDraft()", "settleChosenServers(prompting: false)"], in: sample))
+    }
+
+    /// **S22 `carryPromptPresentedFromTheSheetRoot` (Amendment 1 C1-C6,
+    /// C34, C35, A10).** The New Pane sheet asks with one
+    /// `.confirmationDialog` at its root, driven by
+    /// `@State private var carryPrompt: MCPCarryPrompt?` (a fresh `id`, the
+    /// target context, and the text computed when raised) with
+    /// `presenting: carryPrompt` and a visible title. Its actions answer
+    /// the closure's `prompt`: Carry Over is the default (Return), Discard
+    /// is destructive, Cancel has the cancel role (Esc). An answer clears
+    /// only its own prompt and resolves with fresh reads (registry,
+    /// workstream, catalog, the target's choices and inherited draft),
+    /// never the body pass's captured `projects` or `catalog`. The notice
+    /// is drawn in the body as a secondary caption limited to two lines
+    /// with its full text as the tooltip.
+    ///
+    /// Production edit that makes this fail: present with `.alert` or a
+    /// second `.sheet`, hide the title, drop the default shortcut or a
+    /// role, act on `carryPrompt` instead of the closure's `prompt`, clear
+    /// a newer prompt (`carryPrompt = nil` unconditionally), answer with
+    /// the body's `projects` or `catalog`, or draw the notice without
+    /// `.lineLimit(2)` or `.help(notice)`.
+    @Test func carryPromptPresentedFromTheSheetRoot() throws {
+        let sheet = try Self.sheet()
+        let body = try Self.sheetBody(sheet)
+        #expect(Self.has(sheet, "@State private var carryPrompt: MCPCarryPrompt?"))
+        let promptType = try #require(S.bracedBody(after: "struct MCPCarryPrompt", in: sheet)?.body, "the sheet has no MCPCarryPrompt")
+        #expect(Self.has(promptType, "let id = UUID()"))
+        #expect(Self.has(promptType, "let target: NewPaneMCPDraftContext"))
+        #expect(Self.has(promptType, "let title: String"))
+        #expect(Self.has(promptType, "let message: String"))
+
+        #expect(S.tokenOffsets(".confirmationDialog(", in: sheet).count == 1, "the New Pane sheet must present exactly one dialog")
+        #expect(!sheet.contains(".alert("), "the New Pane sheet must not present an alert")
+        #expect(S.tokenOffsets(".sheet(", in: sheet).count == 1, "the New Pane sheet must still present exactly one sheet")
+
+        let dialogArguments = try #require(
+            S.balancedArguments(of: ".confirmationDialog(", in: body).first,
+            "the body does not present a .confirmationDialog"
+        )
+        let arguments = Self.squeezed(dialogArguments)
+        #expect(arguments.hasPrefix("carryPrompt?.title??\"\""))
+        #expect(arguments.contains("isPresented:Binding(get:{carryPrompt!=nil},set:{if!$0{carryPrompt=nil}})"))
+        #expect(arguments.contains("titleVisibility:.visible"))
+        #expect(arguments.contains("presenting:carryPrompt"))
+        let actions = try #require(
+            S.bracedBody(after: ".confirmationDialog(" + dialogArguments + ")", in: body)?.body,
+            "the dialog has no actions closure"
+        )
+        try #require(Self.has(actions, "prompt in"), "positive control: the actions closure takes the presented prompt")
+        #expect(Self.has(actions, #"Button("Carry Over") { answerCarryPrompt(prompt, .carryOver) }"#))
+        let carryChain = try #require(Self.modifiers(after: #"Button("Carry Over")"#, in: actions), "the dialog has no Carry Over action")
+        #expect(carryChain.contains(".keyboardShortcut(.defaultAction)"))
+        #expect(Self.has(actions, #"Button("Discard", role: .destructive) { answerCarryPrompt(prompt, .discard) }"#))
+        #expect(Self.has(actions, #"Button("Cancel", role: .cancel) { answerCarryPrompt(prompt, .cancel) }"#))
+        #expect(S.tokenOffsets("carryPrompt", in: actions).isEmpty, "the actions must answer the closure's prompt, not read carryPrompt")
+        #expect(Self.has(body, "message: { prompt in Text(prompt.message) }"))
+
+        let answer = try #require(S.bracedBody(after: "func answerCarryPrompt(", in: sheet)?.body, "the sheet has no answerCarryPrompt(_:_:)")
+        #expect(Self.squeezed(answer).hasPrefix("ifcarryPrompt?.id==prompt.id{carryPrompt=nil}"), "an answer must clear only its own prompt")
+        #expect(Self.has(answer, "resolveChosenServers(answer, into: prompt.target)"))
+
+        let resolve = try #require(S.bracedBody(after: "func resolveChosenServers(", in: sheet)?.body, "the sheet has no resolveChosenServers(_:into:)")
+        try #require(Self.has(resolve, "model.answerCarryPrompt("), "positive control: resolveChosenServers answers through the model")
+        #expect(Self.has(resolve, "workspace.chooserMCPServerChoices(projectID: target.projectID, workstreamID: target.workstreamID)"))
+        #expect(Self.has(resolve, "workspace.chooserMCPInheritedDraft(projectID: target.projectID, workstreamID: target.workstreamID)"))
+        #expect(Self.has(resolve, "projects: workspace.registry.projectsInDisplayOrder"))
+        #expect(Self.has(resolve, "workstreamID: effectiveSelection"))
+        #expect(Self.has(resolve, "catalog: currentCatalogStatus"))
+        #expect(!Self.has(resolve, "projects: projects"))
+        #expect(!Self.has(resolve, "catalog: catalog"))
+
+        #expect(Self.has(body, "if let notice = model.carryNotice"))
+        let noticeChain = try #require(Self.modifierChain(after: "Text(notice)", in: body), "the body does not draw Text(notice)")
+        #expect(noticeChain.contains(".font(.caption)"))
+        #expect(noticeChain.contains(".foregroundStyle(.secondary)"))
+        #expect(noticeChain.contains(".lineLimit(2)"))
+        #expect(noticeChain.contains(".help(notice)"))
+    }
+
+    /// **S23 `everyMoveSettlesTheChosenServers` (Amendment 1 C1, C7, C8,
+    /// C11, C14, C16, C20-C24, C30, C31, C33, A7, A8, A9, A11).** Every
+    /// move rebuilds the draft first and then settles the chosen servers
+    /// through `settleChosenServers(prompting:)`: a row click or arrow key
+    /// (`chooseProject`), the sheet's workstream picker
+    /// (`userSelectWorkstream`) and Add Folder prompt; a filter edit that
+    /// moves the selection, the programmatic reseed (which first withdraws
+    /// a pending prompt) and a catalog status change never prompt. Settling
+    /// never replaces a pending prompt unless prompting, reads fresh
+    /// state, never asks while the picker is up, and does not raise a
+    /// prompt that would keep nothing. `selectProject`, `selectWorkstream`
+    /// and `resetMCPDraft` never settle (their callers do), nothing in the
+    /// sheet discards directly, and no pane opens and no picker presents
+    /// while a prompt is pending.
+    ///
+    /// Production edit that makes this fail: settle before the rebuild,
+    /// prompt from a programmatic path (`prompting: true` in `applyFilter`,
+    /// the reseed, the catalog handler or `reloadMCPServers()`), settle in
+    /// the reseed closure outside `needsReseed`, keep a pending prompt on
+    /// reseed, drop the `prompting || carryPrompt == nil` guard, the
+    /// `mcpEditor == nil` guard or the `keepsNothing` check, let
+    /// `selectProject` settle (Add Folder and the reseed would settle
+    /// twice), or drop the `carryPrompt == nil` guard from `openSelected()`,
+    /// `canOpen(projects:)` or `presentMCPEditor()`.
+    @Test func everyMoveSettlesTheChosenServers() throws {
+        let sheet = try Self.sheet()
+        let body = try Self.sheetBody(sheet)
+
+        let chooseProject = try #require(S.bracedBody(after: "func chooseProject(", in: sheet)?.body, "the sheet has no chooseProject(_:)")
+        try #require(chooseProject.contains("model.select("), "positive control: chooseProject was isolated")
+        #expect(Self.inOrder(["model.select(", "resetMCPDraft()", "settleChosenServers(prompting: true)"], in: chooseProject))
+
+        let applyFilter = try #require(S.bracedBody(after: "func applyFilter(", in: sheet)?.body, "the sheet has no applyFilter(_:)")
+        let moved = try #require(S.bracedBody(after: "if model.setFilterText(", in: applyFilter)?.body, "applyFilter has no if model.setFilterText( block")
+        #expect(Self.inOrder(["resetMCPDraft()", "settleChosenServers(prompting: false)"], in: moved))
+        #expect(S.tokenOffsets("settleChosenServers(", in: applyFilter).count == 1, "applyFilter settles only when the selection moved")
+
+        let addFolder = try #require(S.bracedBody(after: "func addFolder()", in: sheet)?.body, "the addFolder body could not be isolated")
+        let registeredStart = try #require(addFolder.range(of: "case .registered(let record):"))
+        let afterRegistered = addFolder[registeredStart.upperBound...]
+        let registeredEnd = try #require(afterRegistered.range(of: "case .addFailed"))
+        let registered = String(afterRegistered[..<registeredEnd.lowerBound])
+        try #require(registered.contains("workspace.registry.refreshBranch(for: record.id)"), "positive control: the registered arm was isolated")
+        #expect(Self.inOrder(["selectProject(selectedProjectID: record.id)", "settleChosenServers(prompting: true)"], in: registered))
+
+        let picker = try #require(S.bracedBody(after: "var workstreamPicker", in: sheet)?.body, "the sheet has no workstreamPicker")
+        try #require(picker.contains("WorkstreamPicker("), "positive control: the workstream picker was isolated")
+        #expect(Self.has(picker, "set: { userSelectWorkstream($0) }"))
+        let userSelect = try #require(S.bracedBody(after: "func userSelectWorkstream(", in: sheet)?.body, "the sheet has no userSelectWorkstream(_:)")
+        #expect(Self.squeezed(userSelect) == "selectWorkstream(workstreamID)settleChosenServers(prompting:true)")
+
+        let reseed = try #require(
+            Self.trailingClosure(of: ".onChange(", arguments: "of: effectiveSelection", in: body),
+            "the body has no .onChange(of: effectiveSelection) handler"
+        )
+        let gated = try #require(S.bracedBody(after: "if model.needsReseed(for: selection)", in: reseed)?.body, "the reseed closure has no needsReseed block")
+        #expect(Self.squeezed(gated) == "carryPrompt=nilselectWorkstream(selection)settleChosenServers(prompting:false)")
+        #expect(S.tokenOffsets("settleChosenServers(", in: reseed).count == 1, "the reseed settles only inside the needsReseed block")
+
+        let catalogClosure = try #require(
+            Self.trailingClosure(of: ".onChange(", arguments: "of: catalog", in: body),
+            "the body has no .onChange(of: catalog) handler"
+        )
+        #expect(Self.inOrder(["resetMCPDraft()", "settleChosenServers(prompting: false)"], in: catalogClosure))
+
+        let settle = try #require(S.bracedBody(after: "func settleChosenServers(", in: sheet)?.body, "the sheet has no settleChosenServers(prompting:)")
+        let squeezedSettle = Self.squeezed(settle)
+        #expect(squeezedSettle.hasPrefix("guardprompting||carryPrompt==nilelse{return}"), "settling must not replace a pending prompt unless prompting")
+        #expect(squeezedSettle.contains("letprojects=workspace.registry.projectsInDisplayOrder"))
+        #expect(squeezedSettle.contains("model.carryDecision(projects:projects,workstreamID:effectiveSelection,prompting:prompting)"))
+        #expect(squeezedSettle.contains("guardmcpEditor==nil"))
+        #expect(squeezedSettle.contains("preview.keepsNothing"))
+        #expect(squeezedSettle.contains("model.restorableProjectName("))
+        #expect(squeezedSettle.contains("carryPrompt=MCPCarryPrompt("))
+
+        for name in ["func selectProject(", "func selectWorkstream(", "func resetMCPDraft()"] {
+            let function = try #require(S.bracedBody(after: name, in: sheet)?.body, "the sheet has no \(name)")
+            try #require(function.contains("model.") || function.contains("selectProject("), "positive control: the function body was isolated")
+            #expect(!function.contains("settleChosenServers"), "\(name) must not settle")
+        }
+        #expect(!sheet.contains("discardChosenServers"))
+        #expect(Self.squeezed(sheet).components(separatedBy: "prompting:true").count - 1 == 3, "only the three user moves prompt")
+
+        let selected = try #require(S.bracedBody(after: "func openSelected()", in: sheet)?.body, "the sheet has no openSelected()")
+        #expect(Self.squeezed(selected).hasPrefix("guard!hasOpenedelse{return}guardcarryPrompt==nilelse{return}"))
+        let canOpen = try #require(S.bracedBody(after: "func canOpen(projects:", in: sheet)?.body, "the sheet has no canOpen(projects:)")
+        #expect(Self.has(canOpen, "carryPrompt == nil"))
+        let present = try #require(S.bracedBody(after: "func presentMCPEditor()", in: sheet)?.body, "the sheet has no presentMCPEditor()")
+        #expect(Self.squeezed(present).hasPrefix("guard!hasOpened,mcpEditor==nilelse{return}guardcarryPrompt==nilelse{return}"))
     }
 }

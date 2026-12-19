@@ -75,6 +75,39 @@ nonisolated struct NewPaneMCPEditorSeed: Equatable, Sendable {
     let choices: [SessionMCPServerChoice]
 }
 
+/// The MCP servers the user chose: the (context, draft, choices) last
+/// accepted with Done in the picker (anything but None), or last carried
+/// over (Amendment 1 section 2.1).
+nonisolated struct NewPaneMCPCarrySource: Equatable, Sendable {
+    let context: NewPaneMCPDraftContext
+    let draft: SessionMCPSelectionDraft
+    let choices: [SessionMCPServerChoice]
+}
+
+/// The chosen servers rebuilt for a new context: the draft to install and
+/// the labels of the servers that are no longer available.
+nonisolated struct NewPaneMCPCarryOver: Equatable, Sendable {
+    let draft: SessionMCPSelectionDraft
+    let droppedNames: [String]
+
+    var keepsNothing: Bool { draft.selection == .explicit([]) }
+}
+
+/// What a move does with the chosen servers.
+nonisolated enum NewPaneMCPCarryDecision: Equatable, Sendable {
+    case nothingChosen
+    case hold
+    case carry(NewPaneMCPDraftContext)
+    case ask(NewPaneMCPDraftContext)
+}
+
+/// The carry-over prompt's answers.
+nonisolated enum NewPaneMCPCarryAnswer: Equatable, Sendable {
+    case carryOver
+    case discard
+    case cancel
+}
+
 /// Everything Open needs, captured from one consistent model state.
 nonisolated struct NewPaneOpenRequest: Equatable, Sendable {
     let project: ProjectRecord
@@ -135,6 +168,10 @@ nonisolated struct NewPaneSheetModel: Equatable, Sendable {
     private(set) var mcpChoices: [SessionMCPServerChoice] = []
     private(set) var draftContext: NewPaneMCPDraftContext?
     private(set) var scrollRequest = 0
+    /// STUB (batch D, Amendment 1): declared, never written yet.
+    private(set) var chosenServers: NewPaneMCPCarrySource? = nil
+    /// STUB (batch D, Amendment 1): declared, never written yet.
+    private(set) var carryNotice: String? = nil
 
     init() {}
 
@@ -373,6 +410,63 @@ nonisolated struct NewPaneSheetModel: Equatable, Sendable {
         installDraft(draft, choices: choices, for: context)
         return nil
     }
+
+    // MARK: - Carrying the chosen MCP servers over (Amendment 1)
+    // STUB (batch D): every member below is a sentinel or a no-op until
+    // implemented.
+
+    /// The notice when a carry over is refused because the context moved.
+    static let carryOverRefusedMessage: String = "STUB"
+
+    /// The chosen servers rebuilt for a target's fresh choices and
+    /// inherited draft.
+    static func carryOver(
+        _ source: NewPaneMCPCarrySource,
+        choices: [SessionMCPServerChoice],
+        inherited: SessionMCPSelectionDraft
+    ) -> NewPaneMCPCarryOver {
+        NewPaneMCPCarryOver(draft: SessionMCPSelectionDraft(), droppedNames: ["STUB"])
+    }
+
+    /// The notice after a carry over, or nil when nothing was dropped.
+    static func carryOverNotice(_ carry: NewPaneMCPCarryOver) -> String? {
+        "STUB"
+    }
+
+    /// The carry-over prompt's title.
+    static func carryPromptTitle(targetName: String) -> String {
+        "STUB"
+    }
+
+    /// The carry-over prompt's message.
+    static func carryPromptMessage(carry: NewPaneMCPCarryOver, targetName: String, returnName: String?) -> String {
+        "STUB"
+    }
+
+    /// Forgets the chosen servers.
+    mutating func discardChosenServers() {}
+
+    /// What the move that made the current selection does with the chosen
+    /// servers.
+    func carryDecision(projects: [ProjectRecord], workstreamID: WorkstreamID?, prompting: Bool) -> NewPaneMCPCarryDecision {
+        .nothingChosen
+    }
+
+    /// The project Cancel returns to, when it can.
+    func restorableProjectName(projects: [ProjectRecord], workstreamID: WorkstreamID?) -> String? {
+        nil
+    }
+
+    /// Applies a carry-over answer for `target` with fresh inputs.
+    mutating func answerCarryPrompt(
+        _ answer: NewPaneMCPCarryAnswer,
+        target: NewPaneMCPDraftContext,
+        choices: [SessionMCPServerChoice],
+        inherited: SessionMCPSelectionDraft,
+        projects: [ProjectRecord],
+        workstreamID: WorkstreamID?,
+        catalog: NewPaneMCPCatalogStatus
+    ) {}
 
     /// The request Open sends, or nil when there is no workstream or current
     /// project, or a conversational pane's draft was built for another

@@ -1255,4 +1255,490 @@ struct NewPaneSheetModelTests {
         #expect(M.pickerRefusalLine(blockingMessage: nil, doneRefusal: nil, catalogUnavailable: false) == nil)
         #expect(PaneMCPSelectionError.catalogUnavailable.message == Self.unavailableMessage)
     }
+
+    // MARK: - Carrying the chosen servers over (Amendment 1, finding 11)
+
+    // Literals below come from Amendment 1 sections 2.3, 2.5 and 2.6,
+    // approved by Corey with its recommendations (Q1-Q6, 2026-12-19). The
+    // labels reuse the named summary's format (`Self.github201`,
+    // `Self.github203`, review finding 10).
+
+    private static let carryRefused =
+        "The project or workstream changed before the MCP servers could be carried over. They are kept until you choose a project."
+    private static let noneCarried = "None of the chosen MCP servers are still available, so none were carried over."
+
+    /// `d` of Amendment 1 section 8: github (201) and linear (202),
+    /// explicit, with their catalog choices as definitions.
+    private func chosenDraft(_ c: NamedCatalog) -> SessionMCPSelectionDraft {
+        SessionMCPSelectionDraft(
+            selection: .explicit([c.github201.id, c.linear202.id]),
+            selectedDefinitions: [c.github201, c.linear202]
+        )
+    }
+
+    /// "Chosen at Alpha": Alpha seeded for w1 with the default draft, then
+    /// `chosenDraft` accepted with Done for (Alpha, w1).
+    private func chosenAtAlpha(_ c: NamedCatalog) throws -> NewPaneSheetModel {
+        var m = try alphaModel(draft: SessionMCPSelectionDraft(), choices: c.choices)
+        try #require(
+            m.commitMCPEdit(
+                chosenDraft(c), choices: c.choices, for: f.context(f.alpha, f.w1),
+                projects: f.all8, workstreamID: f.w1, catalog: .hasChoices
+            ) == nil,
+            "premise: the Done at Alpha is accepted"
+        )
+        try #require(m.mcpDraft == chosenDraft(c), "premise: the Done installed the chosen draft")
+        return m
+    }
+
+    /// "Moved to Beta": a user selection of Beta followed by what
+    /// `resetMCPDraft()` does (the default draft for (Beta, w1)).
+    private func moveToBeta(_ m: inout NewPaneSheetModel, _ c: NamedCatalog) throws {
+        m.select(projectID: f.beta.id, in: f.all8)
+        m.installDraft(SessionMCPSelectionDraft(), choices: c.choices, for: f.context(f.beta, f.w1))
+        try #require(
+            m.requiredDraftContext(projects: f.all8, workstreamID: f.w1) == f.context(f.beta, f.w1),
+            "premise: Beta is the current project for w1"
+        )
+        try #require(m.mcpDraft == SessionMCPSelectionDraft(), "premise: the move rebuilt the draft to None")
+    }
+
+    /// Row M33 (C26, C27, A5). The chosen servers are what an accepted
+    /// Done installed, unless it was None (then nothing is chosen); a
+    /// refused Done and any draft install, including a reset to no
+    /// context, leave them alone; `discardChosenServers()` forgets them.
+    ///
+    /// Production edit that makes this fail: never record the chosen
+    /// servers in `commitMCPEdit` (row 1), keep them after a Done with
+    /// None (row 3), record a refused Done (row 4), clear them in
+    /// `installDraft` (row 5), or make `discardChosenServers()` a no-op
+    /// (row 6).
+    @Test func chosenServersFollowDone() throws {
+        let c = try namedCatalog()
+        let alphaSource = NewPaneMCPCarrySource(context: f.context(f.alpha, f.w1), draft: chosenDraft(c), choices: c.choices)
+
+        var m = try chosenAtAlpha(c)
+        try #require(m.chosenServers == alphaSource, "positive control: the accepted Done is the chosen servers")
+
+        var inherited = try alphaModel(draft: SessionMCPSelectionDraft(), choices: c.choices)
+        try #require(inherited.commitMCPEdit(
+            SessionMCPSelectionDraft(selection: .inherited), choices: c.choices, for: f.context(f.alpha, f.w1),
+            projects: f.all8, workstreamID: f.w1, catalog: .hasChoices
+        ) == nil, "premise: the Inherited Done is accepted")
+        #expect(inherited.chosenServers?.draft.selection == .inherited)
+        try #require(inherited.commitMCPEdit(
+            SessionMCPSelectionDraft(), choices: c.choices, for: f.context(f.alpha, f.w1),
+            projects: f.all8, workstreamID: f.w1, catalog: .hasChoices
+        ) == nil, "premise: the None Done is accepted")
+        #expect(inherited.chosenServers == nil)
+
+        #expect(m.commitMCPEdit(
+            SessionMCPSelectionDraft(selection: .explicit([c.github203.id])), choices: c.choices,
+            for: f.context(f.alpha, f.w1), projects: f.all8, workstreamID: f.w2, catalog: .hasChoices
+        ) == Self.contextChanged)
+        #expect(m.chosenServers == alphaSource)
+
+        try moveToBeta(&m, c)
+        m.installDraft(SessionMCPSelectionDraft(), choices: [], for: nil)
+        #expect(m.chosenServers == alphaSource)
+
+        m.discardChosenServers()
+        #expect(m.chosenServers == nil)
+    }
+
+    /// Row M34 (C1, C18-C21, C25, A6). The decision after a move: nothing
+    /// chosen; hold with no current project or no workstream; carry
+    /// silently when not prompting, when the type carries no
+    /// conversation, or when the project id is the chosen one (same
+    /// project, another workstream, or a repointed project's recapture);
+    /// else ask. The context in `.carry` and `.ask` is the required one.
+    ///
+    /// Production edit that makes this fail: ignore `prompting` (row 3
+    /// asks), ignore the type (rows 4 and 5 ask), ask for the same project
+    /// id (rows 8 and 9), compare the folder path too (row 9 asks), carry
+    /// with no current project or workstream (rows 7 and 10), or keep
+    /// deciding after a discard (row 11).
+    @Test func carryDecisionRules() throws {
+        let c = try namedCatalog()
+        var m = try chosenAtAlpha(c)
+        let beta1 = f.context(f.beta, f.w1)
+        m.select(projectID: f.beta.id, in: f.all8)
+        try #require(
+            m.carryDecision(projects: f.all8, workstreamID: f.w1, prompting: true) == .ask(beta1),
+            "positive control: a user move from Alpha to Beta asks"
+        )
+        #expect(m.carryDecision(projects: f.all8, workstreamID: f.w1, prompting: false) == .carry(beta1))
+        m.paneType = .cli(.shell)
+        #expect(m.carryDecision(projects: f.all8, workstreamID: f.w1, prompting: true) == .carry(beta1))
+        m.paneType = .apiChat
+        #expect(m.carryDecision(projects: f.all8, workstreamID: f.w1, prompting: true) == .carry(beta1))
+        m.paneType = .cli(.codex)
+        #expect(m.carryDecision(projects: f.all8, workstreamID: f.w1, prompting: true) == .ask(beta1))
+        m.paneType = .cli(.claude)
+        #expect(m.carryDecision(projects: f.all8, workstreamID: nil, prompting: true) == .hold)
+
+        m.select(projectID: nil, in: f.all8)
+        try #require(m.currentProject(in: f.all8) == nil, "premise: the deselect leaves no current project")
+        #expect(m.carryDecision(projects: f.all8, workstreamID: f.w1, prompting: true) == .hold)
+
+        m.select(projectID: f.alpha.id, in: f.all8)
+        #expect(m.carryDecision(projects: f.all8, workstreamID: f.w2, prompting: true)
+            == .carry(NewPaneMCPDraftContext(projectID: f.alpha.id, folderPath: "/tmp/np/alpha", workstreamID: f.w2)))
+
+        let repointed = repointedProjects()
+        m.select(projectID: f.alpha.id, in: repointed)
+        try #require(m.currentProject(in: repointed)?.folderPath == "/tmp/np/alpha-moved", "premise: Alpha is recaptured at its new folder")
+        #expect(m.carryDecision(projects: repointed, workstreamID: f.w1, prompting: true)
+            == .carry(NewPaneMCPDraftContext(projectID: f.alpha.id, folderPath: "/tmp/np/alpha-moved", workstreamID: f.w1)))
+
+        m.select(projectID: f.beta.id, in: f.all8)
+        m.discardChosenServers()
+        #expect(m.carryDecision(projects: f.all8, workstreamID: f.w1, prompting: true) == .nothingChosen)
+
+        let untouched = try alphaModel(draft: SessionMCPSelectionDraft(), choices: c.choices)
+        #expect(untouched.carryDecision(projects: f.all8, workstreamID: f.w1, prompting: true) == .nothingChosen)
+    }
+
+    /// Row M35 (B2, C16, C28, A2, A3). Carrying an explicit selection
+    /// builds a new draft: the chosen ids that are among the target's
+    /// fresh eligible choices, in the fresh choices' order, with those
+    /// fresh choices as definitions and no inherited baseline or preview.
+    /// The rest are dropped and named from the chosen draft's
+    /// definitions, then the chosen choices, then "an unnamed server".
+    ///
+    /// Production edit that makes this fail: change only the source
+    /// draft's selection (row 1 keeps the baseline and preview), keep the
+    /// source's definitions or ids (row 2), keep the source's order (row
+    /// 3), keep an ineligible fresh choice (row 4), drop names silently or
+    /// name them in another order (rows 5 and 6).
+    @Test func carryOverExplicitKeepsOnlyAvailableServersRebuilt() throws {
+        typealias M = NewPaneSheetModel
+        let c = try namedCatalog()
+        let ctx = f.context(f.alpha, f.w1)
+        let inherited = SessionMCPSelectionDraft(selection: .inherited)
+
+        var fromInherited = SessionMCPSelectionDraft(
+            selection: .inherited, inheritedBaseline: [c.github201.id, c.linear202.id],
+            selectedDefinitions: [c.github201, c.linear202]
+        )
+        fromInherited.setSelected(false, choice: c.github201)
+        try #require(fromInherited.selection == .explicit([c.linear202.id]), "premise: unchecking github leaves linear")
+        try #require(fromInherited.inheritedBaseline == [c.github201.id, c.linear202.id], "premise: the edit kept the inherited baseline")
+        let row1 = M.carryOver(
+            NewPaneMCPCarrySource(context: ctx, draft: fromInherited, choices: c.choices),
+            choices: c.choices, inherited: inherited
+        )
+        try #require(
+            row1 == NewPaneMCPCarryOver(
+                draft: SessionMCPSelectionDraft(selection: .explicit([c.linear202.id]), selectedDefinitions: [c.linear202]),
+                droppedNames: []
+            ),
+            "positive control: the carried draft is rebuilt with no baseline or preview"
+        )
+        #expect(row1.draft.inheritedBaseline == nil)
+        #expect(row1.draft.inheritedDefinitions == nil)
+        #expect(row1.keepsNothing == false)
+
+        let freshLinear = SessionMCPServerChoice(
+            id: c.linear202.id, name: "linear", scope: .global, scopeLabel: "Global",
+            isEligible: true, updatedAt: Date(timeIntervalSince1970: 100)
+        )
+        try #require(freshLinear != c.linear202, "premise: the fresh linear differs from the chosen one")
+        let source = NewPaneMCPCarrySource(context: ctx, draft: chosenDraft(c), choices: c.choices)
+        let row2 = M.carryOver(source, choices: [c.github203, freshLinear], inherited: inherited)
+        #expect(row2.draft == SessionMCPSelectionDraft(selection: .explicit([c.linear202.id]), selectedDefinitions: [freshLinear]))
+        #expect(row2.droppedNames == [Self.github201])
+        #expect(row2.keepsNothing == false)
+
+        let reversed = NewPaneMCPCarrySource(
+            context: ctx,
+            draft: SessionMCPSelectionDraft(
+                selection: .explicit([c.linear202.id, c.github201.id]), selectedDefinitions: [c.linear202, c.github201]
+            ),
+            choices: c.choices
+        )
+        #expect(M.carryOver(reversed, choices: c.choices, inherited: inherited).draft.selectedDefinitions
+            == [c.github201, c.linear202])
+
+        let disabled201 = SessionMCPServerChoice(
+            id: c.github201.id, name: "github", scope: .global, scopeLabel: "Global",
+            isEligible: false, updatedAt: Date(timeIntervalSince1970: 0),
+            definitionIDLabel: "Definition ID 00000000-0000-0000-0000-000000000201"
+        )
+        let row4 = M.carryOver(source, choices: [disabled201, c.linear202], inherited: inherited)
+        #expect(row4.draft == SessionMCPSelectionDraft(selection: .explicit([c.linear202.id]), selectedDefinitions: [c.linear202]))
+        #expect(row4.droppedNames == [Self.github201])
+
+        let none = M.carryOver(source, choices: [], inherited: inherited)
+        #expect(none.draft == SessionMCPSelectionDraft())
+        #expect(none.droppedNames == [Self.github201, "linear"])
+        #expect(none.keepsNothing == true)
+
+        let partlyDefined = NewPaneMCPCarrySource(
+            context: ctx,
+            draft: SessionMCPSelectionDraft(
+                selection: .explicit([c.github201.id, c.linear202.id]), selectedDefinitions: [c.linear202]
+            ),
+            choices: c.choices
+        )
+        #expect(M.carryOver(partlyDefined, choices: [], inherited: inherited).droppedNames == ["linear", Self.github201])
+        let unnamed = NewPaneMCPCarrySource(
+            context: ctx, draft: SessionMCPSelectionDraft(selection: .explicit([c.missingID])), choices: []
+        )
+        #expect(M.carryOver(unnamed, choices: [], inherited: inherited).droppedNames == ["an unnamed server"])
+    }
+
+    /// Row M36 (C27, A4). Carrying Inherited gives the target's own
+    /// inherited draft, whatever the source's baseline was, and keeps
+    /// something even when the target inherits no servers.
+    ///
+    /// Production edit that makes this fail: return the source draft for
+    /// Inherited (the baseline stays [201]), or treat an empty inherited
+    /// set as keeping nothing.
+    @Test func carryOverInheritedUsesTheTargetsInheritedDraft() throws {
+        typealias M = NewPaneSheetModel
+        let c = try namedCatalog()
+        let source = NewPaneMCPCarrySource(
+            context: f.context(f.alpha, f.w1),
+            draft: SessionMCPSelectionDraft(
+                selection: .inherited, inheritedBaseline: [c.github201.id], selectedDefinitions: [c.github201]
+            ),
+            choices: c.choices
+        )
+        let target = SessionMCPSelectionDraft(
+            selection: .inherited, inheritedBaseline: [c.github203.id], selectedDefinitions: [c.github203]
+        )
+        let carry = M.carryOver(source, choices: c.choices, inherited: target)
+        try #require(carry.draft.inheritedBaseline == [c.github203.id], "positive control: the target's baseline is carried")
+        #expect(carry == NewPaneMCPCarryOver(draft: target, droppedNames: []))
+        #expect(carry.keepsNothing == false)
+
+        let emptyTarget = SessionMCPSelectionDraft(selection: .inherited, inheritedBaseline: [], selectedDefinitions: [])
+        let empty = M.carryOver(source, choices: c.choices, inherited: emptyTarget)
+        #expect(empty == NewPaneMCPCarryOver(draft: emptyTarget, droppedNames: []))
+        #expect(empty.keepsNothing == false)
+    }
+
+    /// Row M37 (Q6, section 2.5). The prompt's title and message: the kept
+    /// servers' labels (from the carried draft's definitions) or the
+    /// inherited sentence, the dropped sentence only when something is
+    /// dropped, the Discard sentence always, and the Cancel sentence only
+    /// with a project to return to; parts joined by single spaces, names
+    /// in curly quotes.
+    ///
+    /// Production edit that makes this fail: straight quotes, a missing
+    /// or reordered sentence, the Cancel sentence with a nil return name,
+    /// the dropped sentence with nothing dropped, or labels without the
+    /// definition ID.
+    @Test func carryPromptLiterals() throws {
+        typealias M = NewPaneSheetModel
+        let c = try namedCatalog()
+        try #require(
+            M.carryPromptTitle(targetName: "Beta") == "Carry over your MCP servers to \u{201C}Beta\u{201D}?",
+            "positive control: the title"
+        )
+        #expect(
+            M.carryPromptMessage(
+                carry: NewPaneMCPCarryOver(draft: chosenDraft(c), droppedNames: []), targetName: "Beta", returnName: "Alpha"
+            ) == "Carry Over keeps \(Self.github201), linear for \u{201C}Beta\u{201D}. Discard starts with none. Cancel returns to \u{201C}Alpha\u{201D}."
+        )
+        let keptLinear = SessionMCPSelectionDraft(selection: .explicit([c.linear202.id]), selectedDefinitions: [c.linear202])
+        #expect(
+            M.carryPromptMessage(
+                carry: NewPaneMCPCarryOver(draft: keptLinear, droppedNames: [Self.github203]), targetName: "Beta", returnName: nil
+            ) == "Carry Over keeps linear for \u{201C}Beta\u{201D}. No longer available, so not carried over: \(Self.github203). Discard starts with none."
+        )
+        #expect(
+            M.carryPromptMessage(
+                carry: NewPaneMCPCarryOver(draft: SessionMCPSelectionDraft(selection: .inherited), droppedNames: []),
+                targetName: "Beta", returnName: "Alpha"
+            ) == "Carry Over uses the inherited servers for \u{201C}Beta\u{201D}. Discard starts with none. Cancel returns to \u{201C}Alpha\u{201D}."
+        )
+    }
+
+    /// Row M38 (section 2.6). The notice after a carry over: the dropped
+    /// labels joined with ", " when some were kept, the none-kept line
+    /// when nothing was, nil when nothing was dropped; and the refusal
+    /// literal.
+    ///
+    /// Production edit that makes this fail: return a notice with nothing
+    /// dropped, list the drops when nothing was kept, join with another
+    /// separator, or change any literal.
+    @Test func carryOverNoticeLiterals() throws {
+        typealias M = NewPaneSheetModel
+        let c = try namedCatalog()
+        let keptLinear = SessionMCPSelectionDraft(selection: .explicit([c.linear202.id]), selectedDefinitions: [c.linear202])
+        try #require(
+            M.carryOverNotice(NewPaneMCPCarryOver(draft: keptLinear, droppedNames: [Self.github201]))
+                == "Not carried over (no longer available): \(Self.github201).",
+            "positive control: one dropped server is named"
+        )
+        #expect(M.carryOverNotice(NewPaneMCPCarryOver(draft: keptLinear, droppedNames: [Self.github201, Self.github203]))
+            == "Not carried over (no longer available): \(Self.github201), \(Self.github203).")
+        #expect(M.carryOverNotice(NewPaneMCPCarryOver(draft: SessionMCPSelectionDraft(), droppedNames: [Self.github201, "linear"]))
+            == Self.noneCarried)
+        #expect(M.carryOverNotice(NewPaneMCPCarryOver(draft: chosenDraft(c), droppedNames: [])) == nil)
+        #expect(M.carryOverNotice(NewPaneMCPCarryOver(draft: SessionMCPSelectionDraft(selection: .inherited), droppedNames: [])) == nil)
+        #expect(M.carryOverRefusedMessage == Self.carryRefused)
+    }
+
+    /// Row M39 (C2-C5, C9-C13, C17, C36, C37, A1). Answers for a prompt
+    /// raised for (Beta, w1) after servers were chosen at Alpha. Carry
+    /// Over installs the carried draft for the target only while the
+    /// target is the fresh required context and the catalog has choices;
+    /// Discard forgets the servers; Cancel restores Alpha's draft and
+    /// choices (and scrolls) when Alpha can be restored, else carries.
+    ///
+    /// Production edit that makes this fail: skip the context check (row
+    /// 4 installs into Gamma or relabels), carry while the catalog is not
+    /// ready (row 5), keep the chosen servers after Discard (row 6), not
+    /// scroll or restore other choices on Cancel (row 7), restore without
+    /// checking the folder path (row 8 repointed), restore across
+    /// workstreams (row 9), leave the notice after an install (row 3), or
+    /// keep the chosen servers when nothing was carried (row 3).
+    @Test func answerCarryPromptActs() throws {
+        let c = try namedCatalog()
+        let d = chosenDraft(c)
+        let target = f.context(f.beta, f.w1)
+        let inherited = SessionMCPSelectionDraft(selection: .inherited)
+        let alphaSource = NewPaneMCPCarrySource(context: f.context(f.alpha, f.w1), draft: d, choices: c.choices)
+
+        // 1. Carry Over with the same catalog.
+        var m = try chosenAtAlpha(c)
+        try moveToBeta(&m, c)
+        m.answerCarryPrompt(.carryOver, target: target, choices: c.choices, inherited: inherited,
+                            projects: f.all8, workstreamID: f.w1, catalog: .hasChoices)
+        try #require(m.mcpDraft == d, "positive control: Carry Over installs the carried draft")
+        #expect(m.mcpChoices == c.choices)
+        #expect(m.draftContext == target)
+        #expect(m.chosenServers == NewPaneMCPCarrySource(context: target, draft: d, choices: c.choices))
+        #expect(m.carryNotice == nil)
+        #expect(m.openRequest(projects: f.all8, workstreamID: f.w1)?.draft == d)
+
+        // 2. github disabled since the prompt was raised.
+        m = try chosenAtAlpha(c)
+        try moveToBeta(&m, c)
+        m.answerCarryPrompt(.carryOver, target: target, choices: [c.linear202], inherited: inherited,
+                            projects: f.all8, workstreamID: f.w1, catalog: .hasChoices)
+        #expect(m.mcpDraft == SessionMCPSelectionDraft(selection: .explicit([c.linear202.id]), selectedDefinitions: [c.linear202]))
+        #expect(m.carryNotice == "Not carried over (no longer available): \(Self.github201).")
+
+        // 3. Nothing left to carry.
+        m = try chosenAtAlpha(c)
+        try moveToBeta(&m, c)
+        m.answerCarryPrompt(.carryOver, target: target, choices: [], inherited: inherited,
+                            projects: f.all8, workstreamID: f.w1, catalog: .hasChoices)
+        #expect(m.mcpDraft == SessionMCPSelectionDraft())
+        #expect(m.chosenServers == nil)
+        #expect(m.carryNotice == Self.noneCarried)
+        m.installDraft(SessionMCPSelectionDraft(), choices: [], for: target)
+        #expect(m.carryNotice == nil)
+
+        // 4. Superseded by a move to Gamma (C9), then back to Beta (C37).
+        m = try chosenAtAlpha(c)
+        try moveToBeta(&m, c)
+        m.select(projectID: f.gamma.id, in: f.all8)
+        m.installDraft(SessionMCPSelectionDraft(), choices: c.choices, for: f.context(f.gamma, f.w1))
+        m.answerCarryPrompt(.carryOver, target: target, choices: c.choices, inherited: inherited,
+                            projects: f.all8, workstreamID: f.w1, catalog: .hasChoices)
+        #expect(m.draftContext == f.context(f.gamma, f.w1))
+        #expect(m.mcpDraft == SessionMCPSelectionDraft())
+        #expect(m.chosenServers == alphaSource)
+        #expect(m.carryNotice == Self.carryRefused)
+        m.select(projectID: f.beta.id, in: f.all8)
+        m.installDraft(SessionMCPSelectionDraft(), choices: c.choices, for: target)
+        m.answerCarryPrompt(.carryOver, target: target, choices: c.choices, inherited: inherited,
+                            projects: f.all8, workstreamID: f.w1, catalog: .hasChoices)
+        #expect(m.draftContext == target)
+        #expect(m.mcpDraft == d)
+        #expect(m.carryNotice == nil)
+
+        // 5. Catalog not ready: nothing changes.
+        for catalog in [NewPaneMCPCatalogStatus.unavailable, .empty] {
+            var n = try chosenAtAlpha(c)
+            try moveToBeta(&n, c)
+            n.answerCarryPrompt(.carryOver, target: target, choices: c.choices, inherited: inherited,
+                                projects: f.all8, workstreamID: f.w1, catalog: catalog)
+            #expect(n.mcpDraft == SessionMCPSelectionDraft())
+            #expect(n.draftContext == target)
+            #expect(n.chosenServers == alphaSource)
+            #expect(n.carryNotice == nil)
+        }
+
+        // 6. Discard.
+        m = try chosenAtAlpha(c)
+        try moveToBeta(&m, c)
+        try #require(m.chosenServers == alphaSource, "premise: servers are chosen before Discard")
+        m.answerCarryPrompt(.discard, target: target, choices: c.choices, inherited: inherited,
+                            projects: f.all8, workstreamID: f.w1, catalog: .hasChoices)
+        #expect(m.chosenServers == nil)
+        #expect(m.mcpDraft == SessionMCPSelectionDraft())
+        #expect(m.draftContext == target)
+
+        // 7. Cancel restores Alpha.
+        m = try chosenAtAlpha(c)
+        try moveToBeta(&m, c)
+        m.installDraft(SessionMCPSelectionDraft(), choices: [c.linear202], for: target)
+        let before = m.scrollRequest
+        m.answerCarryPrompt(.cancel, target: target, choices: c.choices, inherited: inherited,
+                            projects: f.all8, workstreamID: f.w1, catalog: .hasChoices)
+        #expect(m.currentProject(in: f.all8)?.id == f.alpha.id)
+        #expect(m.mcpDraft == d)
+        #expect(m.mcpChoices == c.choices)
+        #expect(m.draftContext == f.context(f.alpha, f.w1))
+        #expect(m.scrollRequest == before + 1)
+        #expect(m.chosenServers == alphaSource)
+
+        // 8. Cancel when Alpha is deleted, then repointed: carries instead.
+        for projects in [Array(f.all8.dropFirst()), repointedProjects()] {
+            var n = try chosenAtAlpha(c)
+            try moveToBeta(&n, c)
+            try #require(
+                n.requiredDraftContext(projects: projects, workstreamID: f.w1) == target,
+                "premise: Beta is still current without the original Alpha"
+            )
+            n.answerCarryPrompt(.cancel, target: target, choices: c.choices, inherited: inherited,
+                                projects: projects, workstreamID: f.w1, catalog: .hasChoices)
+            #expect(n.currentProject(in: projects)?.id == f.beta.id)
+            #expect(n.draftContext == target)
+            #expect(n.mcpDraft == d)
+        }
+
+        // 9. Cancel after the workstream changed: neither restore nor carry.
+        m = try chosenAtAlpha(c)
+        try moveToBeta(&m, c)
+        m.answerCarryPrompt(.cancel, target: target, choices: c.choices, inherited: inherited,
+                            projects: f.all8, workstreamID: f.w2, catalog: .hasChoices)
+        #expect(m.carryNotice == Self.carryRefused)
+        #expect(m.draftContext == target)
+        #expect(m.currentProject(in: f.all8)?.id == f.beta.id)
+    }
+
+    /// Row M40 (C5, C13). Cancel can return to the chosen servers'
+    /// project only when it is visible at the same id and folder in the
+    /// same workstream; the name is its current display name.
+    ///
+    /// Production edit that makes this fail: ignore the workstream (the w2
+    /// row), match by id only (the repointed row), ignore the filter (the
+    /// filtered row), return the chosen-time name (the renamed row), or
+    /// answer with no chosen servers (the last row).
+    @Test func restorableProjectNameRules() throws {
+        let c = try namedCatalog()
+        var m = try chosenAtAlpha(c)
+        try moveToBeta(&m, c)
+        try #require(
+            m.restorableProjectName(projects: f.all8, workstreamID: f.w1) == "Alpha",
+            "positive control: Alpha can be restored"
+        )
+        #expect(m.restorableProjectName(projects: f.all8, workstreamID: f.w2) == nil)
+        #expect(m.restorableProjectName(projects: Array(f.all8.dropFirst()), workstreamID: f.w1) == nil)
+        #expect(m.restorableProjectName(projects: repointedProjects(), workstreamID: f.w1) == nil)
+        #expect(m.restorableProjectName(projects: renamedProjects(), workstreamID: f.w1) == "Alpha Two")
+        m.setFilterText("e", projects: f.all8)
+        try #require(!m.visibleProjects(f.all8).contains { $0.id == f.alpha.id }, "premise: the filter hides Alpha")
+        #expect(m.restorableProjectName(projects: f.all8, workstreamID: f.w1) == nil)
+
+        let untouched = try alphaModel(draft: SessionMCPSelectionDraft(), choices: c.choices)
+        #expect(untouched.restorableProjectName(projects: f.all8, workstreamID: f.w1) == nil)
+    }
 }
