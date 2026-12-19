@@ -1,7 +1,8 @@
 import SwiftUI
 
-/// The shared "which CLI does this pane run" control, plus the hook-trust
-/// disclosure that must never be offered without it.
+/// The shared "what does this pane run" control, plus the hook-trust
+/// disclosure that must never be offered without it. It offers every CLI,
+/// and an API Chat segment where the caller asks for one.
 ///
 /// **Amendment 2, safety property S5 as rewritten.** KlassTerm never
 /// offers the Codex choice without the hook-trust disclosure beside it.
@@ -13,55 +14,59 @@ import SwiftUI
 /// disclosure because they are the same thing. `CLIChooserReachabilityScanTests`
 /// is what keeps this from being quietly dismantled - it asserts
 /// `CLIKind.allCases` appears in exactly one file under `KlassTerm/`, and
-/// that this is that file.
+/// that this is that file. The API Chat segment is offered by the same
+/// control, so the one place that lists the choices stays the one place.
 ///
 /// The picker moved here verbatim from `ProjectChooserSheet.cliPicker`,
-/// including the visible "CLI:" label and the explicit
-/// `.accessibilityLabel("CLI")` a `.pickerStyle(.segmented)` control needs
-/// on macOS - CLAUDE.md's cross-cutting rule: a segmented picker renders no
-/// label at all on this SDK.
+/// including the visible label and the explicit `.accessibilityLabel` a
+/// `.pickerStyle(.segmented)` control needs on macOS - CLAUDE.md's
+/// cross-cutting rule: a segmented picker renders no label at all on this
+/// SDK. The CLI-only form is labelled "CLI", the pane-type form "Type".
 ///
 /// The disclosure renders only when the current selection has one
-/// (`CLIKind.hookTrustDisclosure`, non-nil only for `.codex`), so it is not
+/// (`NewPaneType.hookTrustDisclosure`, which forwards
+/// `CLIKind.hookTrustDisclosure`, non-nil only for `.codex`), so it is not
 /// permanent chrome that trains blindness - it appears exactly when the
 /// choice it is about is the live selection, and disappears when the user
 /// picks Claude Code.
 struct CLIChooser: View {
-    @Binding var selection: CLIKind
-
-    /// **STUB (New Pane sheet layout, step 1):** stored and never read. The
-    /// body still offers the three CLI segments only.
-    private var paneTypeSelection: Binding<NewPaneType>?
-    private var includesAPIChat = false
+    @Binding private var selection: NewPaneType
+    private let includesAPIChat: Bool
+    private let label: String
 
     /// The CLI-only chooser with the visible "CLI:" label, used where an
     /// API Chat pane is not an option (`NewWorktreeSheet`).
     init(selection: Binding<CLIKind>) {
-        self._selection = selection
+        self._selection = Binding(
+            get: { .cli(selection.wrappedValue) },
+            set: { newValue in
+                if let cli = newValue.cli {
+                    selection.wrappedValue = cli
+                }
+            }
+        )
+        self.includesAPIChat = false
+        self.label = "CLI"
     }
 
     /// The pane-type chooser: every CLI plus API Chat, labelled "Type:".
-    ///
-    /// **STUB (New Pane sheet layout, step 1):** stores the binding with
-    /// `includesAPIChat = false` and renders the CLI-only picker against a
-    /// constant selection.
     init(paneType: Binding<NewPaneType>) {
-        self._selection = .constant(.claude)
-        self.paneTypeSelection = paneType
-        self.includesAPIChat = false
+        self._selection = paneType
+        self.includesAPIChat = true
+        self.label = "Type"
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack {
-                Text("CLI:")
-                Picker("CLI", selection: $selection) {
-                    ForEach(CLIKind.allCases, id: \.self) { kind in
-                        Text(kind.displayName).tag(kind)
+                Text(label + ":")
+                Picker(label, selection: $selection) {
+                    ForEach(NewPaneType.options(includingAPIChat: includesAPIChat), id: \.self) { type in
+                        Text(type.displayName).tag(type)
                     }
                 }
                 .pickerStyle(.segmented)
-                .accessibilityLabel("CLI")
+                .accessibilityLabel(label)
                 .labelsHidden()
             }
 
@@ -77,20 +82,41 @@ struct CLIChooser: View {
 
 /// What a new pane runs: one of the CLIs, or an API Chat pane. The New Pane
 /// sheet's "Type:" segments are `options(includingAPIChat: true)`.
-///
-/// **STUB (New Pane sheet layout, step 1):** every member returns a sentinel
-/// no correct implementation produces.
 nonisolated enum NewPaneType: Hashable, Sendable {
     case cli(CLIKind)
     case apiChat
 
-    var cli: CLIKind? { nil }
+    /// The CLI this pane runs, or nil for an API Chat pane.
+    var cli: CLIKind? {
+        switch self {
+        case .cli(let kind): kind
+        case .apiChat: nil
+        }
+    }
 
-    var carriesConversation: Bool { false }
+    /// Whether the pane keeps a conversation that session MCP servers
+    /// apply to. API Chat panes never read an MCP selection.
+    var carriesConversation: Bool {
+        switch self {
+        case .cli(let kind): kind.carriesConversation
+        case .apiChat: false
+        }
+    }
 
-    var displayName: String { "STUB" }
+    var displayName: String {
+        switch self {
+        case .cli(let kind): kind.displayName
+        case .apiChat: "API Chat"
+        }
+    }
 
-    var hookTrustDisclosure: String? { "STUB" }
+    /// The CLI's hook-trust disclosure, so the Codex choice is never offered
+    /// without it; nil for every other type.
+    var hookTrustDisclosure: String? { cli?.hookTrustDisclosure }
 
-    static func options(includingAPIChat: Bool) -> [NewPaneType] { [] }
+    /// Every CLI in `CLIKind.allCases` order, then API Chat when asked.
+    static func options(includingAPIChat: Bool) -> [NewPaneType] {
+        let clis = CLIKind.allCases.map { NewPaneType.cli($0) }
+        return includingAPIChat ? clis + [.apiChat] : clis
+    }
 }

@@ -36,22 +36,42 @@ nonisolated struct NewPaneOpenRequest: Equatable, Sendable {
 /// built for, the seeded workstream, and the scroll-request counter. It
 /// holds no workspace reference; the sheet passes the projects (in display
 /// order) and the effective workstream into every query.
-///
-/// **STUB (New Pane sheet layout, step 2):** every member returns a sentinel
-/// or does nothing, so no assertion a correct implementation satisfies can
-/// pass against it.
 nonisolated struct NewPaneSheetModel: Equatable, Sendable {
-    static let filterThreshold: Int = .max
-    static let noWorkstreamMessage: String = "STUB"
-    static let noProjectMessage: String = "STUB"
+    /// The project count at which the filter field appears. Below it the
+    /// stored text is ignored, so a hidden field can never hide rows.
+    static let filterThreshold: Int = 8
+    static let noWorkstreamMessage: String = "Choose a workstream to set MCP servers."
+    static let noProjectMessage: String = "Select a project to choose its MCP servers."
 
-    static func noConversationMessage(for type: NewPaneType) -> String { "STUB" }
+    static func noConversationMessage(for type: NewPaneType) -> String {
+        "\(type.displayName) panes do not use session MCP servers."
+    }
 
-    static func noMatchMessage(filter: String) -> String { "STUB" }
+    static func noMatchMessage(filter: String) -> String {
+        "No projects match \u{201C}\(trimmed(filter))\u{201D}."
+    }
 
-    static func showsFilter(projectCount: Int) -> Bool { false }
+    static func showsFilter(projectCount: Int) -> Bool {
+        projectCount >= filterThreshold
+    }
 
-    static func matches(_ project: ProjectRecord, filter: String) -> Bool { false }
+    /// Whether `project` matches `filter`: the trimmed text is a substring of
+    /// the display name or of the folder's last path component, ignoring
+    /// case and diacritics. Blank text matches everything.
+    static func matches(_ project: ProjectRecord, filter: String) -> Bool {
+        let text = trimmed(filter)
+        guard !text.isEmpty else { return true }
+        let options: String.CompareOptions = [.caseInsensitive, .diacriticInsensitive]
+        // NSString, not URL(fileURLWithPath:), which decomposes non-ASCII
+        // names to NFD.
+        let folderName = (project.folderPath as NSString).lastPathComponent
+        return project.displayName.range(of: text, options: options) != nil
+            || folderName.range(of: text, options: options) != nil
+    }
+
+    private static func trimmed(_ text: String) -> String {
+        text.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
 
     var paneType: NewPaneType = .cli(.claude)
     var mcpDraft = SessionMCPSelectionDraft()
@@ -64,46 +84,119 @@ nonisolated struct NewPaneSheetModel: Equatable, Sendable {
 
     init() {}
 
-    func visibleProjects(_ projects: [ProjectRecord]) -> [ProjectRecord] { [] }
+    /// The projects the list shows, in the order given. The filter applies
+    /// only while the field is shown (`showsFilter`).
+    func visibleProjects(_ projects: [ProjectRecord]) -> [ProjectRecord] {
+        guard Self.showsFilter(projectCount: projects.count) else { return projects }
+        return projects.filter { Self.matches($0, filter: filterText) }
+    }
 
-    func currentProject(in projects: [ProjectRecord]) -> ProjectRecord? { nil }
+    /// The selected project as it is in `projects` now, when it is visible
+    /// and still has the id and folder path it was selected with.
+    func currentProject(in projects: [ProjectRecord]) -> ProjectRecord? {
+        guard let selection else { return nil }
+        return visibleProjects(projects).first {
+            $0.id == selection.projectID && $0.folderPath == selection.folderPath
+        }
+    }
 
-    func selectionIsStale(in projects: [ProjectRecord]) -> Bool { false }
+    /// Whether there is a selection that no project in `projects` matches by
+    /// id and folder path (deleted or repointed). A rename is not stale, and
+    /// a filter hiding the project is not stale.
+    func selectionIsStale(in projects: [ProjectRecord]) -> Bool {
+        guard let selection else { return false }
+        return !projects.contains {
+            $0.id == selection.projectID && $0.folderPath == selection.folderPath
+        }
+    }
 
     /// Stores the filter text. Under an active filter, a selection that is
     /// hidden, stale or nil moves to the first visible match (nil when
     /// nothing matches). Returns whether the selection changed, so the sheet
     /// knows to rebuild the MCP draft.
     @discardableResult
-    mutating func setFilterText(_ text: String, projects: [ProjectRecord]) -> Bool { false }
+    mutating func setFilterText(_ text: String, projects: [ProjectRecord]) -> Bool {
+        guard text != filterText else { return false }
+        filterText = text
+        scrollRequest += 1
+        let before = selection
+        if currentProject(in: projects) == nil {
+            applyActiveFilterFallback(projects: projects)
+        }
+        return selection != before
+    }
 
-    mutating func clearFilter() {}
+    mutating func clearFilter() {
+        filterText = ""
+    }
 
-    mutating func projectCountDidChange(_ count: Int) {}
+    /// Drops the stored text once the field is no longer shown.
+    mutating func projectCountDidChange(_ count: Int) {
+        if !Self.showsFilter(projectCount: count) {
+            filterText = ""
+        }
+    }
 
     /// A user selection (click, arrow key, deselect). No scroll request and
     /// no filter fallback.
-    mutating func select(projectID: UUID?, in projects: [ProjectRecord]) {}
+    mutating func select(projectID: UUID?, in projects: [ProjectRecord]) {
+        selection = snapshot(ofProjectWithID: projectID, in: projects)
+    }
 
     /// A programmatic selection (workstream change, Add Folder). Records the
     /// seeded workstream and requests a scroll. Under an active filter that
     /// hides the project, or with no project, takes the first visible match.
-    mutating func seed(projectID: UUID?, workstreamID: WorkstreamID?, in projects: [ProjectRecord]) {}
-
-    func needsReseed(for workstreamID: WorkstreamID?) -> Bool { false }
-
-    func requiredDraftContext(projects: [ProjectRecord], workstreamID: WorkstreamID?) -> NewPaneMCPDraftContext? {
-        nil
+    mutating func seed(projectID: UUID?, workstreamID: WorkstreamID?, in projects: [ProjectRecord]) {
+        selection = snapshot(ofProjectWithID: projectID, in: projects)
+        seededWorkstreamID = workstreamID
+        scrollRequest += 1
+        if selection == nil {
+            applyActiveFilterFallback(projects: projects)
+        }
     }
 
+    /// Whether the seed was made for a different workstream than
+    /// `workstreamID`.
+    func needsReseed(for workstreamID: WorkstreamID?) -> Bool {
+        seededWorkstreamID != workstreamID
+    }
+
+    /// The context a draft must have been built for to be used now: needs
+    /// both a workstream and a current project.
+    func requiredDraftContext(projects: [ProjectRecord], workstreamID: WorkstreamID?) -> NewPaneMCPDraftContext? {
+        guard let workstreamID, let project = currentProject(in: projects) else { return nil }
+        return NewPaneMCPDraftContext(
+            projectID: project.id, folderPath: project.folderPath, workstreamID: workstreamID
+        )
+    }
+
+    /// Installs a draft and its choices for `context`. A nil context resets
+    /// the draft, the choices and the context together.
     mutating func installDraft(
         _ draft: SessionMCPSelectionDraft,
         choices: [SessionMCPServerChoice],
         for context: NewPaneMCPDraftContext?
-    ) {}
+    ) {
+        guard let context else {
+            mcpDraft = SessionMCPSelectionDraft()
+            mcpChoices = []
+            draftContext = nil
+            return
+        }
+        mcpDraft = draft
+        mcpChoices = choices
+        draftContext = context
+    }
 
+    /// Precedence: a pane type without a conversation, then no workstream,
+    /// then no current project.
     func mcpSectionState(projects: [ProjectRecord], workstreamID: WorkstreamID?) -> NewPaneMCPSectionState {
-        .disabled("STUB")
+        guard paneType.carriesConversation else {
+            return .disabled(Self.noConversationMessage(for: paneType))
+        }
+        guard workstreamID != nil else { return .disabled(Self.noWorkstreamMessage) }
+        guard currentProject(in: projects) != nil else { return .disabled(Self.noProjectMessage) }
+        return .enabled
     }
 
     func canResetToInherited(
@@ -111,10 +204,52 @@ nonisolated struct NewPaneSheetModel: Equatable, Sendable {
         workstreamID: WorkstreamID?,
         catalogUnavailable: Bool
     ) -> Bool {
-        false
+        guard mcpSectionState(projects: projects, workstreamID: workstreamID) == .enabled,
+              !catalogUnavailable,
+              mcpDraft.selection != .inherited,
+              let context = requiredDraftContext(projects: projects, workstreamID: workstreamID)
+        else { return false }
+        return draftContext == context
     }
 
-    func openRequest(projects: [ProjectRecord], workstreamID: WorkstreamID?) -> NewPaneOpenRequest? { nil }
+    /// The request Open sends, or nil when there is no workstream or current
+    /// project, or a conversational pane's draft was built for another
+    /// context. A Terminal pane ignores the draft and an API Chat pane never
+    /// reads it, so neither is held to the context.
+    func openRequest(projects: [ProjectRecord], workstreamID: WorkstreamID?) -> NewPaneOpenRequest? {
+        guard let workstreamID, let project = currentProject(in: projects) else { return nil }
+        if paneType.carriesConversation {
+            guard draftContext == requiredDraftContext(projects: projects, workstreamID: workstreamID) else {
+                return nil
+            }
+        }
+        return NewPaneOpenRequest(
+            project: project, workstreamID: workstreamID, paneType: paneType, draft: mcpDraft
+        )
+    }
 
-    func isPrimaryAction(on ids: Set<UUID>) -> Bool { false }
+    /// Whether a double-click on `ids` opens: exactly the selected row.
+    func isPrimaryAction(on ids: Set<UUID>) -> Bool {
+        guard ids.count == 1, let selection else { return false }
+        return ids.contains(selection.projectID)
+    }
+
+    private func snapshot(ofProjectWithID projectID: UUID?, in projects: [ProjectRecord]) -> NewPaneProjectSelection? {
+        guard let projectID,
+              let project = visibleProjects(projects).first(where: { $0.id == projectID })
+        else { return nil }
+        return NewPaneProjectSelection(projectID: project.id, folderPath: project.folderPath)
+    }
+
+    /// Under an active filter (shown, and non-blank), selects the first
+    /// visible match, or nothing when none matches. Below the threshold or
+    /// with blank text the selection is left alone.
+    private mutating func applyActiveFilterFallback(projects: [ProjectRecord]) {
+        guard Self.showsFilter(projectCount: projects.count),
+              !Self.trimmed(filterText).isEmpty
+        else { return }
+        selection = visibleProjects(projects).first.map {
+            NewPaneProjectSelection(projectID: $0.id, folderPath: $0.folderPath)
+        }
+    }
 }
