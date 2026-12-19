@@ -23,6 +23,10 @@ enum ProjectChooserAddFolderPreparation: Equatable {
 /// only flips that flag (via `presentProjectChooserInFrontWindow(target:)`,
 /// P5.3 Amendment 3, A3-2); this view is what actually presents.
 ///
+/// Servers chosen with Done are remembered; a user move to another project
+/// asks whether to carry them over, and every other move carries them
+/// silently when they still apply.
+///
 /// Every Open, targeted or not, goes through the guarded
 /// `PaneWorkspace` chooser verbs, so a missing folder, a read-only store, a
 /// workstream no longer hosted in this window and a stale MCP draft are
@@ -103,6 +107,7 @@ struct ProjectChooserSheet: View {
     @State private var model = NewPaneSheetModel()
     @State private var canReloadMCPServers = false
     @State private var mcpEditor: MCPEditorRoute?
+    @State private var carryPrompt: MCPCarryPrompt?
     @State private var selectedProviderID: UUID?
     @State private var selectedModel = ""
     @State private var systemPrompt = ""
@@ -179,6 +184,9 @@ struct ProjectChooserSheet: View {
                     .foregroundStyle(.red)
                     .padding(.horizontal)
             }
+            if let notice = model.carryNotice {
+                Text(notice).font(.caption).foregroundStyle(.secondary).lineLimit(2).help(notice).padding(.horizontal)
+            }
             if let message = blockingError?.message ?? openError {
                 Text(message).font(.caption).foregroundStyle(.red).padding(.horizontal)
             }
@@ -213,7 +221,9 @@ struct ProjectChooserSheet: View {
         }
         .onChange(of: effectiveSelection) { _, selection in
             if model.needsReseed(for: selection) {
+                carryPrompt = nil
                 selectWorkstream(selection)
+                settleChosenServers(prompting: false)
             }
         }
         .onChange(of: model.paneType) { _, _ in
@@ -221,6 +231,7 @@ struct ProjectChooserSheet: View {
         }
         .onChange(of: catalog) { _, _ in
             resetMCPDraft()
+            settleChosenServers(prompting: false)
         }
         .onChange(of: workspace.registry.projects.count) { _, count in
             model.projectCountDidChange(count)
@@ -234,6 +245,19 @@ struct ProjectChooserSheet: View {
                                                       workstreamID: effectiveSelection, catalog: catalog),
                 onDone: { draft, choices in commitMCPEdit(draft, choices: choices, for: route.seed.context) }
             )
+        }
+        .confirmationDialog(
+            carryPrompt?.title ?? "",
+            isPresented: Binding(get: { carryPrompt != nil }, set: { if !$0 { carryPrompt = nil } }),
+            titleVisibility: .visible,
+            presenting: carryPrompt
+        ) { prompt in
+            Button("Carry Over") { answerCarryPrompt(prompt, .carryOver) }
+                .keyboardShortcut(.defaultAction)
+            Button("Discard", role: .destructive) { answerCarryPrompt(prompt, .discard) }
+            Button("Cancel", role: .cancel) { answerCarryPrompt(prompt, .cancel) }
+        } message: { prompt in
+            Text(prompt.message)
         }
     }
 
@@ -290,6 +314,15 @@ struct ProjectChooserSheet: View {
         let projectName: String
     }
 
+    /// One carry-over question: a fresh `id` per question, the context it
+    /// asks about, and its text, computed when it was raised.
+    private struct MCPCarryPrompt: Identifiable {
+        let id = UUID()
+        let target: NewPaneMCPDraftContext
+        let title: String
+        let message: String
+    }
+
     /// Why Open is refused for the current selection, if it is. Recomputed
     /// every body pass, so restoring a missing folder re-enables Open.
     private func contextError(projects: [ProjectRecord]) -> PaneMCPSelectionError? {
@@ -309,6 +342,7 @@ struct ProjectChooserSheet: View {
 
     private func canOpen(projects: [ProjectRecord]) -> Bool {
         guard canOpenSelectedPane,
+              carryPrompt == nil,
               contextError(projects: projects) == nil,
               let workstreamID = effectiveSelection
         else { return false }
@@ -345,6 +379,7 @@ struct ProjectChooserSheet: View {
         addFolderError = nil
         model.select(projectID: id, in: workspace.registry.projectsInDisplayOrder)
         resetMCPDraft()
+        settleChosenServers(prompting: true)
     }
 
     /// Routes a filter edit to the model; the draft is rebuilt only when the
@@ -352,6 +387,7 @@ struct ProjectChooserSheet: View {
     private func applyFilter(_ text: String) {
         if model.setFilterText(text, projects: workspace.registry.projectsInDisplayOrder) {
             resetMCPDraft()
+            settleChosenServers(prompting: false)
         }
     }
 
@@ -374,10 +410,83 @@ struct ProjectChooserSheet: View {
         )
     }
 
+    /// Reload after a stale refusal: rebuilds the draft, then carries the
+    /// chosen servers that are still available back into it.
+    private func reloadMCPServers() {
+        resetMCPDraft()
+        settleChosenServers(prompting: false)
+    }
+
+    /// After a move: carries the chosen MCP servers into the new context,
+    /// asks first (a user move to another project), or holds them (no
+    /// current project). A programmatic move never asks and never replaces
+    /// a pending question.
+    private func settleChosenServers(prompting: Bool) {
+        guard prompting || carryPrompt == nil else { return }
+        let projects = workspace.registry.projectsInDisplayOrder
+        switch model.carryDecision(projects: projects, workstreamID: effectiveSelection, prompting: prompting) {
+        case .nothingChosen, .hold:
+            return
+        case .carry(let target):
+            resolveChosenServers(.carryOver, into: target)
+        case .ask(let target):
+            guard mcpEditor == nil, let chosen = model.chosenServers,
+                  let project = model.currentProject(in: projects)
+            else {
+                resolveChosenServers(.carryOver, into: target)
+                return
+            }
+            let preview = NewPaneSheetModel.carryOver(
+                chosen,
+                choices: workspace.chooserMCPServerChoices(projectID: target.projectID, workstreamID: target.workstreamID),
+                inherited: workspace.chooserMCPInheritedDraft(projectID: target.projectID, workstreamID: target.workstreamID)
+            )
+            guard !preview.keepsNothing else {
+                resolveChosenServers(.carryOver, into: target)
+                return
+            }
+            carryPrompt = MCPCarryPrompt(
+                target: target,
+                title: NewPaneSheetModel.carryPromptTitle(targetName: project.displayName),
+                message: NewPaneSheetModel.carryPromptMessage(
+                    carry: preview, targetName: project.displayName,
+                    returnName: model.restorableProjectName(projects: projects, workstreamID: effectiveSelection)
+                )
+            )
+        }
+    }
+
+    /// The dialog's answer: withdraws this question (not a newer one) and
+    /// acts on fresh state.
+    private func answerCarryPrompt(_ prompt: MCPCarryPrompt, _ answer: NewPaneMCPCarryAnswer) {
+        if carryPrompt?.id == prompt.id { carryPrompt = nil }
+        resolveChosenServers(answer, into: prompt.target)
+    }
+
+    /// Applies an answer with fresh reads of the registry, the workstream,
+    /// the catalog, and the target's choices and inherited servers.
+    private func resolveChosenServers(_ answer: NewPaneMCPCarryAnswer, into target: NewPaneMCPDraftContext) {
+        model.answerCarryPrompt(
+            answer, target: target,
+            choices: workspace.chooserMCPServerChoices(projectID: target.projectID, workstreamID: target.workstreamID),
+            inherited: workspace.chooserMCPInheritedDraft(projectID: target.projectID, workstreamID: target.workstreamID),
+            projects: workspace.registry.projectsInDisplayOrder,
+            workstreamID: effectiveSelection, catalog: currentCatalogStatus
+        )
+    }
+
+    /// A workstream the user picked: reseeds like any workstream change,
+    /// then carries, asks about, or holds the chosen MCP servers.
+    private func userSelectWorkstream(_ workstreamID: WorkstreamID?) {
+        selectWorkstream(workstreamID)
+        settleChosenServers(prompting: true)
+    }
+
     /// Opens the MCP picker on a copy of the current draft. Reads the
     /// registry and catalog fresh (the button's closure may be a pass old).
     private func presentMCPEditor() {
         guard !hasOpened, mcpEditor == nil else { return }
+        guard carryPrompt == nil else { return }
         let projects = workspace.registry.projectsInDisplayOrder
         guard let seed = model.mcpEditorSeed(projects: projects, workstreamID: effectiveSelection, catalog: currentCatalogStatus),
               let project = model.currentProject(in: projects)
@@ -419,7 +528,7 @@ struct ProjectChooserSheet: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .accessibilityHidden(true)
             if canReloadMCPServers, state.isEnabled {
-                Button("Reload MCP Servers") { resetMCPDraft() }
+                Button("Reload MCP Servers") { reloadMCPServers() }
             }
         }
     }
@@ -447,7 +556,7 @@ struct ProjectChooserSheet: View {
             workstreams: hostedWorkstreams,
             selection: Binding(
                 get: { effectiveSelection },
-                set: { selectWorkstream($0) }
+                set: { userSelectWorkstream($0) }
             ),
             totalWorkstreamCount: workspace.workstreams.workstreams.count
         )
@@ -549,6 +658,7 @@ struct ProjectChooserSheet: View {
     /// visible, current selection in the effective workstream.
     private func openSelected() {
         guard !hasOpened else { return }
+        guard carryPrompt == nil else { return }
         let projects = workspace.registry.projectsInDisplayOrder
         guard let workstreamID = effectiveSelection else {
             openError = PaneMCPSelectionError.staleWorkstream.message
@@ -635,6 +745,7 @@ struct ProjectChooserSheet: View {
             // visible and the selection is not moved to a filter match.
             model.clearFilter()
             selectProject(selectedProjectID: record.id)
+            settleChosenServers(prompting: true)
         case .addFailed(let error, let path):
             addFolderError = Self.message(for: error, path: path)
             Log.ui.error("ProjectChooserSheet: addProject failed for \(path, privacy: .public): \(String(describing: error), privacy: .public)")
