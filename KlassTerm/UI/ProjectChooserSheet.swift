@@ -8,13 +8,24 @@ enum ProjectChooserAddFolderPreparation: Equatable {
     case registered(ProjectRecord)
 }
 
-/// Lists registry projects (name, path, branch, missing badge), with
-/// "Add Folder…" and, per project, "Open". Attaches to `ConsoleRootView` as a
-/// sheet driven by `workspace.presentation(inWindow:).isProjectChooserPresented`
+/// The "New Pane" sheet: one sheet for every entry point (the rail's "New
+/// Pane in Workstream…", the menu's "New Pane…" and the empty-pane button).
+/// A grouped form holds the workstream, the Type control (Claude Code,
+/// Codex, Terminal or API Chat), the API Chat fields, the project list with
+/// its filter, and an always-present MCP Servers section; the footer has
+/// "Add Folder…", "Manage Projects…", Cancel (Esc) and Open (Return). A
+/// double-click on a project row opens it. Attaches to `ConsoleRootView` as
+/// a sheet driven by `workspace.presentation(inWindow:).isProjectChooserPresented`
 /// (P5.3 Amendment 2: per-window, not a global flag) - a `Menu`'s content
 /// closure cannot host a sheet itself, so `PaneCommands`'s "New Pane…" item
 /// only flips that flag (via `presentProjectChooserInFrontWindow(target:)`,
 /// P5.3 Amendment 3, A3-2); this view is what actually presents.
+///
+/// Every Open, targeted or not, goes through the guarded
+/// `PaneWorkspace` chooser verbs, so a missing folder, a read-only store, a
+/// workstream no longer hosted in this window and a stale MCP draft are
+/// refused the same way on both paths. The per-presentation state lives in
+/// `NewPaneSheetModel`.
 ///
 /// **Workstream Close and Project Manager, slice D (question 8 (a)):**
 /// per-row Rename… and Remove are gone. The Projects window
@@ -27,6 +38,15 @@ struct ProjectChooserSheet: View {
     static func systemPromptIsValid(_ value: String) -> Bool {
         value.utf8.count <= APIChatLimits.systemPromptBytes
     }
+
+    /// The project list's height, about three rows, so the sheet does not
+    /// resize as the list fills.
+    private static let projectListHeight: CGFloat = 150
+
+    /// The MCP section's content box: holds the checklist's own 144 pt
+    /// list plus its footer line, and is also the height of every disabled
+    /// message, so the section never changes size.
+    private static let mcpContentHeight: CGFloat = 172
 
     let workspace: PaneWorkspace
     let providers: AIProviderRegistry
@@ -44,40 +64,31 @@ struct ProjectChooserSheet: View {
     /// Keep the entry point for this presentation even if its live target is withdrawn.
     @State private var chooserTargetWorkstreamID: WorkstreamID?
     @State private var selectedWorkstreamID: WorkstreamID?
-    @State private var selectedProject: ProjectRecord?
-    @State private var mcpDraft = SessionMCPSelectionDraft()
-    @State private var mcpChoices: [SessionMCPServerChoice] = []
-    @State private var canReloadMCPServers = false
 
-    /// Which CLI a pane opened from this sheet runs (plan section 4.1: "the
-    /// CLI choice is made once, at pane creation, and never changes").
+    /// The pane type (plan section 4.1: "the CLI choice is made once, at
+    /// pane creation, and never changes"), the project filter and
+    /// selection, and the MCP draft with the context it was built for.
     ///
     /// **Deliberately plain `@State`, not `WindowPresentation` state, and
-    /// deliberately reset to `.claude` every time this sheet is presented
+    /// deliberately reset to Claude Code every time this sheet is presented
     /// rather than persisted.** Two different decisions, each argued
     /// separately because the plan left both open:
     ///
     /// - Not `WindowPresentation`: unlike
     ///   `projectChooserTargetWorkstreamID`, nothing outside this view ever
-    ///   needs to set the CLI choice before the sheet appears - there is no
-    ///   sibling view (no `WorkstreamHeaderRowView`-shaped "New Codex
-    ///   Pane…" entry point) that seeds it the way "New Pane in
-    ///   Workstream…" seeds the workstream target. **Amendment 2 gives
-    ///   `NewWorktreeSheet` its own `selectedCLI` and its own `CLIChooser`,
-    ///   which IS a sibling view with CLI state - but it still does not
-    ///   seed this one**: the two sheets create panes through different
-    ///   entry points (`ProjectChooserSheet`'s "Open"/"Add Folder" versus
-    ///   `createWorktreePane`), each choice is local to the creation it is
-    ///   about, and nothing outside either view reads or writes either
-    ///   state. The ruling survives; only the premise that no sibling
-    ///   exists is now stale, and this sentence says so rather than
-    ///   reading as though it never happened. A value nothing outside
-    ///   this view reads or writes stays local. Move it only if another
-    ///   part of the window needs to read it.
+    ///   needs to set the pane type before the sheet appears - there is no
+    ///   sibling view that seeds it the way "New Pane in Workstream…"
+    ///   seeds the workstream target. `NewWorktreeSheet` has its own
+    ///   `selectedCLI` and its own `CLIChooser`, but it does not seed this
+    ///   one: the two sheets create panes through different entry points,
+    ///   each choice is local to the creation it is about, and nothing
+    ///   outside either view reads or writes either state. A value nothing
+    ///   outside this view reads or writes stays local. Move it only if
+    ///   another part of the window needs to read it.
     /// - Reset rather than persisted: SwiftUI destroys this view's `@State`
     ///   every time `.sheet(isPresented:)` flips back to `false`
     ///   (`ConsoleRootView`'s sheet is a fresh `ProjectChooserSheet(...)`
-    ///   value each presentation), so `.claude`'s declared default already
+    ///   value each presentation), so the model's declared default already
     ///   IS "reset every time" with no extra code. Chosen over persisting
     ///   the last pick because Codex is the less common choice and its own
     ///   needs-you marker (`PaneRowView.needsYouAvailabilityBadge`) is a
@@ -86,12 +97,11 @@ struct ProjectChooserSheet: View {
     ///   user's attention was on the workstream picker or the folder
     ///   dialog would create a second Codex pane by inertia, not by
     ///   choice. Claude staying the explicit, reasserted default matches
-    ///   `PaneWorkspace.openPane(cli:)`'s own default `[V:PaneWorkspace
-    ///   .swift:1223, 1250]`, so a caller that skips the picker entirely
-    ///   (there is none in production, but a future call site could) and
-    ///   this sheet's un-touched state agree.
-    @State private var selectedCLI: CLIKind = .claude
-    @State private var opensAPIChat = false
+    ///   `PaneWorkspace.openPane(cli:)`'s own default, so a caller that
+    ///   skips the picker entirely and this sheet's un-touched state agree.
+    @State private var model = NewPaneSheetModel()
+    @State private var isMCPExpanded = true
+    @State private var canReloadMCPServers = false
     @State private var selectedProviderID: UUID?
     @State private var selectedModel = ""
     @State private var systemPrompt = ""
@@ -105,79 +115,51 @@ struct ProjectChooserSheet: View {
     }
 
     var body: some View {
-        let contextError = targetedContextError
+        let projects = workspace.registry.projectsInDisplayOrder
+        let blockingError = contextError(projects: projects)
         VStack(alignment: .leading, spacing: 0) {
-            Text("Projects")
+            Text("New Pane")
                 .font(.headline)
                 .padding()
 
-            workstreamPicker
-                .padding(.horizontal)
-                .padding(.bottom, 8)
-
-            Picker("Pane type", selection: $opensAPIChat) {
-                Text("Terminal").tag(false)
-                Text("API Chat").tag(true)
-            }
-            .pickerStyle(.menu)
-            .accessibilityLabel("Pane type")
-            .padding(.horizontal)
-            if opensAPIChat {
-                Picker("Provider", selection: $selectedProviderID) {
-                    Text("Select provider").tag(UUID?.none)
-                    ForEach(providers.providers.filter(\.isEnabled)) { provider in
-                        Text(provider.name).tag(Optional(provider.id))
+            Form {
+                Section {
+                    workstreamPicker
+                    CLIChooser(paneType: $model.paneType)
+                    if model.paneType == .apiChat {
+                        Picker("Provider", selection: $selectedProviderID) {
+                            Text("Select provider").tag(UUID?.none)
+                            ForEach(providers.providers.filter(\.isEnabled)) { provider in
+                                Text(provider.name).tag(Optional(provider.id))
+                            }
+                        }
+                        .onChange(of: selectedProviderID) { _, id in
+                            if let provider = providers.providers.first(where: { $0.id == id }) {
+                                selectedModel = provider.defaultModel
+                            }
+                        }
+                        TextField("Model", text: $selectedModel).accessibilityLabel("Model")
+                        Text("System prompt (optional)").font(.caption)
+                        TextEditor(text: $systemPrompt)
+                            .frame(height: 72)
+                            .accessibilityLabel("System prompt")
+                        if !hasValidEnabledProvider {
+                            Text("Add or enable a valid provider in Settings > AI Providers.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
                     }
                 }
-                .onChange(of: selectedProviderID) { _, id in
-                    if let provider = providers.providers.first(where: { $0.id == id }) {
-                        selectedModel = provider.defaultModel
-                    }
-                }
-                .padding(.horizontal)
-                TextField("Model", text: $selectedModel).accessibilityLabel("Model").padding(.horizontal)
-                Text("System prompt (optional)").font(.caption).padding(.horizontal)
-                TextEditor(text: $systemPrompt)
-                    .frame(height: 72)
-                    .accessibilityLabel("System prompt")
-                    .padding(.horizontal)
-                if !hasValidEnabledProvider {
-                    Text("Add or enable a valid provider in Settings > AI Providers.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal)
-                }
-            } else {
-                CLIChooser(selection: $selectedCLI)
-                    .padding(.horizontal)
-                    .padding(.top, 8)
-                    .padding(.bottom, 8)
-            }
 
-            if workspace.registry.projects.isEmpty {
-                VStack(spacing: 8) {
-                    Text("No projects yet.")
-                        .foregroundStyle(.secondary)
-                    Button("Add Folder…", action: addFolder)
-                        .disabled(!canOpenSelectedPane)
+                Section("Project") {
+                    projectSection(projects: projects)
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if isTargetedWorkstreamChooser {
-                projectPicker(missingSelectedFolder: contextError == .missingFolder)
-            } else {
-                List {
-                    ForEach(workspace.registry.projectsInDisplayOrder) { project in
-                        row(for: project)
-                    }
-                }
-                .listStyle(.inset)
-            }
 
-            if showsSessionMCPServers, currentProject != nil, effectiveSelection != nil {
-                sessionMCPControls
-                    .padding(.horizontal)
-                    .padding(.bottom, 8)
+                Section {
+                    mcpSection(projects: projects)
+                }
             }
+            .formStyle(.grouped)
 
             if let addFolderError {
                 Text(addFolderError)
@@ -185,7 +167,7 @@ struct ProjectChooserSheet: View {
                     .foregroundStyle(.red)
                     .padding(.horizontal)
             }
-            if let message = contextError?.message ?? openError {
+            if let message = blockingError?.message ?? openError {
                 Text(message).font(.caption).foregroundStyle(.red).padding(.horizontal)
             }
 
@@ -198,16 +180,15 @@ struct ProjectChooserSheet: View {
                     openWindow(id: "projects")
                 }
                 Spacer()
-                Button("Close") {
-                    dismiss()
-                }
-                if isTargetedWorkstreamChooser {
-                    targetedOpenButton(contextError: contextError)
-                }
+                Button("Cancel") { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+                Button("Open") { openSelected() }
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(!canOpen(projects: projects))
             }
             .padding()
         }
-        .frame(minWidth: 480, minHeight: 360)
+        .frame(width: 560, height: 600)
         .onAppear {
             selectWorkstream(chooserTargetWorkstreamID ?? workspace.presentedWorkstream(inWindow: windowID))
             if let provider = providers.providers.first(where: { $0.isEnabled }) {
@@ -219,13 +200,15 @@ struct ProjectChooserSheet: View {
             }
         }
         .onChange(of: effectiveSelection) { _, selection in
-            if isTargetedWorkstreamChooser, selection == nil {
-                selectWorkstream(nil)
+            if model.needsReseed(for: selection) {
+                selectWorkstream(selection)
             }
         }
-        .onChange(of: showsSessionMCPServers) { _, _ in
+        .onChange(of: model.paneType) { _, _ in
             openError = nil
-            resetMCPDraft()
+        }
+        .onChange(of: workspace.registry.projects.count) { _, count in
+            model.projectCountDidChange(count)
         }
     }
 
@@ -248,7 +231,7 @@ struct ProjectChooserSheet: View {
 
     private var canOpenSelectedPane: Bool {
         guard effectiveSelection != nil else { return false }
-        guard opensAPIChat else { return true }
+        guard model.paneType == .apiChat else { return true }
         return workspace.canOpenAPIChatPane(
             providerID: selectedProviderID,
             model: selectedModel,
@@ -270,26 +253,20 @@ struct ProjectChooserSheet: View {
         chooserTargetWorkstreamID != nil
     }
 
-    private var showsSessionMCPServers: Bool {
-        isTargetedWorkstreamChooser && !opensAPIChat && selectedCLI.carriesConversation
-    }
-
     private var mcpCatalogUnavailable: Bool {
         workspace.sessionMCPCatalogIsUnavailable()
     }
 
-    private var currentProject: ProjectRecord? {
-        guard let selectedProject,
-              workspace.registry.record(id: selectedProject.id)?.folderPath == selectedProject.folderPath
-        else { return nil }
-        return selectedProject
-    }
-
-    private var targetedContextError: PaneMCPSelectionError? {
-        guard isTargetedWorkstreamChooser else { return nil }
-        guard let workstreamID = effectiveSelection else { return .staleWorkstream }
-        guard selectedProject != nil else { return nil }
-        guard let project = currentProject else { return .staleProject }
+    /// Why Open is refused for the current selection, if it is. Recomputed
+    /// every body pass, so restoring a missing folder re-enables Open.
+    private func contextError(projects: [ProjectRecord]) -> PaneMCPSelectionError? {
+        guard let workstreamID = effectiveSelection else {
+            return isTargetedWorkstreamChooser ? .staleWorkstream : nil
+        }
+        guard model.selection != nil else { return nil }
+        guard let project = model.currentProject(in: projects) else {
+            return model.selectionIsStale(in: projects) ? .staleProject : nil
+        }
         guard workspace.canOpenProjectFromWorkstreamChooser(projectID: project.id, workstreamID: workstreamID, inWindow: windowID)
         else {
             return workspace.workstreamChooserIsReadOnly() ? .readOnly : .missingFolder
@@ -297,9 +274,16 @@ struct ProjectChooserSheet: View {
         return nil
     }
 
+    private func canOpen(projects: [ProjectRecord]) -> Bool {
+        guard canOpenSelectedPane,
+              contextError(projects: projects) == nil,
+              let workstreamID = effectiveSelection
+        else { return false }
+        return model.openRequest(projects: projects, workstreamID: workstreamID) != nil
+    }
+
     private func selectWorkstream(_ workstreamID: WorkstreamID?) {
         selectedWorkstreamID = workstreamID
-        guard isTargetedWorkstreamChooser else { return }
         guard let liveWorkstreamID = effectiveSelection else {
             selectedWorkstreamID = nil
             selectProject(selectedProjectID: nil)
@@ -309,57 +293,116 @@ struct ProjectChooserSheet: View {
         selectProject(selectedProjectID: defaultProjectID)
     }
 
+    /// A programmatic selection (workstream change, Add Folder): seeds the
+    /// model, which also requests a scroll to the row.
     private func selectProject(selectedProjectID: UUID?) {
         openError = nil
         addFolderError = nil
-        selectedProject = selectedProjectID.flatMap { workspace.registry.record(id: $0) }
+        model.seed(
+            projectID: selectedProjectID,
+            workstreamID: effectiveSelection,
+            in: workspace.registry.projectsInDisplayOrder
+        )
         resetMCPDraft()
     }
 
-    private func resetMCPDraft() {
-        canReloadMCPServers = false
-        guard showsSessionMCPServers, let project = currentProject, let workstreamID = effectiveSelection else {
-            mcpDraft = SessionMCPSelectionDraft()
-            mcpChoices = []
-            return
-        }
-        mcpDraft = workspace.chooserMCPSelectionDraft(projectID: project.id, workstreamID: workstreamID)
-        mcpChoices = workspace.chooserMCPServerChoices(projectID: project.id, workstreamID: workstreamID)
+    /// A user selection (click, arrow key, deselect): never scrolls.
+    private func chooseProject(_ id: UUID?) {
+        openError = nil
+        addFolderError = nil
+        model.select(projectID: id, in: workspace.registry.projectsInDisplayOrder)
+        resetMCPDraft()
     }
 
-    private var sessionMCPControls: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("MCP Servers").font(.headline)
-            SessionMCPServerChecklist(choices: mcpChoices, draft: $mcpDraft, catalogUnavailable: mcpCatalogUnavailable)
-            Button("Use Inherited Servers") {
-                guard let project = currentProject, let workstreamID = effectiveSelection else { return }
-                mcpDraft = workspace.chooserMCPInheritedDraft(projectID: project.id, workstreamID: workstreamID)
-                mcpChoices = workspace.chooserMCPServerChoices(projectID: project.id, workstreamID: workstreamID)
-                openError = nil
-                canReloadMCPServers = false
-            }
-            .disabled(mcpCatalogUnavailable || mcpDraft.selection == .inherited)
-            if canReloadMCPServers {
-                Button("Reload MCP Servers") {
-                    selectProject(selectedProjectID: selectedProject?.id)
+    /// Routes a filter edit to the model; the draft is rebuilt only when the
+    /// edit moved the selection.
+    private func applyFilter(_ text: String) {
+        if model.setFilterText(text, projects: workspace.registry.projectsInDisplayOrder) {
+            resetMCPDraft()
+        }
+    }
+
+    /// Rebuilds the draft and its choices for the model's current (project,
+    /// workstream) context, or clears them when there is none. Always
+    /// rebuilds; there is no shortcut when the context is unchanged.
+    private func resetMCPDraft() {
+        canReloadMCPServers = false
+        guard let context = model.requiredDraftContext(
+            projects: workspace.registry.projectsInDisplayOrder,
+            workstreamID: effectiveSelection
+        ) else {
+            model.installDraft(SessionMCPSelectionDraft(), choices: [], for: nil)
+            return
+        }
+        model.installDraft(
+            workspace.chooserMCPSelectionDraft(projectID: context.projectID, workstreamID: context.workstreamID),
+            choices: workspace.chooserMCPServerChoices(projectID: context.projectID, workstreamID: context.workstreamID),
+            for: context
+        )
+    }
+
+    /// The always-present MCP Servers section. The content box keeps one
+    /// height whether it shows the checklist or a disabled message, and
+    /// nothing actionable sits in the disclosure label (a button there
+    /// contends with the expand click and stays clickable while collapsed).
+    private func mcpSection(projects: [ProjectRecord]) -> some View {
+        DisclosureGroup(isExpanded: $isMCPExpanded) {
+            VStack(alignment: .leading, spacing: 8) {
+                Group {
+                    switch model.mcpSectionState(projects: projects, workstreamID: effectiveSelection) {
+                    case .enabled:
+                        SessionMCPServerChecklist(
+                            choices: model.mcpChoices,
+                            draft: $model.mcpDraft,
+                            catalogUnavailable: mcpCatalogUnavailable
+                        )
+                    case .disabled(let message):
+                        Text(message).foregroundStyle(.secondary)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .topLeading)
+                .frame(height: Self.mcpContentHeight, alignment: .topLeading)
+                HStack {
+                    Button("Reset to Inherited") {
+                        guard let context = model.requiredDraftContext(projects: projects, workstreamID: effectiveSelection) else { return }
+                        model.installDraft(
+                            workspace.chooserMCPInheritedDraft(projectID: context.projectID, workstreamID: context.workstreamID),
+                            choices: workspace.chooserMCPServerChoices(projectID: context.projectID, workstreamID: context.workstreamID),
+                            for: context
+                        )
+                        openError = nil
+                        canReloadMCPServers = false
+                    }
+                    .disabled(!model.canResetToInherited(
+                        projects: projects,
+                        workstreamID: effectiveSelection,
+                        catalogUnavailable: mcpCatalogUnavailable
+                    ))
+                    if canReloadMCPServers {
+                        Button("Reload MCP Servers") {
+                            resetMCPDraft()
+                        }
+                    }
                 }
             }
+        } label: {
+            Text("MCP Servers").font(.headline)
         }
     }
 
     /// A workstream is REQUIRED to open any pane (`pane.workstreamId NOT NULL`) -
-    /// this is what picks it, whether the pane comes from "Add Folder…" or
-    /// an existing project's "Open" row. Slice A (Workstream Close and
-    /// Project Manager): the picker itself is the shared `WorkstreamPicker`
-    /// (a `.menu` pop-up, SP-13), not an inlined segmented control - see
-    /// that file for the `.accessibilityLabel`/`.labelsHidden()`/visible
-    /// `Text("Workstream:")` reasoning (CLAUDE.md's cross-cutting rule for
-    /// a control whose built-in label is hidden).
+    /// this is what picks it, for every entry point. Slice A (Workstream
+    /// Close and Project Manager): the picker itself is the shared
+    /// `WorkstreamPicker` (a `.menu` pop-up, SP-13), not an inlined
+    /// segmented control - see that file for the
+    /// `.accessibilityLabel`/`.labelsHidden()`/visible `Text("Workstream:")`
+    /// reasoning (CLAUDE.md's cross-cutting rule for a control whose
+    /// built-in label is hidden).
     ///
     /// With zero HOSTED workstreams, `effectiveSelection` is `nil`, and
     /// every action below that needs a workstream (`Button.disabled
     /// (effectiveSelection == nil)`, on both "Add Folder…" buttons and
-    /// each row's "Open") is disabled rather than left to fail silently -
+    /// Open) is disabled rather than left to fail silently -
     /// a plain SwiftUI `Button.disabled(...)` in a SHEET, unlike a
     /// `Commands` menu item, is not subject to CLAUDE.md's "never
     /// `.disabled`" rule (that rule is specifically about `NSMenuItem` key
@@ -376,31 +419,65 @@ struct ProjectChooserSheet: View {
         )
     }
 
-    private func projectPicker(missingSelectedFolder: Bool) -> some View {
-        ScrollViewReader { proxy in
-            ScrollView {
-                Picker("Project", selection: Binding(
-                    get: { currentProject?.id },
-                    set: { selectProject(selectedProjectID: $0) }
-                )) {
-                    ForEach(workspace.registry.projectsInDisplayOrder) { project in
-                        HStack {
-                            projectLabel(for: project)
-                            missingFolderBadge(for: project, folderIsMissing: missingSelectedFolder && selectedProject?.id == project.id)
-                        }
-                        .id(project.id)
-                        .tag(Optional(project.id))
-                    }
-                }
-                .pickerStyle(.radioGroup)
-                .labelsHidden()
-                .accessibilityLabel("Project")
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal)
+    /// The Project section: the filter field (only at
+    /// `NewPaneSheetModel.filterThreshold` projects or more), then the empty
+    /// state, the no-match line, or the list, each in a box of the list's
+    /// height.
+    @ViewBuilder
+    private func projectSection(projects: [ProjectRecord]) -> some View {
+        if NewPaneSheetModel.showsFilter(projectCount: projects.count) {
+            TextField(
+                "Filter",
+                text: Binding(get: { model.filterText }, set: { applyFilter($0) }),
+                prompt: Text("Name or folder")
+            )
+            .accessibilityLabel("Filter projects")
+        }
+        if projects.isEmpty {
+            VStack(spacing: 8) {
+                Text("No projects yet.")
+                    .foregroundStyle(.secondary)
+                Button("Add Folder…", action: addFolder)
+                    .disabled(!canOpenSelectedPane)
             }
-            .frame(minHeight: 80, maxHeight: 180)
-            .onChange(of: selectedWorkstreamID, initial: true) { _, _ in
-                guard let projectID = currentProject?.id else { return }
+            .frame(maxWidth: .infinity)
+            .frame(height: Self.projectListHeight)
+        } else if model.visibleProjects(projects).isEmpty {
+            Text(NewPaneSheetModel.noMatchMessage(filter: model.filterText))
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity)
+                .frame(height: Self.projectListHeight)
+        } else {
+            projectList(
+                projects: projects,
+                missingSelectedFolder: contextError(projects: projects) == .missingFolder
+            )
+        }
+    }
+
+    /// A native selectable list over the model's visible projects. A click
+    /// goes through `chooseProject`; a double-click opens through
+    /// `openSelected()`, only on the single selected row. The list scrolls
+    /// only when `model.scrollRequest` changes (a seed or a filter edit),
+    /// synchronously, so a click never moves it.
+    private func projectList(projects: [ProjectRecord], missingSelectedFolder: Bool) -> some View {
+        ScrollViewReader { proxy in
+            List(selection: Binding(get: { model.selection?.projectID }, set: { chooseProject($0) })) {
+                ForEach(model.visibleProjects(projects)) { project in
+                    HStack {
+                        projectLabel(for: project)
+                        missingFolderBadge(for: project, folderIsMissing: missingSelectedFolder && model.selection?.projectID == project.id)
+                    }
+                    .tag(project.id)
+                }
+            }
+            .contextMenu(forSelectionType: UUID.self, menu: { _ in }, primaryAction: { ids in
+                if model.isPrimaryAction(on: ids) { openSelected() }
+            })
+            .accessibilityLabel("Projects")
+            .frame(height: Self.projectListHeight)
+            .onChange(of: model.scrollRequest, initial: true) { _, _ in
+                guard let projectID = model.selection?.projectID else { return }
                 proxy.scrollTo(projectID, anchor: .center)
             }
         }
@@ -433,25 +510,21 @@ struct ProjectChooserSheet: View {
         }
     }
 
-    @ViewBuilder
-    private func row(for project: ProjectRecord) -> some View {
-        HStack {
-            projectLabel(for: project)
-            missingFolderBadge(for: project)
-
-            Spacer()
-
-            Button("Open") {
-                guard canOpenSelectedPane, let effectiveSelection else { return }
-                open(project: project, workstreamID: effectiveSelection)
-            }
-            .disabled(!canOpenSelectedPane)
+    /// The one Open path for the button, Return and a double-click: the
+    /// visible, current selection in the effective workstream.
+    private func openSelected() {
+        let projects = workspace.registry.projectsInDisplayOrder
+        guard let workstreamID = effectiveSelection else {
+            openError = PaneMCPSelectionError.staleWorkstream.message
+            return
         }
+        guard let project = model.currentProject(in: projects) else { return }
+        open(project: project, workstreamID: workstreamID)
     }
 
     private func open(project: ProjectRecord, workstreamID: WorkstreamID) {
         openError = nil
-        if opensAPIChat {
+        if model.paneType == .apiChat {
             guard Self.systemPromptIsValid(systemPrompt) else {
                 openError = "System prompt must be 64 KiB or less."
                 return
@@ -461,46 +534,32 @@ struct ProjectChooserSheet: View {
             openError = "Choose a valid enabled provider and model before opening API Chat."
             return
         }
-        if isTargetedWorkstreamChooser {
-            let result: Result<PaneID, PaneMCPSelectionError>
-            if opensAPIChat {
-                result = workspace.openAPIChatFromWorkstreamChooser(
-                    projectID: project.id, expectedFolderPath: project.folderPath, workstreamID: workstreamID,
-                    providerID: selectedProviderID, model: selectedModel, systemPrompt: systemPrompt, inWindow: windowID
-                )
-            } else {
-                result = workspace.openPaneFromWorkstreamChooser(
-                    projectID: project.id, expectedFolderPath: project.folderPath, workstreamID: workstreamID,
-                    cli: selectedCLI, draft: mcpDraft, inWindow: windowID
-                )
-            }
-            if case .failure(let error) = result {
-                openError = error.message
-                canReloadMCPServers = error == .staleDraft || error == .catalogUnavailable
-                return
-            }
-        } else if opensAPIChat {
-            guard workspace.openAPIChatPane(projectID: project.id, folderPath: project.folderPath, displayName: project.displayName, workstreamID: workstreamID, providerID: selectedProviderID, model: selectedModel, systemPrompt: systemPrompt) != nil else {
-                openError = "Could not create the API chat pane."
-                return
-            }
-        } else {
-            workspace.openPane(record: project, workstreamID: workstreamID, cli: selectedCLI)
+        guard let request = model.openRequest(projects: workspace.registry.projectsInDisplayOrder, workstreamID: workstreamID),
+              request.project.id == project.id
+        else {
+            openError = PaneMCPSelectionError.staleDraft.message
+            canReloadMCPServers = true
+            return
+        }
+        let result: Result<PaneID, PaneMCPSelectionError>
+        switch request.paneType {
+        case .apiChat:
+            result = workspace.openAPIChatFromWorkstreamChooser(
+                projectID: project.id, expectedFolderPath: project.folderPath, workstreamID: workstreamID,
+                providerID: selectedProviderID, model: selectedModel, systemPrompt: systemPrompt, inWindow: windowID
+            )
+        case .cli(let cli):
+            result = workspace.openPaneFromWorkstreamChooser(
+                projectID: project.id, expectedFolderPath: project.folderPath, workstreamID: workstreamID,
+                cli: cli, draft: request.draft, inWindow: windowID
+            )
+        }
+        if case .failure(let error) = result {
+            openError = error.message
+            canReloadMCPServers = error == .staleDraft || error == .catalogUnavailable
+            return
         }
         dismiss()
-    }
-
-    private func targetedOpenButton(contextError: PaneMCPSelectionError?) -> some View {
-        Button("Open") {
-            guard let workstreamID = effectiveSelection else {
-                openError = PaneMCPSelectionError.staleWorkstream.message
-                return
-            }
-            guard let project = selectedProject else { return }
-            open(project: project, workstreamID: workstreamID)
-        }
-        .keyboardShortcut(.defaultAction)
-        .disabled(selectedProject == nil || !canOpenSelectedPane || contextError != nil)
     }
 
     private func addFolder() {
@@ -528,18 +587,16 @@ struct ProjectChooserSheet: View {
         case .registered(let record):
             // P2 §0.5 fix: probe THIS record's branch directly, rather than
             // relying on `refreshBranches()` being re-run the next time this
-            // sheet happens to open. `refreshBranches()`'s own doc comment
-            // explains the P1 bug this fixes - `addFolder()` used to call
-            // `dismiss()` right after opening the pane, so the MOST
-            // RECENTLY ADDED project (this one) was never probed at all.
+            // sheet happens to appear, so the most recently added project
+            // is probed too.
             Task {
                 await workspace.registry.refreshBranch(for: record.id)
             }
-            if isTargetedWorkstreamChooser {
-                selectProject(selectedProjectID: record.id)
-            } else {
-                open(project: record, workstreamID: targetWorkstreamID)
-            }
+            // Add Folder selects the new project on both paths and never
+            // opens a pane; the filter is cleared first so the new row is
+            // visible and the selection is not moved to a filter match.
+            model.clearFilter()
+            selectProject(selectedProjectID: record.id)
         case .addFailed(let error, let path):
             addFolderError = Self.message(for: error, path: path)
             Log.ui.error("ProjectChooserSheet: addProject failed for \(path, privacy: .public): \(String(describing: error), privacy: .public)")

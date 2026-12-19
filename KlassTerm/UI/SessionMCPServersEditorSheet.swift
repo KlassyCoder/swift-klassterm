@@ -65,7 +65,7 @@ struct SessionMCPServersEditorSheet: View {
             }
 
             HStack {
-                Button("Use Inherited Servers") {
+                Button("Reset to Inherited") {
                     draft = workspace.sessionMCPInheritedDraft(for: target)
                     refreshChoices()
                 }
