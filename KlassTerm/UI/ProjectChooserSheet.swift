@@ -419,7 +419,11 @@ struct ProjectChooserSheet: View {
                 }
             }
         } label: {
-            Text("MCP Servers").font(.headline)
+            Text("MCP Servers")
+                .font(.headline)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+                .onTapGesture { isMCPExpanded.toggle() }
         }
     }
 
