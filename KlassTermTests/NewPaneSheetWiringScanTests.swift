@@ -844,14 +844,20 @@ struct NewPaneSheetWiringScanTests {
     /// workstream and the body's catalog status; the `MCP Servers…` button
     /// opens the picker and is disabled exactly when that state is not
     /// enabled, with the state's text as its accessibility value; the row
-    /// draws the state's text (summary or reason) limited to two lines.
-    /// Nothing of the inline section survives in the sheet.
+    /// draws the state's text (summary or reason) limited to two lines,
+    /// red exactly when `state.isFailure` (review finding 2), with the
+    /// full text as its tooltip so a truncated list of server names can
+    /// be read (review finding 10). Nothing of the inline section survives
+    /// in the sheet.
     ///
     /// Production edit that makes this fail: wrap the row's call in an
     /// `if`, keep the inline checklist or the `DisclosureGroup`, enable the
     /// button regardless of the state, compute the state from anything but
     /// the body's `projects`, `effectiveSelection` and `catalog`, draw the
-    /// text without `.lineLimit(2)`, or open the picker from anything but
+    /// text without `.lineLimit(2)`, colour it from anything but
+    /// `state.isFailure` (for example the old
+    /// `state == .failed(reason: state.text)`), drop `.help(state.text)`
+    /// from the drawn text, or open the picker from anything but
     /// `presentMCPEditor()`.
     @Test func mcpButtonRowAlwaysRenderedWithStateDrivenButton() throws {
         let sheet = try Self.sheet()
@@ -871,6 +877,11 @@ struct NewPaneSheetWiringScanTests {
         let drawn = Self.squeezed(row).replacingOccurrences(of: ".accessibilityValue(Text(state.text))", with: "")
         let textChain = try #require(Self.modifierChain(after: "Text(state.text)", in: drawn), "the row does not draw Text(state.text)")
         #expect(textChain.contains(".lineLimit(2)"))
+        #expect(
+            textChain.contains(".foregroundStyle(state.isFailure?Color.red:Color.secondary)"),
+            "the drawn text must be red exactly when state.isFailure"
+        )
+        #expect(textChain.contains(".help(state.text)"), "the drawn text must carry its full text as a tooltip")
 
         for token in [
             "SessionMCPServerChecklist(", "DisclosureGroup(", "isMCPExpanded", "mcpContentHeight", "mcpLayout",
@@ -938,16 +949,21 @@ struct NewPaneSheetWiringScanTests {
     /// from the route's seed, and binds the shared checklist to that copy.
     /// Cancel only dismisses (Esc); Done (Return) hands the copy to
     /// `onDone` and dismisses only when it was accepted, else shows the
-    /// refusal; Done is disabled while a refusal is showing, and the
-    /// refusal is drawn. The picker persists nothing, opens no pane,
-    /// presents no sheet, offers no Reload, and uses no `List(selection:)`.
+    /// refusal and stays open (the refusal branch has no `dismiss()`,
+    /// review finding 9); Done is disabled while a refusal is showing, and
+    /// the refusal is drawn through `NewPaneSheetModel.pickerRefusalLine`,
+    /// which skips the catalog message the checklist already draws (review
+    /// finding 3). The picker persists nothing, opens no pane, presents no
+    /// sheet, offers no Reload, and uses no `List(selection:)`.
     ///
     /// Production edit that makes this fail: bind the checklist to the
     /// parent's draft, seed the copy from anything but the seed, save on
-    /// Cancel, dismiss before or regardless of `onDone`'s answer, drop
-    /// `.disabled(blockingMessage != nil)` from Done, stop drawing the
-    /// refusal, persist or open a pane from the picker, or present a sheet
-    /// from it.
+    /// Cancel, dismiss before or regardless of `onDone`'s answer (for
+    /// example `doneRefusal = refusal; dismiss()` in the refusal branch),
+    /// drop `.disabled(blockingMessage != nil)` from Done, stop drawing the
+    /// refusal or draw `blockingMessage ?? doneRefusal` directly (the
+    /// catalog message shows twice), persist or open a pane from the
+    /// picker, or present a sheet from it.
     @Test func mcpPickerEditsACopyAndPersistsNothing() throws {
         let picker = try Self.picker()
         #expect(Self.has(picker, "@State private var draft: SessionMCPSelectionDraft"))
@@ -975,10 +991,23 @@ struct NewPaneSheetWiringScanTests {
         }
         #expect(Self.squeezed(done).contains("else{dismiss()}"), "Done must dismiss only when onDone accepted the copy")
         #expect(Self.has(done, "doneRefusal = refusal"))
+        let refusalBranch = try #require(
+            S.bracedBody(after: "if let refusal = onDone(draft, choices)", in: done)?.body,
+            "Done has no `if let refusal = onDone(draft, choices)` branch"
+        )
+        try #require(Self.has(refusalBranch, "doneRefusal = refusal"), "positive control: the isolated branch is the refusal branch")
+        #expect(!Self.has(refusalBranch, "dismiss()"), "Done must not dismiss when onDone refused the copy")
         let doneChain = try #require(Self.modifiers(after: "Button(\"Done\")", in: pickerBody))
         #expect(doneChain.contains(".keyboardShortcut(.defaultAction)"))
         #expect(doneChain.contains(".disabled(blockingMessage!=nil)"))
-        #expect(Self.squeezed(pickerBody).contains("ifletmessage=blockingMessage??doneRefusal{Text(message)"), "the picker must draw the refusal")
+        #expect(
+            Self.has(
+                pickerBody,
+                "if let message = NewPaneSheetModel.pickerRefusalLine(blockingMessage: blockingMessage, doneRefusal: doneRefusal, catalogUnavailable: catalogUnavailable) { Text(message)"
+            ),
+            "the picker must draw the refusal through pickerRefusalLine"
+        )
+        #expect(!Self.has(pickerBody, "blockingMessage ?? doneRefusal"), "the picker must not draw blockingMessage ?? doneRefusal directly")
 
         for token in [
             "applySessionMCPSelection", "openPaneFromWorkstreamChooser", "openAPIChatFromWorkstreamChooser",

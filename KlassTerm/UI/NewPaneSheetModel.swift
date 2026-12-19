@@ -52,6 +52,12 @@ nonisolated enum NewPaneMCPButtonState: Equatable, Sendable {
         return false
     }
 
+    /// Whether the row draws the state red: true only for `.failed`.
+    /// STUB (review-fix batch C, finding 2): returns false until implemented.
+    var isFailure: Bool {
+        false
+    }
+
     /// The summary or the reason.
     var text: String {
         switch self {
@@ -253,12 +259,26 @@ nonisolated struct NewPaneSheetModel: Equatable, Sendable {
     /// opened for is no longer the current one.
     static let contextChangedMessage: String = "The project or workstream changed. Choose MCP servers again."
 
-    /// "Inherited", "None", "1 selected" or "N selected".
-    static func selectionSummary(_ selection: PaneMCPSelection) -> String {
+    /// "Inherited", "None", or the selected servers' names.
+    /// STUB (review-fix batch C, finding 10): the signature takes the
+    /// choices; the body still returns the old count summary.
+    static func selectionSummary(_ selection: PaneMCPSelection, choices: [SessionMCPServerChoice]) -> String {
         switch selection {
         case .inherited: "Inherited"
         case .explicit(let ids): ids.isEmpty ? "None" : "\(ids.count) selected"
         }
+    }
+
+    /// The refusal line the picker draws: `blockingMessage ?? doneRefusal`,
+    /// or nil when the catalog is unavailable and that line is the
+    /// catalog's own message (the checklist already draws it).
+    /// STUB (review-fix batch C, finding 3): returns a sentinel.
+    static func pickerRefusalLine(
+        blockingMessage: String?,
+        doneRefusal: String?,
+        catalogUnavailable: Bool
+    ) -> String? {
+        "STUB"
     }
 
     /// Whether the picker's Reset to Inherited is enabled for its copy.
@@ -295,7 +315,7 @@ nonisolated struct NewPaneSheetModel: Equatable, Sendable {
         guard let context = requiredDraftContext(projects: projects, workstreamID: workstreamID),
               draftContext == context
         else { return .disabled(reason: Self.contextChangedMessage) }
-        return .enabled(summary: Self.selectionSummary(mcpDraft.selection))
+        return .enabled(summary: Self.selectionSummary(mcpDraft.selection, choices: mcpChoices))
     }
 
     /// The picker's seed, only while the button is enabled.

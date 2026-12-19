@@ -749,8 +749,15 @@ struct NewPaneSheetModelTests {
     // - "Choose a workstream to set MCP servers." and "Select a project to
     //   choose its MCP servers.": pinned by M15.
     // - "The project or workstream changed. Choose MCP servers again." and
-    //   the summaries "Inherited", "None", "N selected": this run's plan
-    //   (decisions 3 and 6, section 5.2), approved by Corey (Q3).
+    //   the summaries "Inherited" and "None": this run's plan (decisions 3
+    //   and 6, section 5.2), approved by Corey (Q3).
+    // - A named summary (review finding 10, Corey 2026-12-19, replacing
+    //   Q3's "1 selected" / "N selected"): the selected choices' names in
+    //   catalog order joined with ", ", each followed by its definition-ID
+    //   label in parentheses when it has one; "N selected" (the count of
+    //   selected ids) only when a selected id has no choice to name it.
+    //   The label text "Definition ID <uuid>" is
+    //   `MCPServerRegistry.duplicateDefinitionLabels`'s format.
 
     private static let terminalMessage = "Terminal panes do not use session MCP servers."
     private static let apiChatMessage = "API Chat panes do not use session MCP servers."
@@ -760,6 +767,51 @@ struct NewPaneSheetModelTests {
     private static let noWorkstream = "Choose a workstream to set MCP servers."
     private static let noProject = "Select a project to choose its MCP servers."
     private static let contextChanged = "The project or workstream changed. Choose MCP servers again."
+    private static let github201 = "github (Definition ID 00000000-0000-0000-0000-000000000201)"
+    private static let github203 = "github (Definition ID 00000000-0000-0000-0000-000000000203)"
+
+    /// The named catalog for the summary rows, in the catalog's order
+    /// (production sorts choices by name, scope label, then id): two
+    /// servers named "github" told apart by their definition-ID labels,
+    /// then "linear" (no label). `missingID` names no choice.
+    private struct NamedCatalog {
+        let github201: SessionMCPServerChoice
+        let github203: SessionMCPServerChoice
+        let linear202: SessionMCPServerChoice
+        let missingID: UUID
+
+        var choices: [SessionMCPServerChoice] { [github201, github203, linear202] }
+    }
+
+    /// Builds `NamedCatalog` after premise checks: the four ids are
+    /// distinct, the first id is the fixture's `serverID`, and the catalog
+    /// order differs from id order (201, 203, 202 against 201, 202, 203),
+    /// so a summary in id order cannot pass for catalog order.
+    private func namedCatalog() throws -> NamedCatalog {
+        func choice(_ id: UUID, _ name: String, label: String?) -> SessionMCPServerChoice {
+            SessionMCPServerChoice(
+                id: id, name: name, scope: .global, scopeLabel: "Global",
+                isEligible: true, updatedAt: Date(timeIntervalSince1970: 0), definitionIDLabel: label
+            )
+        }
+        let id201 = try #require(UUID(uuidString: "00000000-0000-0000-0000-000000000201"))
+        let id202 = try #require(UUID(uuidString: "00000000-0000-0000-0000-000000000202"))
+        let id203 = try #require(UUID(uuidString: "00000000-0000-0000-0000-000000000203"))
+        let id204 = try #require(UUID(uuidString: "00000000-0000-0000-0000-000000000204"))
+        try #require(Set([id201, id202, id203, id204]).count == 4, "premise: the four server ids are distinct")
+        try #require(id201 == f.serverID, "premise: the first catalog id is the fixture's serverID")
+        let catalog = NamedCatalog(
+            github201: choice(id201, "github", label: "Definition ID 00000000-0000-0000-0000-000000000201"),
+            github203: choice(id203, "github", label: "Definition ID 00000000-0000-0000-0000-000000000203"),
+            linear202: choice(id202, "linear", label: nil),
+            missingID: id204
+        )
+        try #require(
+            catalog.choices.map(\.id) == [id201, id203, id202],
+            "premise: the catalog order is 201, 203, 202, not id order"
+        )
+        return catalog
+    }
 
     /// A second server id, distinct from the fixture's `serverID`.
     private func secondServerID() throws -> UUID {
@@ -807,14 +859,23 @@ struct NewPaneSheetModelTests {
     /// empty catalog, then no workstream, then no current project, then a
     /// draft built for another context, else enabled with the summary. The
     /// draft is the default explicit empty selection, so the enabled
-    /// summary is "None" (N30).
+    /// summary is "None" (N30). Only the unavailable catalog's state is
+    /// `isFailure` (review finding 2: the row's red colour reads it). With
+    /// no workstream and no project, Terminal and API Chat still give their
+    /// own reasons and a conversational type gives the no-workstream reason
+    /// (review finding 1: the button's order is `mcpSectionState`'s).
     ///
     /// Production edit that makes this fail: check the catalog before the
     /// type (rows 4 and 5 become the unavailable message, and API Chat goes
     /// red), check the workstream or project before the catalog (row 8
-    /// becomes the no-workstream message), drop the draft-context step (row
-    /// 11 is enabled), return `.disabled` for the unavailable catalog (row
-    /// 6), treat Codex as conversation-less (row 2), or change any message.
+    /// becomes the no-workstream message), check the workstream before the
+    /// type (the bare Terminal and API Chat rows become the no-workstream
+    /// message), check the project before the workstream (the bare Claude
+    /// Code row becomes the no-project message), drop the draft-context
+    /// step (row 11 is enabled), return `.disabled` for the unavailable
+    /// catalog (row 6), make `isFailure` true for anything but `.failed`
+    /// (or false for it), treat Codex as conversation-less (row 2), or
+    /// change any message.
     @Test func mcpButtonStatePrecedence() throws {
         typealias M = NewPaneSheetModel
         var model = try alphaModel(draft: SessionMCPSelectionDraft(), choices: [f.choice(f.serverID)])
@@ -846,17 +907,34 @@ struct NewPaneSheetModelTests {
         #expect(row6.isEnabled == false)
         #expect(row6.text == Self.unavailableMessage)
 
-        #expect(model.mcpButtonState(projects: f.all8, workstreamID: f.w1, catalog: .empty)
-            == .disabled(reason: Self.emptyMessage))
+        let row7 = model.mcpButtonState(projects: f.all8, workstreamID: f.w1, catalog: .empty)
+        #expect(row7 == .disabled(reason: Self.emptyMessage))
         #expect(model.mcpButtonState(projects: f.all8, workstreamID: nil, catalog: .empty)
             == .disabled(reason: Self.emptyMessage))
         #expect(model.mcpButtonState(projects: f.all8, workstreamID: nil, catalog: .hasChoices)
             == .disabled(reason: Self.noWorkstream))
 
-        let fresh = NewPaneSheetModel()
+        // Finding 2: the positive (the failed state) before the negatives.
+        #expect(row6.isFailure == true, "the unavailable catalog's state must be drawn red")
+        #expect(row1.isFailure == false)
+        #expect(row3.isFailure == false)
+        #expect(row7.isFailure == false)
+
+        var fresh = NewPaneSheetModel()
         try #require(fresh.currentProject(in: f.all8) == nil, "premise: a fresh model has no current project")
         #expect(fresh.mcpButtonState(projects: f.all8, workstreamID: f.w1, catalog: .hasChoices)
             == .disabled(reason: Self.noProject))
+
+        // Finding 1: no workstream and no project at once.
+        try #require(fresh.paneType == .cli(.claude), "premise: a fresh model is Claude Code")
+        #expect(fresh.mcpButtonState(projects: f.all8, workstreamID: nil, catalog: .hasChoices)
+            == .disabled(reason: Self.noWorkstream))
+        fresh.paneType = .cli(.shell)
+        #expect(fresh.mcpButtonState(projects: f.all8, workstreamID: nil, catalog: .hasChoices)
+            == .disabled(reason: Self.terminalMessage))
+        fresh.paneType = .apiChat
+        #expect(fresh.mcpButtonState(projects: f.all8, workstreamID: nil, catalog: .hasChoices)
+            == .disabled(reason: Self.apiChatMessage))
 
         try #require(
             model.requiredDraftContext(projects: f.all8, workstreamID: f.w2) == f.context(f.alpha, f.w2),
@@ -869,24 +947,65 @@ struct NewPaneSheetModelTests {
         #expect(M.emptyCatalogMessage == Self.emptyMessage)
     }
 
-    /// Row M26 (Q3, decision 3). The summary strings, then the same
-    /// summary reaching the button through the model (the production
-    /// path), for an inherited draft.
+    /// Row M26 (Q3, decision 3; review finding 10). The summary strings:
+    /// "Inherited" (never the names, even with choices), "None", else the
+    /// selected choices' names in catalog order joined with ", ", each
+    /// with its definition-ID label in parentheses when it has one, and
+    /// "N selected" only when a selected id has no choice to name it. Then
+    /// the named summary reaching the button through the model (the
+    /// production path, from `mcpChoices`, whose snapshot keeps a server
+    /// removed from Settings since the last rebuild, Q4), and the
+    /// inherited summary likewise.
     ///
-    /// Production edit that makes this fail: summarise `.explicit([])` as
-    /// "0 selected" or "No servers", use `Text` interpolation semantics or
-    /// another format for the count, or build the enabled state's summary
-    /// from anything but `mcpDraft.selection`.
+    /// Production edit that makes this fail: keep the "N selected" count
+    /// for a fully named selection (every named row), list the names in
+    /// selection or id order rather than the choices' order (the
+    /// three-server row gives "..., linear, github (...203)" or a
+    /// per-process order), drop the definition-ID label or format it
+    /// another way (the github rows), list unselected choices (the
+    /// two-github row gains "linear"), list only the names found when an
+    /// id has no choice (the fallback rows give "github (...201)" or ""),
+    /// list names for an inherited selection, summarise `.explicit([])`
+    /// as "0 selected", or build the button's summary from anything but
+    /// `mcpDraft.selection` and `mcpChoices` (for example the draft's
+    /// `selectedDefinitions`, empty in this fixture).
     @Test func selectionSummaryLiterals() throws {
         typealias M = NewPaneSheetModel
-        let s2 = try secondServerID()
-        try #require(M.selectionSummary(.inherited) == "Inherited", "positive control: inherited")
-        #expect(M.selectionSummary(.explicit([])) == "None")
-        #expect(M.selectionSummary(.explicit([f.serverID])) == "1 selected")
-        #expect(M.selectionSummary(.explicit([f.serverID, s2])) == "2 selected")
+        let c = try namedCatalog()
+        try #require(
+            M.selectionSummary(.inherited, choices: c.choices) == "Inherited",
+            "positive control: inherited stays Inherited with choices present"
+        )
+        #expect(M.selectionSummary(.explicit([]), choices: c.choices) == "None")
+        #expect(M.selectionSummary(.explicit([c.linear202.id]), choices: c.choices) == "linear")
+        #expect(
+            M.selectionSummary(.explicit([c.linear202.id, c.github203.id, c.github201.id]), choices: c.choices)
+                == "\(Self.github201), \(Self.github203), linear"
+        )
+        #expect(
+            M.selectionSummary(.explicit([c.github203.id, c.github201.id]), choices: c.choices)
+                == "\(Self.github201), \(Self.github203)"
+        )
+        #expect(
+            M.selectionSummary(.explicit([c.github203.id, c.linear202.id]), choices: c.choices)
+                == "\(Self.github203), linear"
+        )
 
-        let model = try alphaModel(draft: SessionMCPSelectionDraft(selection: .inherited), choices: [])
-        #expect(model.mcpButtonState(projects: f.all8, workstreamID: f.w1, catalog: .hasChoices)
+        // Fallback: a selected id that no choice names.
+        #expect(M.selectionSummary(.explicit([c.github201.id, c.missingID]), choices: c.choices) == "2 selected")
+        #expect(M.selectionSummary(.explicit([c.missingID]), choices: c.choices) == "1 selected")
+        #expect(M.selectionSummary(.explicit([c.linear202.id]), choices: []) == "1 selected")
+
+        let named = try alphaModel(
+            draft: SessionMCPSelectionDraft(selection: .explicit([c.linear202.id, c.github201.id])),
+            choices: c.choices
+        )
+        try #require(named.mcpDraft.selectedDefinitions.isEmpty, "premise: the draft carries no definition previews")
+        #expect(named.mcpButtonState(projects: f.all8, workstreamID: f.w1, catalog: .hasChoices)
+            == .enabled(summary: "\(Self.github201), linear"))
+
+        let inherited = try alphaModel(draft: SessionMCPSelectionDraft(selection: .inherited), choices: c.choices)
+        #expect(inherited.mcpButtonState(projects: f.all8, workstreamID: f.w1, catalog: .hasChoices)
             == .enabled(summary: "Inherited"))
     }
 
@@ -1069,21 +1188,23 @@ struct NewPaneSheetModelTests {
 
     /// Row M31 (N29). A type round trip with two servers checked: Terminal
     /// and API Chat disable the button with their messages and keep the
-    /// draft, so Codex shows "2 selected" again.
+    /// draft and its choices, so Codex lists the same two names again
+    /// (review finding 10 replaced "2 selected" with the names).
     ///
-    /// Production edit that makes this fail: reset `mcpDraft` or
-    /// `draftContext` when `paneType` changes, or summarise from anything
-    /// but the kept draft.
+    /// Production edit that makes this fail: reset `mcpDraft`,
+    /// `mcpChoices` or `draftContext` when `paneType` changes, summarise
+    /// from anything but the kept draft and choices, or keep the "N
+    /// selected" count summary.
     @Test func typeRoundTripKeepsTheSummary() throws {
-        let s2 = try secondServerID()
+        let c = try namedCatalog()
         var model = try alphaModel(
-            draft: SessionMCPSelectionDraft(selection: .explicit([f.serverID, s2])),
-            choices: [f.choice(f.serverID), f.choice(s2)]
+            draft: SessionMCPSelectionDraft(selection: .explicit([c.github201.id, c.linear202.id])),
+            choices: c.choices
         )
         try #require(
             model.mcpButtonState(projects: f.all8, workstreamID: f.w1, catalog: .hasChoices)
-                == .enabled(summary: "2 selected"),
-            "positive control: two checked servers summarise as 2 selected"
+                == .enabled(summary: "\(Self.github201), linear"),
+            "positive control: two checked servers summarise as their names"
         )
 
         model.paneType = .cli(.shell)
@@ -1094,6 +1215,44 @@ struct NewPaneSheetModelTests {
             == .disabled(reason: Self.apiChatMessage))
         model.paneType = .cli(.codex)
         #expect(model.mcpButtonState(projects: f.all8, workstreamID: f.w1, catalog: .hasChoices)
-            == .enabled(summary: "2 selected"))
+            == .enabled(summary: "\(Self.github201), linear"))
+    }
+
+    /// Row M32 (review finding 3). The picker's refusal line: the blocking
+    /// message, else Done's refusal, except that while the catalog is
+    /// unavailable a line equal to the catalog's own message
+    /// ("Could not load the KlassTerm MCP servers.", which the checklist
+    /// already draws) is skipped, so it appears once, not twice. Any other
+    /// line still shows while the catalog is unavailable, and the catalog
+    /// message still shows when the picker's catalog read is available
+    /// (the checklist then does not draw it).
+    ///
+    /// Production edit that makes this fail: keep
+    /// `blockingMessage ?? doneRefusal` (the two skipped rows show the
+    /// message), skip it regardless of `catalogUnavailable` (the
+    /// catalog-available row becomes nil), skip every line while the
+    /// catalog is unavailable (the context-changed row becomes nil), skip
+    /// only a blocking message and not Done's refusal (the Done row shows
+    /// it), or put Done's refusal before the blocking message.
+    @Test func pickerRefusalLineSkipsTheChecklistsOwnCatalogMessage() {
+        typealias M = NewPaneSheetModel
+        #expect(
+            M.pickerRefusalLine(blockingMessage: Self.contextChanged, doneRefusal: nil, catalogUnavailable: false)
+                == Self.contextChanged,
+            "positive control: a blocking message is drawn"
+        )
+        #expect(M.pickerRefusalLine(blockingMessage: nil, doneRefusal: Self.emptyMessage, catalogUnavailable: false)
+            == Self.emptyMessage)
+        #expect(M.pickerRefusalLine(blockingMessage: Self.contextChanged, doneRefusal: Self.emptyMessage, catalogUnavailable: false)
+            == Self.contextChanged)
+        #expect(M.pickerRefusalLine(blockingMessage: Self.unavailableMessage, doneRefusal: nil, catalogUnavailable: false)
+            == Self.unavailableMessage)
+        #expect(M.pickerRefusalLine(blockingMessage: Self.contextChanged, doneRefusal: nil, catalogUnavailable: true)
+            == Self.contextChanged)
+
+        #expect(M.pickerRefusalLine(blockingMessage: Self.unavailableMessage, doneRefusal: nil, catalogUnavailable: true) == nil)
+        #expect(M.pickerRefusalLine(blockingMessage: nil, doneRefusal: Self.unavailableMessage, catalogUnavailable: true) == nil)
+        #expect(M.pickerRefusalLine(blockingMessage: nil, doneRefusal: nil, catalogUnavailable: false) == nil)
+        #expect(PaneMCPSelectionError.catalogUnavailable.message == Self.unavailableMessage)
     }
 }
