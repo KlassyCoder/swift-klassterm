@@ -474,29 +474,24 @@ nonisolated struct NewPaneSheetModel: Equatable, Sendable {
 
     /// The carry-over prompt's title.
     static func carryPromptTitle(targetName: String) -> String {
-        "Carry over your MCP servers to \u{201C}\(targetName)\u{201D}?"
+        "Keep MCP servers for \u{201C}\(targetName)\u{201D}?"
     }
 
-    /// The carry-over prompt's message: what Carry Over keeps, what is no
-    /// longer available (only when something is), what Discard does, and
-    /// where Cancel returns (only when it can).
+    /// The carry-over prompt's message, one line per fact: the servers that
+    /// would be kept (or "Inherited servers"), then the ones that are not
+    /// available (only when some are). The target and return names are in
+    /// the signature for the caller but not in the text.
     static func carryPromptMessage(carry: NewPaneMCPCarryOver, targetName: String, returnName: String?) -> String {
-        let target = "\u{201C}\(targetName)\u{201D}"
-        var parts: [String] = []
+        var lines: [String] = []
         if carry.draft.selection == .inherited {
-            parts.append("Carry Over uses the inherited servers for \(target).")
+            lines.append("Inherited servers")
         } else {
-            let labels = carry.draft.selectedDefinitions.map(label).joined(separator: ", ")
-            parts.append("Carry Over keeps \(labels) for \(target).")
+            lines.append(carry.draft.selectedDefinitions.map(label).joined(separator: ", "))
         }
         if !carry.droppedNames.isEmpty {
-            parts.append("No longer available, so not carried over: \(carry.droppedNames.joined(separator: ", ")).")
+            lines.append("Not available: " + carry.droppedNames.joined(separator: ", "))
         }
-        parts.append("Discard starts with none.")
-        if let returnName {
-            parts.append("Cancel returns to \u{201C}\(returnName)\u{201D}.")
-        }
-        return parts.joined(separator: " ")
+        return lines.joined(separator: "\n")
     }
 
     /// Forgets the chosen servers.

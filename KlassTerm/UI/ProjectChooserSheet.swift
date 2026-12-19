@@ -252,9 +252,9 @@ struct ProjectChooserSheet: View {
             titleVisibility: .visible,
             presenting: carryPrompt
         ) { prompt in
-            Button("Carry Over") { answerCarryPrompt(prompt, .carryOver) }
+            Button("Keep Servers") { answerCarryPrompt(prompt, .carryOver) }
                 .keyboardShortcut(.defaultAction)
-            Button("Discard", role: .destructive) { answerCarryPrompt(prompt, .discard) }
+            Button("Start with None", role: .destructive) { answerCarryPrompt(prompt, .discard) }
             Button("Cancel", role: .cancel) { answerCarryPrompt(prompt, .cancel) }
         } message: { prompt in
             Text(prompt.message)
