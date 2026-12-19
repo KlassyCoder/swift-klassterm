@@ -362,9 +362,10 @@ struct ProjectChooserSheet: View {
     }
 
     /// The always-present MCP Servers section. The content box keeps one
-    /// height whether it shows the checklist or a disabled message, and
-    /// nothing actionable sits in the disclosure label (a button there
-    /// contends with the expand click and stays clickable while collapsed).
+    /// height whether it shows the checklist or a disabled message. The
+    /// disclosure label holds no button or toggle (one there contends with
+    /// the expand click and stays clickable while collapsed); its only
+    /// action is the disclosure toggle itself.
     private func mcpSection(projects: [ProjectRecord]) -> some View {
         let layout = NewPaneSheetModel.mcpLayout(
             paneType: model.paneType,
@@ -425,6 +426,7 @@ struct ProjectChooserSheet: View {
                 .contentShape(Rectangle())
                 .onTapGesture { isMCPExpanded.toggle() }
         }
+        .fixedSize(horizontal: false, vertical: true)
     }
 
     /// A workstream is REQUIRED to open any pane (`pane.workstreamId NOT NULL`) -
