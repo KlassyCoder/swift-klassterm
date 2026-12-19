@@ -1056,8 +1056,10 @@ struct NewPaneSheetWiringScanTests {
     /// `@State private var carryPrompt: MCPCarryPrompt?` (a fresh `id`, the
     /// target context, and the text computed when raised) with
     /// `presenting: carryPrompt` and a visible title. Its actions answer
-    /// the closure's `prompt`: Carry Over is the default (Return), Discard
-    /// is destructive, Cancel has the cancel role (Esc). An answer clears
+    /// the closure's `prompt`: Keep Servers is the default (Return), Start
+    /// with None is destructive, Cancel has the cancel role (Esc); the old
+    /// "Carry Over" and "Discard" labels are gone (review finding 14). An
+    /// answer clears
     /// only its own prompt and resolves with fresh reads (registry,
     /// workstream, catalog, the target's choices and inherited draft),
     /// never the body pass's captured `projects` or `catalog`. The notice
@@ -1066,7 +1068,8 @@ struct NewPaneSheetWiringScanTests {
     ///
     /// Production edit that makes this fail: present with `.alert` or a
     /// second `.sheet`, hide the title, drop the default shortcut or a
-    /// role, act on `carryPrompt` instead of the closure's `prompt`, clear
+    /// role, keep the `Button("Carry Over")` or `Button("Discard", ...)`
+    /// labels, act on `carryPrompt` instead of the closure's `prompt`, clear
     /// a newer prompt (`carryPrompt = nil` unconditionally), answer with
     /// the body's `projects` or `catalog`, or draw the notice without
     /// `.lineLimit(2)` or `.help(notice)`.
@@ -1098,10 +1101,12 @@ struct NewPaneSheetWiringScanTests {
             "the dialog has no actions closure"
         )
         try #require(Self.has(actions, "prompt in"), "positive control: the actions closure takes the presented prompt")
-        #expect(Self.has(actions, #"Button("Carry Over") { answerCarryPrompt(prompt, .carryOver) }"#))
-        let carryChain = try #require(Self.modifiers(after: #"Button("Carry Over")"#, in: actions), "the dialog has no Carry Over action")
-        #expect(carryChain.contains(".keyboardShortcut(.defaultAction)"))
-        #expect(Self.has(actions, #"Button("Discard", role: .destructive) { answerCarryPrompt(prompt, .discard) }"#))
+        #expect(Self.has(actions, #"Button("Keep Servers") { answerCarryPrompt(prompt, .carryOver) }"#))
+        let keepChain = try #require(Self.modifiers(after: #"Button("Keep Servers")"#, in: actions), "the dialog has no Keep Servers action")
+        #expect(keepChain.contains(".keyboardShortcut(.defaultAction)"))
+        #expect(Self.has(actions, #"Button("Start with None", role: .destructive) { answerCarryPrompt(prompt, .discard) }"#))
+        #expect(!sheet.contains("\"Carry Over\""), "the old Carry Over label must be gone")
+        #expect(!sheet.contains("\"Discard\""), "the old Discard label must be gone")
         #expect(Self.has(actions, #"Button("Cancel", role: .cancel) { answerCarryPrompt(prompt, .cancel) }"#))
         #expect(S.tokenOffsets("carryPrompt", in: actions).isEmpty, "the actions must answer the closure's prompt, not read carryPrompt")
         #expect(Self.has(body, "message: { prompt in Text(prompt.message) }"))

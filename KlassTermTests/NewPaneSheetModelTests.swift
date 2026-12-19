@@ -1519,40 +1519,56 @@ struct NewPaneSheetModelTests {
         #expect(empty.keepsNothing == false)
     }
 
-    /// Row M37 (Q6, section 2.5). The prompt's title and message: the kept
-    /// servers' labels (from the carried draft's definitions) or the
-    /// inherited sentence, the dropped sentence only when something is
-    /// dropped, the Discard sentence always, and the Cancel sentence only
-    /// with a project to return to; parts joined by single spaces, names
-    /// in curly quotes.
+    /// Row M37 (Q6, rewritten for review finding 14, Corey 2026-12-19). The
+    /// prompt's title is `Keep MCP servers for "<target>"?` with curly
+    /// quotes. The message is the kept servers' labels (from the carried
+    /// draft's definitions, `name` or `name (definitionIDLabel)`, joined
+    /// with ", ") or `Inherited servers` for an Inherited carry, then,
+    /// only when something is dropped, a second line `Not available:
+    /// <dropped labels joined with ", ">`; lines joined with "\n". The
+    /// message has no sentence about the buttons and never names the
+    /// target or the project Cancel returns to, so `targetName` and
+    /// `returnName` do not change it. A carry that keeps nothing has no
+    /// row: the sheet never raises a prompt for it (S23 pins
+    /// `preview.keepsNothing` in `settleChosenServers`).
     ///
-    /// Production edit that makes this fail: straight quotes, a missing
-    /// or reordered sentence, the Cancel sentence with a nil return name,
-    /// the dropped sentence with nothing dropped, or labels without the
-    /// definition ID.
+    /// Production edit that makes this fail: keep the old
+    /// `Carry over your MCP servers to ...` title or straight quotes, join
+    /// the lines with " " instead of "\n", keep a button sentence
+    /// ("Discard starts with none.") or append `Cancel returns to ...`
+    /// when `returnName` is set, write the dropped line when nothing is
+    /// dropped or with another prefix, say "Inherited" instead of
+    /// "Inherited servers", or drop the definition-ID label.
     @Test func carryPromptLiterals() throws {
         typealias M = NewPaneSheetModel
         let c = try namedCatalog()
         try #require(
-            M.carryPromptTitle(targetName: "Beta") == "Carry over your MCP servers to \u{201C}Beta\u{201D}?",
+            M.carryPromptTitle(targetName: "Beta") == "Keep MCP servers for \u{201C}Beta\u{201D}?",
             "positive control: the title"
         )
-        #expect(
-            M.carryPromptMessage(
-                carry: NewPaneMCPCarryOver(draft: chosenDraft(c), droppedNames: []), targetName: "Beta", returnName: "Alpha"
-            ) == "Carry Over keeps \(Self.github201), linear for \u{201C}Beta\u{201D}. Discard starts with none. Cancel returns to \u{201C}Alpha\u{201D}."
-        )
+        #expect(M.carryPromptTitle(targetName: "Caf\u{E9}") == "Keep MCP servers for \u{201C}Caf\u{E9}\u{201D}?")
+
+        let kept = NewPaneMCPCarryOver(draft: chosenDraft(c), droppedNames: [])
+        #expect(M.carryPromptMessage(carry: kept, targetName: "Beta", returnName: "Alpha") == "\(Self.github201), linear")
+        #expect(M.carryPromptMessage(carry: kept, targetName: "Beta", returnName: nil) == "\(Self.github201), linear")
+
         let keptLinear = SessionMCPSelectionDraft(selection: .explicit([c.linear202.id]), selectedDefinitions: [c.linear202])
         #expect(
             M.carryPromptMessage(
                 carry: NewPaneMCPCarryOver(draft: keptLinear, droppedNames: [Self.github203]), targetName: "Beta", returnName: nil
-            ) == "Carry Over keeps linear for \u{201C}Beta\u{201D}. No longer available, so not carried over: \(Self.github203). Discard starts with none."
+            ) == "linear\nNot available: \(Self.github203)"
+        )
+        #expect(
+            M.carryPromptMessage(
+                carry: NewPaneMCPCarryOver(draft: keptLinear, droppedNames: [Self.github201, Self.github203]),
+                targetName: "Beta", returnName: "Alpha"
+            ) == "linear\nNot available: \(Self.github201), \(Self.github203)"
         )
         #expect(
             M.carryPromptMessage(
                 carry: NewPaneMCPCarryOver(draft: SessionMCPSelectionDraft(selection: .inherited), droppedNames: []),
                 targetName: "Beta", returnName: "Alpha"
-            ) == "Carry Over uses the inherited servers for \u{201C}Beta\u{201D}. Discard starts with none. Cancel returns to \u{201C}Alpha\u{201D}."
+            ) == "Inherited servers"
         )
     }
 
