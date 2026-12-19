@@ -40,9 +40,12 @@ nonisolated enum NewPaneMCPCatalogStatus: Equatable, Sendable {
     case empty
     case unavailable
 
-    // Test-first stub: always `.hasChoices`; the implementer replaces it.
     init(hasChoices: Bool, isUnavailable: Bool) {
-        self = .hasChoices
+        if isUnavailable {
+            self = .unavailable
+        } else {
+            self = hasChoices ? .hasChoices : .empty
+        }
     }
 }
 
@@ -54,12 +57,18 @@ nonisolated enum NewPaneMCPButtonState: Equatable, Sendable {
     case disabled(reason: String)
     case failed(reason: String)
 
-    // Test-first stub: never enabled; the implementer replaces it.
-    var isEnabled: Bool { false }
+    var isEnabled: Bool {
+        if case .enabled = self { return true }
+        return false
+    }
 
-    /// The summary or the reason. Test-first stub sentinel; the implementer
-    /// replaces it.
-    var text: String { "STUB" }
+    /// The summary or the reason.
+    var text: String {
+        switch self {
+        case .enabled(let summary): summary
+        case .disabled(let reason), .failed(let reason): reason
+        }
+    }
 }
 
 /// What the MCP picker modal is opened with: the context the draft was
@@ -277,16 +286,18 @@ nonisolated struct NewPaneSheetModel: Equatable, Sendable {
         return draftContext == context
     }
 
-    // MARK: - MCP picker modal (test-first stubs; the implementer replaces
-    // every body below)
+    // MARK: - MCP picker modal
 
     /// The refusal shown when the (project, workstream) the picker was
     /// opened for is no longer the current one.
-    static let contextChangedMessage: String = "STUB"
+    static let contextChangedMessage: String = "The project or workstream changed. Choose MCP servers again."
 
     /// "Inherited", "None", "1 selected" or "N selected".
     static func selectionSummary(_ selection: PaneMCPSelection) -> String {
-        "STUB"
+        switch selection {
+        case .inherited: "Inherited"
+        case .explicit(let ids): ids.isEmpty ? "None" : "\(ids.count) selected"
+        }
     }
 
     /// Whether the picker's Reset to Inherited is enabled for its copy.
@@ -295,7 +306,7 @@ nonisolated struct NewPaneSheetModel: Equatable, Sendable {
         catalogUnavailable: Bool,
         isBlocked: Bool
     ) -> Bool {
-        false
+        !catalogUnavailable && !isBlocked && draft.selection != .inherited
     }
 
     /// The `MCP Servers…` button's state. Precedence: a pane type without a
@@ -307,7 +318,23 @@ nonisolated struct NewPaneSheetModel: Equatable, Sendable {
         workstreamID: WorkstreamID?,
         catalog: NewPaneMCPCatalogStatus
     ) -> NewPaneMCPButtonState {
-        .disabled(reason: "STUB")
+        guard paneType.carriesConversation else {
+            return .disabled(reason: Self.noConversationMessage(for: paneType))
+        }
+        switch catalog {
+        case .unavailable:
+            return .failed(reason: PaneMCPSelectionError.catalogUnavailable.message)
+        case .empty:
+            return .disabled(reason: Self.emptyCatalogMessage)
+        case .hasChoices:
+            break
+        }
+        guard workstreamID != nil else { return .disabled(reason: Self.noWorkstreamMessage) }
+        guard currentProject(in: projects) != nil else { return .disabled(reason: Self.noProjectMessage) }
+        guard let context = requiredDraftContext(projects: projects, workstreamID: workstreamID),
+              draftContext == context
+        else { return .disabled(reason: Self.contextChangedMessage) }
+        return .enabled(summary: Self.selectionSummary(mcpDraft.selection))
     }
 
     /// The picker's seed, only while the button is enabled.
@@ -316,7 +343,10 @@ nonisolated struct NewPaneSheetModel: Equatable, Sendable {
         workstreamID: WorkstreamID?,
         catalog: NewPaneMCPCatalogStatus
     ) -> NewPaneMCPEditorSeed? {
-        nil
+        guard mcpButtonState(projects: projects, workstreamID: workstreamID, catalog: catalog).isEnabled,
+              let draftContext
+        else { return nil }
+        return NewPaneMCPEditorSeed(context: draftContext, draft: mcpDraft, choices: mcpChoices)
     }
 
     /// Why a picker opened for `context` can no longer apply its copy, or
@@ -327,7 +357,12 @@ nonisolated struct NewPaneSheetModel: Equatable, Sendable {
         workstreamID: WorkstreamID?,
         catalog: NewPaneMCPCatalogStatus
     ) -> String? {
-        "STUB"
+        let state = mcpButtonState(projects: projects, workstreamID: workstreamID, catalog: catalog)
+        guard state.isEnabled else { return state.text }
+        guard requiredDraftContext(projects: projects, workstreamID: workstreamID) == context else {
+            return Self.contextChangedMessage
+        }
+        return nil
     }
 
     /// Installs the picker's copy under `context` when it is still current;
@@ -340,7 +375,11 @@ nonisolated struct NewPaneSheetModel: Equatable, Sendable {
         workstreamID: WorkstreamID?,
         catalog: NewPaneMCPCatalogStatus
     ) -> String? {
-        "STUB"
+        if let refusal = mcpEditRefusal(for: context, projects: projects, workstreamID: workstreamID, catalog: catalog) {
+            return refusal
+        }
+        installDraft(draft, choices: choices, for: context)
+        return nil
     }
 
     /// The request Open sends, or nil when there is no workstream or current
