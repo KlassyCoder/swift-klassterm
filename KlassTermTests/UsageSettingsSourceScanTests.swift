@@ -60,6 +60,7 @@ struct UsageSettingsSourceScanTests {
 
     private static let warningTokens = [
         "in:settings.current.warningStepperRange",
+        "get:{settings.current.warning}",
         "settings.setWarning(",
         "Text(settings.current.warningText)",
         ".accessibilityLabel(\"Warningthreshold\")",
@@ -69,6 +70,7 @@ struct UsageSettingsSourceScanTests {
 
     private static let criticalTokens = [
         "in:settings.current.criticalStepperRange",
+        "get:{settings.current.critical}",
         "settings.setCritical(",
         "Text(settings.current.criticalText)",
         ".accessibilityLabel(\"Criticalthreshold\")",
@@ -165,7 +167,16 @@ struct UsageSettingsSourceScanTests {
     /// "Restore Defaults" calls `settings.restoreDefaults()` and is
     /// disabled by `!settings.canRestoreDefaults` on the button itself.
     ///
-    /// Production edit that makes this fail: show the unreadable caption
+    /// Caption copy (review finding 3): the gated caption must read "A saved
+    /// threshold could not be read, so its default is in use. Change a
+    /// threshold or restore the defaults to replace it." It is pinned by
+    /// its distinguishing sentence, so the old wording ("The saved
+    /// thresholds could not be read, so the defaults are in use...") fails.
+    /// This test is red against the current head with no mutation, until
+    /// the implementer rewords the caption.
+    ///
+    /// Production edit that makes this fail: restore the old caption text
+    /// in `UsageSettingsView.swift`; show the unreadable caption
     /// unconditionally; drop the restore button or its action; enable it
     /// always; disable it on a different condition; put the disable on the
     /// section instead of the button; leave the view empty (the stub).
@@ -182,7 +193,7 @@ struct UsageSettingsSourceScanTests {
             ProjectsWindowScanTests.block(after: "if settings.storedValuesWereInvalid", in: raw),
             "the unreadable-values caption is not gated on settings.storedValuesWereInvalid"
         )
-        #expect(Self.squeezed(invalid.body).contains("Thesavedthresholdscouldnotberead"), "the gated block does not draw the unreadable-values caption")
+        #expect(Self.squeezed(invalid.body).contains("Asavedthresholdcouldnotberead,soitsdefaultisinuse."), "the gated block does not draw the accurate unreadable-values caption")
 
         let restore = try #require(
             ProjectsWindowScanTests.block(after: "Button(\"Restore Defaults\")", in: raw),
@@ -260,5 +271,32 @@ struct UsageSettingsSourceScanTests {
         try #require(calls.count == 1, "scan premise: exactly one SettingsView( call with setAutoDeliverDefault:")
         let call = Self.squeezed(calls.first ?? "")
         #expect(call.contains("usageThresholds:appDelegate.workspace.usageThresholds"), "Settings is not handed the workspace's threshold store")
+    }
+
+    /// **Real app persistence (review finding 1).** `PaneWorkspace.init`
+    /// builds its default store as
+    /// `UsageThresholdSettings(defaults: AppRuntimeConfig.isRunningUnderTestHost ? nil : .standard)`:
+    /// memory-only under the test host, `UserDefaults.standard` in the real
+    /// app. The suite always runs under the test host, so no behavioural
+    /// test can see the `.standard` branch; this scan pins the whole
+    /// expression (whitespace squeezed). Vacuity: the file exists, is not
+    /// empty and contains `UsageThresholdSettings(`, and the expression is
+    /// required to be present as a whole, so a renamed or moved block fails
+    /// loudly.
+    ///
+    /// Production edits that make this fail, in
+    /// `KlassTerm/Workspace/PaneWorkspace.swift` (the line after
+    /// `self.usageThresholds = usageThresholdSettings ??`): (a) before
+    /// `UsageThresholdSettings(defaults: AppRuntimeConfig.isRunningUnderTestHost ? nil : .standard)`,
+    /// after `UsageThresholdSettings(defaults: nil)` (the app never
+    /// persists); (b) swap the branches to
+    /// `UsageThresholdSettings(defaults: AppRuntimeConfig.isRunningUnderTestHost ? .standard : nil)`
+    /// (tests write the real defaults, the app never persists).
+    @Test func theWorkspaceDefaultStorePersistsInTheRealApp() throws {
+        let raw = try Self.source("Workspace/PaneWorkspace.swift", anchor: "UsageThresholdSettings(")
+        #expect(
+            Self.squeezed(raw).contains("UsageThresholdSettings(defaults:AppRuntimeConfig.isRunningUnderTestHost?nil:.standard)"),
+            "the workspace's default threshold store is not memory-only under the test host and UserDefaults.standard otherwise"
+        )
     }
 }

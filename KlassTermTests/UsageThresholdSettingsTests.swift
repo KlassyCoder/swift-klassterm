@@ -189,6 +189,31 @@ struct UsageThresholdSettingsTests {
         try Self.expectLoad(warning: Int.max, critical: 90, gives: 70, 90, invalid: true, "R11 Int.max")
     }
 
+    /// **Bound pairs read back (review finding 7, falsifier B15).** Stored
+    /// integer pairs sitting on the edges of `1...100` are accepted exactly,
+    /// not flagged: 1/100 (both bounds at once), 99/100 (critical on the
+    /// upper bound, warning 99 < 100), and 1/2 (warning on the lower bound,
+    /// critical 2 > 1). Premise: each pair is in order and every value is
+    /// inside 1...100, so any rejection comes from a bound check alone.
+    /// Expected values are the stored values themselves.
+    ///
+    /// Production edit that makes this fail, in
+    /// `KlassTerm/Workspace/UsageThresholds.swift` `wholePercent`:
+    /// - upper bound, before `value <= Double(percentRange.upperBound) else { return nil }`,
+    ///   after `value < Double(percentRange.upperBound) else { return nil }`.
+    ///   Stored critical 100 is rejected: 1/100 reads 1/90 flagged, and
+    ///   99/100 reads 70/90 flagged (the 99 >= default critical 90 pair
+    ///   check falls back).
+    /// - lower bound, before `value >= Double(percentRange.lowerBound),`,
+    ///   after `value > Double(percentRange.lowerBound),`. Stored warning 1
+    ///   is rejected: 1/100 reads 70/100 flagged, and 1/2 reads 70/90
+    ///   flagged (70 >= 2 falls back).
+    @Test func storedBoundValuesAreReadBack() throws {
+        try Self.expectLoad(warning: 1, critical: 100, gives: 1, 100, invalid: false, "bound 1/100")
+        try Self.expectLoad(warning: 99, critical: 100, gives: 99, 100, invalid: false, "bound 99/100")
+        try Self.expectLoad(warning: 1, critical: 2, gives: 1, 2, invalid: false, "bound 1/2")
+    }
+
     /// **R12 (permit for R13).** An integral `Double`, W 50.0 with C 90, is
     /// accepted as 50: 50/90, not flagged. Premise: the suite returns it as
     /// the `Double` 50. (The plan's row uses 70.0, where acceptance and
