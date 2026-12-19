@@ -142,28 +142,23 @@ private struct UsageBar: View {
             .frame(maxWidth: .infinity)
             .overlay(alignment: .leading) {
                 GeometryReader { proxy in
-                    Capsule().fill(Self.color(level))
+                    Capsule().fill(level.barColor)
                         .frame(width: proxy.size.width * min(max(fraction, 0), 1))
                 }
             }
             .animation(reduceMotion ? nil : .easeOut(duration: 0.25), value: fraction)
             .accessibilityHidden(true)
     }
+}
 
-    static func color(_ level: UsageLevel) -> Color {
-        switch level {
+/// Usage Threshold Preferences: the colour a bar at this level is drawn in,
+/// shared with the Settings swatches, so the two cannot disagree.
+extension UsageLevel {
+    var barColor: Color {
+        switch self {
         case .normal: return Color.accentColor
         case .warning: return .orange
         case .critical: return .red
         }
-    }
-}
-
-/// Usage Threshold Preferences: the colour a bar at this level is drawn in,
-/// shared with the Settings swatches. Test-first stub: one colour for every
-/// level; `UsageBar` still draws through `UsageBar.color(_:)`.
-extension UsageLevel {
-    var barColor: Color {
-        Color.purple
     }
 }

@@ -43,8 +43,7 @@ struct SettingsView: View {
     let messages: MessageCenter
     let setAutoDeliverDefault: (Bool) -> Void
     /// Usage Threshold Preferences: the footer threshold store, passed as a
-    /// value per the rule above. Test-first stub: stored, no tab renders it
-    /// yet.
+    /// value per the rule above.
     let usageThresholds: UsageThresholdSettings
 
     /// The selected tab, shared with the Project Settings modal's "Open MCP
@@ -87,6 +86,10 @@ struct SettingsView: View {
             PeerMessagingSettingsView(messages: messages, setAutoDeliverDefault: setAutoDeliverDefault)
                 .tabItem { Label("Messaging", systemImage: "envelope") }
                 .tag(SettingsTab.messaging)
+
+            UsageSettingsView(settings: usageThresholds)
+                .tabItem { Label("Usage", systemImage: "chart.bar") }
+                .tag(SettingsTab.usage)
         }
         .frame(minWidth: 560, minHeight: 420)
         .padding()
