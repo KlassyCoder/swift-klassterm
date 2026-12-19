@@ -219,7 +219,8 @@ nonisolated enum ClaudeUsageState: Equatable, Sendable {
 
 /// Usage Footer Redesign: how alarming a window's displayed percent is. The
 /// level comes from the same rounded whole percent the footer shows, so a
-/// window reading "70%" is never drawn in the normal colour.
+/// window is never drawn in a calmer colour than that displayed percent
+/// warrants under the current thresholds.
 nonisolated enum UsageLevel: Equatable, Sendable {
     case normal, warning, critical
 
