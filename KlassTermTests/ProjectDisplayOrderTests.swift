@@ -66,7 +66,7 @@ struct ProjectDisplayOrderTests {
     }
 
     /// Production mutation: the `folderPath` or bytewise tie-break is
-    /// missing, so equal names follow input order.
+    /// missing, so equal names follow id order (`x2`, `x1`, `y`).
     @Test func identicalNamesFallBackToPathThenBytes() throws {
         let x1 = ProjectRecord(id: Self.fixedID(2), folderPath: "/tmp/X", displayName: "Same")
         let x2 = ProjectRecord(id: Self.fixedID(1), folderPath: "/tmp/x", displayName: "Same")
@@ -125,13 +125,12 @@ struct ProjectDisplayOrderTests {
         #expect(ordered.map(\.id) == [alpha.id, beta.id])
     }
 
-    /// Production mutation: the `locale` argument is ignored (e.g. the
-    /// compare passes `locale: nil`). Under `en_US` collation `\u{00C9}mile`
-    /// sorts as `e`, between `alpha` and `Project 10`; a locale-less compare
-    /// orders by code point, where U+00C9 (folded U+00E9) falls after `Z`.
-    /// Inference, not observed: I am fairly but not fully sure `locale: nil`
-    /// differs here on the host, so confirm this test goes red under that
-    /// mutation.
+    /// Production mutation: the name compare passes `locale: nil` instead
+    /// of `locale`. Under `en_US` collation `\u{00C9}mile` sorts as `e`,
+    /// between `alpha` and `Project 10`; a locale-less compare orders by
+    /// code point, where U+00C9 (folded U+00E9) falls after `Z`. Observed:
+    /// that mutation turned this test, and only this test, red on
+    /// ck-macmini02 (2026-12-18).
     @Test func nameCompareHonoursTheLocaleArgument() throws {
         let zeta = ProjectRecord(id: Self.fixedID(1), folderPath: "/tmp/l/1", displayName: "Zeta")
         let ten = ProjectRecord(id: Self.fixedID(2), folderPath: "/tmp/l/2", displayName: "Project 10")
