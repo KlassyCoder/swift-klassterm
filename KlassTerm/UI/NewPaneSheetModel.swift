@@ -52,16 +52,22 @@ nonisolated struct NewPaneSheetModel: Equatable, Sendable {
     static let noWorkstreamMessage: String = "Choose a workstream to set MCP servers."
     static let noProjectMessage: String = "Select a project to choose its MCP servers."
 
-    /// STUB (Amendment 3, batch F): sentinel. Increment 6 sets the real text.
-    static let emptyCatalogMessage: String = "STUB"
+    static let emptyCatalogMessage: String = "No KlassTerm MCP servers are available. Add or enable one in Settings > MCP Servers."
 
     /// Precedence: API Chat, then an unavailable catalog, then an empty
-    /// catalog, else the fixed-height box.
-    ///
-    /// STUB (Amendment 3, batch F): always `.fixedHeight`, which is wrong for
-    /// every compact row. Increment 6 implements it.
+    /// catalog, else the fixed-height box. There is deliberately no project
+    /// or workstream input, so no selection change can move the section.
     static func mcpLayout(paneType: NewPaneType, catalogHasChoices: Bool, catalogUnavailable: Bool) -> NewPaneMCPLayout {
-        .fixedHeight
+        if paneType == .apiChat {
+            return .compact(noConversationMessage(for: .apiChat))
+        }
+        if catalogUnavailable {
+            return .compact(PaneMCPSelectionError.catalogUnavailable.message)
+        }
+        if !catalogHasChoices {
+            return .compact(emptyCatalogMessage)
+        }
+        return .fixedHeight
     }
 
     static func noConversationMessage(for type: NewPaneType) -> String {

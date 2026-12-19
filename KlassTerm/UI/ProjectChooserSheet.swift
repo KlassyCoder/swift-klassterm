@@ -10,7 +10,7 @@ enum ProjectChooserAddFolderPreparation: Equatable {
 
 /// The "New Pane" sheet: one sheet for every entry point (the rail's "New
 /// Pane in Workstream…", the menu's "New Pane…" and the empty-pane button).
-/// A grouped form holds the workstream, the Type control (Claude Code,
+/// A fixed-frame sheet with no outer scroller holds the workstream, the Type control (Claude Code,
 /// Codex, Terminal or API Chat), the API Chat fields, the project list with
 /// its filter, and an always-present MCP Servers section; the footer has
 /// "Add Folder…", "Manage Projects…", Cancel (Esc) and Open (Return). A
@@ -39,13 +39,19 @@ struct ProjectChooserSheet: View {
         value.utf8.count <= APIChatLimits.systemPromptBytes
     }
 
-    /// The project list's height, about three rows, so the sheet does not
-    /// resize as the list fills.
-    private static let projectListHeight: CGFloat = 150
+    /// The project list's floor. The list is the sheet's only scroller and
+    /// its only greedy child: it takes whatever height the fixed parts leave,
+    /// and never less than this (about one and a half rows).
+    private static let projectListMinHeight: CGFloat = 64
+
+    /// The gap between the sheet's three groups (fields, project, MCP).
+    private static let sectionSpacing: CGFloat = 20
 
     /// The MCP section's content box: holds the checklist's own 144 pt
     /// list plus its footer line, and is also the height of every disabled
-    /// message, so the section never changes size.
+    /// message, so the section never changes size. Used only while the
+    /// catalog has eligible servers and the type is not API Chat; otherwise
+    /// the section shows one message at its natural height.
     private static let mcpContentHeight: CGFloat = 172
 
     let workspace: PaneWorkspace
@@ -120,14 +126,16 @@ struct ProjectChooserSheet: View {
 
     var body: some View {
         let projects = workspace.registry.projectsInDisplayOrder
+        let catalogHasChoices = workspace.chooserMCPCatalogHasChoices()
         let blockingError = contextError(projects: projects)
         VStack(alignment: .leading, spacing: 0) {
             Text("New Pane")
                 .font(.headline)
-                .padding()
+                .padding([.top, .horizontal])
+                .padding(.bottom, 8)
 
-            Form {
-                Section {
+            VStack(alignment: .leading, spacing: Self.sectionSpacing) {
+                VStack(alignment: .leading, spacing: 8) {
                     workstreamPicker
                     CLIChooser(paneType: $model.paneType)
                     if model.paneType == .apiChat {
@@ -142,7 +150,10 @@ struct ProjectChooserSheet: View {
                                 selectedModel = provider.defaultModel
                             }
                         }
-                        TextField("Model", text: $selectedModel).accessibilityLabel("Model")
+                        HStack {
+                            Text("Model:")
+                            TextField("Model", text: $selectedModel).accessibilityLabel("Model")
+                        }
                         Text("System prompt (optional)").font(.caption)
                         TextEditor(text: $systemPrompt)
                             .frame(height: 72)
@@ -155,15 +166,17 @@ struct ProjectChooserSheet: View {
                     }
                 }
 
-                Section("Project") {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Project").font(.headline)
                     projectSection(projects: projects)
                 }
+                .frame(maxHeight: .infinity, alignment: .top)
 
-                Section {
-                    mcpSection(projects: projects)
-                }
+                mcpSection(projects: projects)
             }
-            .formStyle(.grouped)
+            .padding(.horizontal)
+            .padding(.bottom, 12)
+            .frame(maxHeight: .infinity, alignment: .top)
 
             if let addFolderError {
                 Text(addFolderError)
@@ -210,6 +223,9 @@ struct ProjectChooserSheet: View {
         }
         .onChange(of: model.paneType) { _, _ in
             openError = nil
+        }
+        .onChange(of: catalogHasChoices) { _, _ in
+            resetMCPDraft()
         }
         .onChange(of: workspace.registry.projects.count) { _, count in
             model.projectCountDidChange(count)
@@ -350,42 +366,54 @@ struct ProjectChooserSheet: View {
     /// nothing actionable sits in the disclosure label (a button there
     /// contends with the expand click and stays clickable while collapsed).
     private func mcpSection(projects: [ProjectRecord]) -> some View {
-        DisclosureGroup(isExpanded: $isMCPExpanded) {
-            VStack(alignment: .leading, spacing: 8) {
-                Group {
-                    switch model.mcpSectionState(projects: projects, workstreamID: effectiveSelection) {
-                    case .enabled:
-                        SessionMCPServerChecklist(
-                            choices: model.mcpChoices,
-                            draft: $model.mcpDraft,
+        let layout = NewPaneSheetModel.mcpLayout(
+            paneType: model.paneType,
+            catalogHasChoices: workspace.chooserMCPCatalogHasChoices(),
+            catalogUnavailable: mcpCatalogUnavailable
+        )
+        return DisclosureGroup(isExpanded: $isMCPExpanded) {
+            switch layout {
+            case .compact(let message):
+                Text(message)
+                    .foregroundStyle(mcpCatalogUnavailable ? Color.red : Color.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            case .fixedHeight:
+                VStack(alignment: .leading, spacing: 8) {
+                    Group {
+                        switch model.mcpSectionState(projects: projects, workstreamID: effectiveSelection) {
+                        case .enabled:
+                            SessionMCPServerChecklist(
+                                choices: model.mcpChoices,
+                                draft: $model.mcpDraft,
+                                catalogUnavailable: mcpCatalogUnavailable
+                            )
+                        case .disabled(let message):
+                            Text(message).foregroundStyle(.secondary)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .topLeading)
+                    .frame(height: Self.mcpContentHeight, alignment: .topLeading)
+                    HStack {
+                        Button("Reset to Inherited") {
+                            guard let context = model.requiredDraftContext(projects: projects, workstreamID: effectiveSelection) else { return }
+                            model.installDraft(
+                                workspace.chooserMCPInheritedDraft(projectID: context.projectID, workstreamID: context.workstreamID),
+                                choices: workspace.chooserMCPServerChoices(projectID: context.projectID, workstreamID: context.workstreamID),
+                                for: context
+                            )
+                            openError = nil
+                            canReloadMCPServers = false
+                        }
+                        .disabled(!model.canResetToInherited(
+                            projects: projects,
+                            workstreamID: effectiveSelection,
                             catalogUnavailable: mcpCatalogUnavailable
-                        )
-                    case .disabled(let message):
-                        Text(message).foregroundStyle(.secondary)
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .topLeading)
-                .frame(height: Self.mcpContentHeight, alignment: .topLeading)
-                HStack {
-                    Button("Reset to Inherited") {
-                        guard let context = model.requiredDraftContext(projects: projects, workstreamID: effectiveSelection) else { return }
-                        model.installDraft(
-                            workspace.chooserMCPInheritedDraft(projectID: context.projectID, workstreamID: context.workstreamID),
-                            choices: workspace.chooserMCPServerChoices(projectID: context.projectID, workstreamID: context.workstreamID),
-                            for: context
-                        )
-                        openError = nil
-                        canReloadMCPServers = false
-                    }
-                    .disabled(!model.canResetToInherited(
-                        projects: projects,
-                        workstreamID: effectiveSelection,
-                        catalogUnavailable: mcpCatalogUnavailable
-                    ))
-                    if canReloadMCPServers,
-                       model.mcpSectionState(projects: projects, workstreamID: effectiveSelection) == .enabled {
-                        Button("Reload MCP Servers") {
-                            resetMCPDraft()
+                        ))
+                        if canReloadMCPServers,
+                           model.mcpSectionState(projects: projects, workstreamID: effectiveSelection) == .enabled {
+                            Button("Reload MCP Servers") {
+                                resetMCPDraft()
+                            }
                         }
                     }
                 }
@@ -426,8 +454,8 @@ struct ProjectChooserSheet: View {
 
     /// The Project section: the filter field (only at
     /// `NewPaneSheetModel.filterThreshold` projects or more), then the empty
-    /// state, the no-match line, or the list, each in a box of the list's
-    /// height.
+    /// state, the no-match line, or the list, each with the list's flexible
+    /// frame so switching between them never shifts the MCP section.
     @ViewBuilder
     private func projectSection(projects: [ProjectRecord]) -> some View {
         if NewPaneSheetModel.showsFilter(projectCount: projects.count) {
@@ -446,12 +474,12 @@ struct ProjectChooserSheet: View {
                     .disabled(!canOpenSelectedPane)
             }
             .frame(maxWidth: .infinity)
-            .frame(height: Self.projectListHeight)
+            .frame(minHeight: Self.projectListMinHeight, maxHeight: .infinity)
         } else if model.visibleProjects(projects).isEmpty {
             Text(NewPaneSheetModel.noMatchMessage(filter: model.filterText))
                 .foregroundStyle(.secondary)
                 .frame(maxWidth: .infinity)
-                .frame(height: Self.projectListHeight)
+                .frame(minHeight: Self.projectListMinHeight, maxHeight: .infinity)
         } else {
             projectList(
                 projects: projects,
@@ -480,7 +508,8 @@ struct ProjectChooserSheet: View {
                 if model.isPrimaryAction(on: ids) { openSelected() }
             })
             .accessibilityLabel("Projects")
-            .frame(height: Self.projectListHeight)
+            .listStyle(.bordered)
+            .frame(minHeight: Self.projectListMinHeight, maxHeight: .infinity)
             .onChange(of: model.scrollRequest, initial: true) { _, _ in
                 guard let projectID = model.selection?.projectID else { return }
                 proxy.scrollTo(projectID, anchor: .center)

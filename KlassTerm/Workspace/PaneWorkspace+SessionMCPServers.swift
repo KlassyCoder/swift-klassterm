@@ -29,11 +29,8 @@ extension PaneWorkspace {
     /// Whether the New Pane sheet has any KlassTerm MCP server to offer: the
     /// catalog loaded and holds at least one eligible definition. Independent
     /// of the project and workstream (the chooser offers every eligible server).
-    ///
-    /// STUB (Amendment 3, batch F): always `true`, which is wrong for an
-    /// empty, all-ineligible or unavailable catalog. Increment 6 implements it.
     func chooserMCPCatalogHasChoices() -> Bool {
-        true
+        !sessionMCPCatalogIsUnavailable() && mcpServers.servers.contains { MCPServerResolution.isEligible($0) }
     }
 
     func chooserMCPServerChoices(projectID: UUID, workstreamID: WorkstreamID) -> [SessionMCPServerChoice] {
