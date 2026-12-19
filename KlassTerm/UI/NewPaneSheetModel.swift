@@ -23,6 +23,15 @@ nonisolated enum NewPaneMCPSectionState: Equatable, Sendable {
     case disabled(String)
 }
 
+/// How the MCP Servers section is laid out: the fixed-height box (checklist
+/// or a disabled message, then the Reset row), or one message at its natural
+/// height. Depends only on the pane type and the catalog, never on the
+/// selection.
+nonisolated enum NewPaneMCPLayout: Equatable, Sendable {
+    case fixedHeight
+    case compact(String)
+}
+
 /// Everything Open needs, captured from one consistent model state.
 nonisolated struct NewPaneOpenRequest: Equatable, Sendable {
     let project: ProjectRecord
@@ -42,6 +51,18 @@ nonisolated struct NewPaneSheetModel: Equatable, Sendable {
     static let filterThreshold: Int = 8
     static let noWorkstreamMessage: String = "Choose a workstream to set MCP servers."
     static let noProjectMessage: String = "Select a project to choose its MCP servers."
+
+    /// STUB (Amendment 3, batch F): sentinel. Increment 6 sets the real text.
+    static let emptyCatalogMessage: String = "STUB"
+
+    /// Precedence: API Chat, then an unavailable catalog, then an empty
+    /// catalog, else the fixed-height box.
+    ///
+    /// STUB (Amendment 3, batch F): always `.fixedHeight`, which is wrong for
+    /// every compact row. Increment 6 implements it.
+    static func mcpLayout(paneType: NewPaneType, catalogHasChoices: Bool, catalogUnavailable: Bool) -> NewPaneMCPLayout {
+        .fixedHeight
+    }
 
     static func noConversationMessage(for type: NewPaneType) -> String {
         "\(type.displayName) panes do not use session MCP servers."

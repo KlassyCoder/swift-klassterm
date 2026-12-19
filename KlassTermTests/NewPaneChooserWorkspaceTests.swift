@@ -291,4 +291,51 @@ struct NewPaneChooserWorkspaceTests {
         )
         #expect(try fixture.rawLinks(refreshedID) == [choice.id.uuidString.lowercased()])
     }
+
+    /// Row W8 (R19, R50, R51, R52; Amendment 3, finding 14). Whether the
+    /// New Pane sheet has any MCP server to offer is a catalog fact,
+    /// independent of the project, and agrees with the chooser's own
+    /// choices: false with no definitions, still false with only a disabled
+    /// one (ineligible servers do not count), true once an enabled one
+    /// exists (for both projects, whose choices are that one server), and
+    /// false again when the catalog fails to load.
+    ///
+    /// Production edit that makes this fail: drop the
+    /// `MCPServerResolution.isEligible` filter from
+    /// `chooserMCPCatalogHasChoices()` (step 2 turns true), drop its
+    /// `sessionMCPCatalogIsUnavailable()` check (step 4 turns true), or
+    /// return a constant.
+    @Test func chooserCatalogHasChoicesIsProjectIndependentAndMatchesTheChoices() throws {
+        let fixture = try SessionMCPWorkspaceFixture()
+        defer { fixture.closeAll() }
+        let workspace = fixture.workspace
+        let p = try fixture.registerProject("P")
+        let q = try fixture.registerProject("Q")
+        let w = try W.createWorkstream(workspace, "W")
+        try #require(p.id != q.id, "premise: two distinct projects")
+
+        // Step 1: no definitions.
+        try #require(workspace.mcpServers.servers.isEmpty, "premise: the catalog starts empty")
+        #expect(workspace.chooserMCPCatalogHasChoices() == false)
+        #expect(workspace.chooserMCPServerChoices(projectID: p.id, workstreamID: w).isEmpty)
+
+        // Step 2: one disabled definition only.
+        try fixture.addDefinitions([MCPFixture.stdio("off", isEnabled: false)])
+        try #require(workspace.mcpServers.servers.count == 1, "premise: the disabled definition was loaded")
+        #expect(workspace.chooserMCPCatalogHasChoices() == false)
+        #expect(workspace.chooserMCPServerChoices(projectID: p.id, workstreamID: w).isEmpty)
+
+        // Step 3: an enabled definition.
+        try fixture.addDefinitions([MCPFixture.stdio("on")])
+        #expect(workspace.chooserMCPCatalogHasChoices() == true)
+        #expect(workspace.chooserMCPServerChoices(projectID: p.id, workstreamID: w).map(\.name) == ["on"])
+        #expect(workspace.chooserMCPServerChoices(projectID: q.id, workstreamID: w).map(\.name) == ["on"])
+
+        // Step 4: the catalog fails to load.
+        fixture.catalog.loadError = CocoaError(.fileReadUnknown)
+        workspace.mcpServers.load()
+        try #require(workspace.sessionMCPCatalogIsUnavailable(), "premise: the catalog is unavailable")
+        #expect(workspace.chooserMCPCatalogHasChoices() == false)
+        #expect(workspace.chooserMCPServerChoices(projectID: p.id, workstreamID: w).isEmpty)
+    }
 }

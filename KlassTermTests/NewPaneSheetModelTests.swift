@@ -721,4 +721,46 @@ struct NewPaneSheetModelTests {
                 == .disabled("Select a project to choose its MCP servers.")
         )
     }
+
+    // MARK: - Amendment 3 rows
+
+    /// Row M24 (R12, R19, R54; Amendment 3, finding 14). The MCP layout
+    /// depends only on the pane type and the catalog. Precedence: API Chat,
+    /// then an unavailable catalog (even with a stale `catalogHasChoices`
+    /// of true), then an empty catalog, else the fixed-height box. Terminal
+    /// does not change the empty-catalog message, so Claude Code <->
+    /// Terminal leaves the compact section alone. Every expected value is a
+    /// literal: the API Chat text is `noConversationMessage(for: .apiChat)`
+    /// as shipped, the unavailable text is
+    /// `PaneMCPSelectionError.catalogUnavailable.message`, and the empty
+    /// text is Amendment 3's, naming Settings' "MCP Servers" tab.
+    ///
+    /// Production edit that makes this fail: always return `.fixedHeight`,
+    /// check the catalog before API Chat (the last row becomes the
+    /// unavailable message), let `catalogHasChoices` win over
+    /// `catalogUnavailable`, give Terminal its own compact message, or
+    /// change `emptyCatalogMessage`.
+    @Test func mcpLayoutPrecedence() {
+        let apiChat = "API Chat panes do not use session MCP servers."
+        let unavailable = "Could not load the KlassTerm MCP servers."
+        let empty = "No KlassTerm MCP servers are available. Add or enable one in Settings > MCP Servers."
+        typealias M = NewPaneSheetModel
+
+        #expect(M.mcpLayout(paneType: .cli(.claude), catalogHasChoices: true, catalogUnavailable: false) == .fixedHeight)
+        #expect(M.mcpLayout(paneType: .cli(.codex), catalogHasChoices: true, catalogUnavailable: false) == .fixedHeight)
+        #expect(M.mcpLayout(paneType: .cli(.shell), catalogHasChoices: true, catalogUnavailable: false) == .fixedHeight)
+        #expect(M.mcpLayout(paneType: .apiChat, catalogHasChoices: true, catalogUnavailable: false) == .compact(apiChat))
+
+        let claudeEmpty = M.mcpLayout(paneType: .cli(.claude), catalogHasChoices: false, catalogUnavailable: false)
+        let terminalEmpty = M.mcpLayout(paneType: .cli(.shell), catalogHasChoices: false, catalogUnavailable: false)
+        #expect(claudeEmpty == .compact(empty))
+        #expect(terminalEmpty == .compact(empty))
+        #expect(terminalEmpty == claudeEmpty)
+
+        #expect(M.mcpLayout(paneType: .cli(.claude), catalogHasChoices: false, catalogUnavailable: true) == .compact(unavailable))
+        #expect(M.mcpLayout(paneType: .cli(.claude), catalogHasChoices: true, catalogUnavailable: true) == .compact(unavailable))
+        #expect(M.mcpLayout(paneType: .apiChat, catalogHasChoices: false, catalogUnavailable: true) == .compact(apiChat))
+
+        #expect(M.emptyCatalogMessage == empty)
+    }
 }

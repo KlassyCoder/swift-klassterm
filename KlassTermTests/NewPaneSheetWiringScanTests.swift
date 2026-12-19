@@ -2,11 +2,12 @@ import Foundation
 import Testing
 
 /// Source scans pinning how the New Pane sheet (`UI/ProjectChooserSheet.swift`)
-/// is wired: one "New Pane" sheet for both entry points, a grouped `Form`
-/// with the footer outside it, one Type control, a selectable project list
-/// that scrolls only on programmatic selection, an always-present MCP
-/// section of one height, and every Open going through the guarded chooser
-/// verbs. Rendered behaviour (layout, keyboard, VoiceOver) has no automated
+/// is wired: one "New Pane" sheet for both entry points, a fixed-frame
+/// sheet with no outer scroller (the project list scrolls on its own, the
+/// footer is last), one Type control, a selectable project list that
+/// scrolls only on programmatic selection, an always-present MCP section
+/// that is fixed-height only while the catalog has servers to offer, and
+/// every Open going through the guarded chooser verbs. Rendered behaviour (layout, keyboard, VoiceOver) has no automated
 /// observer on the headless build host; it is covered by the plan's manual
 /// checks.
 ///
@@ -114,6 +115,21 @@ struct NewPaneSheetWiringScanTests {
         return String(afterAction[..<(stops.min() ?? afterAction.endIndex)])
     }
 
+    /// The two arms of the MCP content's `switch layout`: the text after
+    /// `case .compact(` and after `case .fixedHeight:`, each up to the other
+    /// label or the end of the switch, in whichever order they appear. Nil
+    /// when there is no such switch or either label is missing.
+    static func layoutCases(in content: String) -> (compact: String, fixed: String)? {
+        guard let cases = S.bracedBody(after: "switch layout", in: content)?.body,
+              let compact = cases.range(of: "case .compact("),
+              let fixed = cases.range(of: "case .fixedHeight:")
+        else { return nil }
+        if compact.lowerBound < fixed.lowerBound {
+            return (String(cases[compact.upperBound..<fixed.lowerBound]), String(cases[fixed.upperBound...]))
+        }
+        return (String(cases[compact.upperBound...]), String(cases[fixed.upperBound..<compact.lowerBound]))
+    }
+
     // MARK: - Conditional placement matcher (S7)
 
     private static let quote = UInt8(ascii: "\"")
@@ -177,26 +193,51 @@ struct NewPaneSheetWiringScanTests {
         #expect(!Self.has(body, #"Text("Projects")"#))
     }
 
-    // MARK: - S2 grouped Form, footer outside
+    // MARK: - S2 no Form, no outer scroller, footer last
 
-    /// **S2.** The controls sit in a grouped `Form`; the footer buttons sit
-    /// below it, outside the scrolling form.
+    /// **S2 (Amendment 3, finding 13, safety property S13; rows R44,
+    /// R45).** The sheet is a fixed-frame stack with no outer scroll
+    /// container: no `Form` (a grouped Form on macOS is its own scroll view,
+    /// which takes the wheel from the project list nested in it) and no
+    /// `ScrollView` in the body, the Project section or the MCP section, so
+    /// the project list is the only scroller between the title and the
+    /// footer. The sections run workstream, project, MCP, then the divider
+    /// and the footer.
     ///
-    /// Production edit that makes this fail: drop `.formStyle(.grouped)`,
-    /// or move the Cancel/Open footer inside the `Form`.
-    @Test func groupedFormWithFooterOutsideIt() throws {
-        let body = try Self.sheetBody(try Self.sheet())
-        let formStyle = Self.squeezedOffset(of: ".formStyle(.grouped)", in: body)
-        let cancel = Self.squeezedOffset(of: #"Button("Cancel")"#, in: body)
-        #expect(formStyle != nil)
-        #expect(cancel != nil)
-        if let formStyle, let cancel {
-            #expect(formStyle < cancel, "the footer must follow the grouped Form")
-        }
-        let form = try #require(S.bracedBody(after: "Form", in: body), "the body has no Form block")
-        try #require(form.body.contains("workstreamPicker"), "positive control: the Form block holds the workstream picker")
-        #expect(!Self.has(form.body, #"Button("Cancel")"#))
-        #expect(!Self.has(form.body, #"Button("Open")"#))
+    /// The two patterns are checked against samples first, so a pattern
+    /// that matches nothing cannot pass the absence clauses vacuously.
+    ///
+    /// Production edit that makes this fail: wrap the content in a `Form`
+    /// or `ScrollView`, or move the footer above the sections.
+    @Test func noFormNoOuterScrollFooterLast() throws {
+        let sheet = try Self.sheet()
+        let body = try Self.sheetBody(sheet)
+        let formPattern = #"\bForm\s*\{"#
+        let scrollPattern = #"\bScrollView\b(?!Reader)"#
+        try #require("Form {".range(of: formPattern, options: .regularExpression) != nil, "matcher premise: the Form pattern matches a Form block")
+        try #require("ScrollView {".range(of: scrollPattern, options: .regularExpression) != nil, "matcher premise: the ScrollView pattern matches a ScrollView")
+        try #require("ScrollViewReader { proxy in".range(of: scrollPattern, options: .regularExpression) == nil, "matcher premise: the ScrollView pattern skips ScrollViewReader")
+
+        #expect(body.range(of: formPattern, options: .regularExpression) == nil, "the sheet body must not use a Form")
+        #expect(!body.contains(".formStyle("))
+        let section = try #require(S.bracedBody(after: "func projectSection(", in: sheet)?.body, "the projectSection body could not be isolated")
+        try #require(section.contains("projectList("), "positive control: the projectSection body renders the list")
+        let mcp = try #require(S.bracedBody(after: "func mcpSection(", in: sheet)?.body, "the mcpSection body could not be isolated")
+        try #require(mcp.contains("DisclosureGroup("), "positive control: the mcpSection body renders the disclosure")
+        #expect(body.range(of: scrollPattern, options: .regularExpression) == nil, "the sheet body must not use a ScrollView")
+        #expect(section.range(of: scrollPattern, options: .regularExpression) == nil, "the Project section must not use a ScrollView")
+        #expect(mcp.range(of: scrollPattern, options: .regularExpression) == nil, "the MCP section must not use a ScrollView")
+
+        let offsets = [
+            Self.squeezedOffset(of: "workstreamPicker", in: body),
+            Self.squeezedOffset(of: "projectSection(projects: projects)", in: body),
+            Self.squeezedOffset(of: "mcpSection(projects: projects)", in: body),
+            Self.squeezedOffset(of: "Divider()", in: body),
+            Self.squeezedOffset(of: #"Button("Cancel")"#, in: body),
+        ]
+        let found = offsets.compactMap { $0 }
+        #expect(found.count == 5, "the body must render the picker, both sections, the divider and Cancel")
+        #expect(zip(found, found.dropFirst()).allSatisfy { $0 < $1 }, "the order must be picker, project, MCP, divider, footer")
     }
 
     // MARK: - S3 one Type control
@@ -268,12 +309,21 @@ struct NewPaneSheetWiringScanTests {
     /// so a snapshot getter would keep the row highlighted while the sheet
     /// reports it stale, and a click on it would never reach the setter.
     ///
+    /// The list takes whatever height the fixed parts leave, with a floor
+    /// (Amendment 3, finding 13, rows R44, R45, R45b): the list, the
+    /// empty-registry box and the no-match box share one
+    /// `.frame(minHeight: Self.projectListMinHeight, maxHeight: .infinity)`,
+    /// so switching between them never moves the MCP section, and the old
+    /// fixed `projectListHeight` is gone.
+    ///
     /// Production edit that makes this fail: bind the list's selection
     /// straight to state without `chooseProject`, bind the selection getter
     /// to the snapshot (`model.selection`) instead of the current project,
     /// key the scroll on the selection (so a click scrolls), drop
-    /// `initial: true`, add a `DispatchQueue`/`Task` hop, or open from
-    /// `primaryAction` without `model.isPrimaryAction(on:)`.
+    /// `initial: true`, add a `DispatchQueue`/`Task` hop, open from
+    /// `primaryAction` without `model.isPrimaryAction(on:)`, keep the fixed
+    /// `.frame(height: Self.projectListHeight)`, or give the empty or
+    /// no-match box a different frame from the list.
     @Test func projectListSelectionScrollAndDoubleClick() throws {
         let sheet = try Self.sheet()
         #expect(sheet.contains("func projectList("))
@@ -297,7 +347,9 @@ struct NewPaneSheetWiringScanTests {
             arguments.hasPrefix("forSelectionType:UUID.self")
                 && arguments.contains("primaryAction:{idsinifmodel.isPrimaryAction(on:ids){openSelected()}}")
         })
-        #expect(Self.has(list, ".frame(height: Self.projectListHeight)"))
+        let flexibleFrame = ".frame(minHeight: Self.projectListMinHeight, maxHeight: .infinity)"
+        #expect(Self.has(list, flexibleFrame))
+        #expect(!sheet.contains("projectListHeight"))
         let scroll = try #require(
             Self.trailingClosure(of: ".onChange(", arguments: "of: model.scrollRequest, initial: true", in: list),
             "the list has no .onChange(of: model.scrollRequest, initial: true) handler"
@@ -309,6 +361,8 @@ struct NewPaneSheetWiringScanTests {
 
         let section = try #require(S.bracedBody(after: "func projectSection(", in: sheet)?.body, "the projectSection body could not be isolated")
         #expect(Self.has(section, "Button(\"Add Folder…\", action: addFolder)"))
+        let sectionFrames = Self.squeezed(section).components(separatedBy: Self.squeezed(flexibleFrame)).count - 1
+        #expect(sectionFrames >= 2, "the empty-registry and no-match boxes must use the list's frame")
     }
 
     // MARK: - S6 filter field
@@ -355,16 +409,21 @@ struct NewPaneSheetWiringScanTests {
         #expect(Self.conditionalPlacements(of: call, in: "VStack { Text(\"if { mcpSection(\") }").isEmpty)
     }
 
-    /// **S7 (safety properties S8 and S10).** The MCP section is always in
-    /// the layout, its content box keeps one height in every state (the
-    /// frame wraps the whole state switch, not one branch), and its
-    /// disclosure label holds nothing actionable. The section starts
-    /// expanded (Amendment 2, finding 8).
+    /// **S7 (safety properties S8 as rewritten by Amendment 3, and S10).**
+    /// The MCP section is always in the layout and its disclosure label
+    /// holds nothing actionable. Its content switches on `layout`
+    /// (Amendment 3, finding 14, rows R19, R54): the `.fixedHeight` case
+    /// holds the checklist, the Reset row and the fixed frame, which wraps
+    /// the whole `mcpSectionState` switch, not one branch; the `.compact`
+    /// case shows only its message, with no button, no checklist and no
+    /// fixed height. The section starts expanded (Amendment 2, finding 8).
     ///
     /// Production edit that makes this fail: wrap `mcpSection(projects:)`
     /// in an `if`, put the `.frame(height: Self.mcpContentHeight, ...)` on
-    /// one branch only, move "Reset to Inherited" into `label:`, or start
-    /// the section collapsed (`@State private var isMCPExpanded = false`).
+    /// one state branch only, move "Reset to Inherited" into `label:`, start
+    /// the section collapsed (`@State private var isMCPExpanded = false`),
+    /// keep one fixed-height layout with no `switch layout`, or render the
+    /// checklist, a button or the fixed height in the compact case.
     @Test func mcpSectionAlwaysRenderedFixedHeightNothingActionableInLabel() throws {
         let sheet = try Self.sheet()
         #expect(sheet.contains("func mcpSection("))
@@ -378,11 +437,6 @@ struct NewPaneSheetWiringScanTests {
         #expect(Self.has(section, "DisclosureGroup(isExpanded: $isMCPExpanded)"))
         let content = try #require(S.bracedBody(after: "DisclosureGroup(", in: section), "the disclosure content could not be isolated")
         try #require(content.body.contains("SessionMCPServerChecklist("), "positive control: the content block renders the checklist")
-        #expect(Self.has(content.body, "Button(\"Reset to Inherited\")"))
-        #expect(Self.has(content.body, ".frame(height: Self.mcpContentHeight, alignment: .topLeading)"))
-        let states = try #require(S.bracedBody(after: "switch model.mcpSectionState(", in: content.body)?.body, "the content does not switch on mcpSectionState")
-        try #require(states.contains("SessionMCPServerChecklist("), "positive control: the switch holds the checklist")
-        #expect(!states.contains("mcpContentHeight"), "the fixed height must wrap the whole switch, not one branch")
 
         try #require(Self.has(section, "} label: {"), "the disclosure has no label block")
         let label = try #require(S.bracedBody(after: "label:", in: content.remainder)?.body, "the disclosure label could not be isolated")
@@ -396,6 +450,18 @@ struct NewPaneSheetWiringScanTests {
         #expect(placements == [false], "the body must call mcpSection exactly once, outside any if/else/switch block")
         #expect(!sheet.contains("showsSessionMCPServers"))
         #expect(!sheet.contains("\"Use Inherited Servers\""))
+
+        let cases = try #require(Self.layoutCases(in: content.body), "the MCP content does not switch on layout with .compact and .fixedHeight cases")
+        #expect(Self.has(cases.fixed, "SessionMCPServerChecklist("))
+        #expect(Self.has(cases.fixed, "Button(\"Reset to Inherited\")"))
+        #expect(Self.has(cases.fixed, ".frame(height: Self.mcpContentHeight, alignment: .topLeading)"))
+        let states = try #require(S.bracedBody(after: "switch model.mcpSectionState(", in: cases.fixed)?.body, "the fixed case does not switch on mcpSectionState")
+        try #require(states.contains("SessionMCPServerChecklist("), "positive control: the state switch holds the checklist")
+        #expect(!states.contains("mcpContentHeight"), "the fixed height must wrap the whole state switch, not one branch")
+        #expect(cases.compact.contains("Text(message)"), "positive control: the compact case shows its message")
+        #expect(!cases.compact.contains("Button("))
+        #expect(!cases.compact.contains("SessionMCPServerChecklist("))
+        #expect(!cases.compact.contains("mcpContentHeight"))
     }
 
     // MARK: - S8 Reset to Inherited
@@ -650,9 +716,12 @@ struct NewPaneSheetWiringScanTests {
     /// a button that discards the kept draft. The condition is the header
     /// of the brace block that directly encloses the button: the text
     /// between the previous `{` or `}` and that block's `{`, after its `if`.
+    /// Reload sits in the `.fixedHeight` layout case only (Amendment 3,
+    /// finding 14): the compact layout offers no action.
     ///
     /// Production edit that makes this fail: show Reload on
-    /// `canReloadMCPServers` alone (`if canReloadMCPServers {`).
+    /// `canReloadMCPServers` alone (`if canReloadMCPServers {`), or render
+    /// Reload in the compact layout.
     @Test func reloadShownOnlyWhileTheSectionIsEnabled() throws {
         let sheet = try Self.sheet()
         let section = try #require(S.bracedBody(after: "func mcpSection(", in: sheet)?.body, "the mcpSection body could not be isolated")
@@ -672,5 +741,60 @@ struct NewPaneSheetWiringScanTests {
             condition.contains("mcpSectionState(") && condition.contains("==.enabled"),
             "Reload must also require the MCP section to be enabled"
         )
+
+        let cases = try #require(Self.layoutCases(in: content.body), "the MCP content does not switch on layout with .compact and .fixedHeight cases")
+        #expect(cases.fixed.contains("Button(\"Reload MCP Servers\")"), "Reload must sit in the fixed-height case")
+        #expect(!cases.compact.contains("Reload MCP Servers"), "the compact case must not offer Reload")
+    }
+
+    // MARK: - S16 MCP layout follows the catalog
+
+    /// **S16 (Amendment 3, finding 14, rows R50, R51, R52, R54; safety
+    /// property S8 as rewritten).** The MCP layout is chosen from the pane
+    /// type and the catalog only: `mcpSection` builds it with
+    /// `NewPaneSheetModel.mcpLayout(` fed by
+    /// `workspace.chooserMCPCatalogHasChoices()`, and nothing selection-
+    /// dependent (`model.mcpChoices`, `model.selection`, `currentProject`)
+    /// reaches that call, so no project click changes the section's height.
+    /// When the catalog crosses between empty and non-empty, or into or out
+    /// of failure, the body's `.onChange` rebuilds the draft. The empty
+    /// message names Settings' "MCP Servers" tab, which must exist.
+    ///
+    /// Production edit that makes this fail: base the layout on
+    /// `model.mcpChoices.isEmpty` or any selection input, keep one fixed
+    /// layout with no `mcpLayout` call, or delete the
+    /// `.onChange(of: catalogHasChoices) { _, _ in resetMCPDraft() }`.
+    @Test func mcpLayoutFollowsTheCatalogNotTheSelection() throws {
+        let settings = try Self.strippedSource("UI/SettingsView.swift")
+        try #require(settings.contains("struct SettingsView"), "positive control: the Settings source was not read")
+        #expect(Self.has(settings, #"Label("MCP Servers""#))
+
+        let sheet = try Self.sheet()
+        let body = try Self.sheetBody(sheet)
+        let onChangeArguments = S.balancedArguments(of: ".onChange(", in: body)
+        try #require(onChangeArguments.contains { Self.squeezed($0) == "of:effectiveSelection" }, "positive control: the body's .onChange calls were found")
+        let catalogArgument = onChangeArguments.first { arguments in
+            let squeezedArguments = Self.squeezed(arguments)
+            return squeezedArguments.contains("catalogHasChoices") || squeezedArguments.contains("chooserMCPCatalogHasChoices")
+        }
+        #expect(catalogArgument != nil, "the body has no .onChange keyed on the catalog having choices")
+        if let catalogArgument {
+            if !Self.squeezed(catalogArgument).contains("chooserMCPCatalogHasChoices") {
+                #expect(Self.has(body, "let catalogHasChoices = workspace.chooserMCPCatalogHasChoices()"))
+            }
+            let closure = Self.trailingClosure(of: ".onChange(", arguments: catalogArgument, in: body)
+            #expect(closure?.contains("resetMCPDraft()") == true, "the catalog .onChange must rebuild the draft")
+        }
+
+        let section = try #require(S.bracedBody(after: "func mcpSection(", in: sheet)?.body, "the mcpSection body could not be isolated")
+        try #require(section.contains("DisclosureGroup("), "positive control: the mcpSection body renders the disclosure")
+        #expect(Self.has(section, "let layout = NewPaneSheetModel.mcpLayout("))
+        let layoutCalls = S.balancedArguments(of: "NewPaneSheetModel.mcpLayout(", in: section).map(Self.squeezed)
+        #expect(layoutCalls.count == 1, "mcpSection must call NewPaneSheetModel.mcpLayout exactly once")
+        let layoutArguments = try #require(layoutCalls.first, "mcpSection does not call NewPaneSheetModel.mcpLayout")
+        #expect(layoutArguments.contains("catalogHasChoices:workspace.chooserMCPCatalogHasChoices()"))
+        #expect(!layoutArguments.contains("model.mcpChoices"))
+        #expect(!layoutArguments.contains("model.selection"))
+        #expect(!layoutArguments.contains("currentProject"))
     }
 }
