@@ -489,6 +489,11 @@ final class PaneWorkspace {
     /// property read (decision 8, Rule 1).
     let usageMonitor: UsageMonitor
 
+    /// Usage Threshold Preferences: the footer's warning and critical
+    /// thresholds. Settings edits them. Test-first stub: stored, not yet
+    /// read by `usageRows(now:)`.
+    let usageThresholds: UsageThresholdSettings
+
     /// Slice F test seam: "does any settings scope define a `statusLine` for
     /// a pane in this folder". `nil` in production, which reads the real
     /// scopes through `HookConfigWriter.definingScope`. Amendment 7: given
@@ -717,7 +722,10 @@ final class PaneWorkspace {
         codexPeerQueueRunner: (@MainActor @Sendable (CodexPeerQueueRequest) async -> CodexPeerQueueOutcome)? = nil,
         codexPeerQueueTerminationScope: ProcessRunner.TerminationScope = ProcessRunner.TerminationScope(),
         codexAutoCompactionStore: (any CodexAutoCompactionStore)? = nil,
-        sessionMCPRestartPreference: SessionMCPRestartPreference? = nil
+        sessionMCPRestartPreference: SessionMCPRestartPreference? = nil,
+        // Usage Threshold Preferences. Test-first stub: `nil` means a
+        // memory-only store.
+        usageThresholdSettings: UsageThresholdSettings? = nil
     ) {
         // P-5 (2026-09-20 Flaky Suite Repair): computed once, ahead of
         // `registry`'s own construction, so `ProjectRegistry` and this
@@ -860,6 +868,7 @@ final class PaneWorkspace {
         self.mcpHomeDirectory = mcpHomeDirectory
         self.sessionMCPRestartPreference = sessionMCPRestartPreference
             ?? (AppRuntimeConfig.isRunningUnderTestHost ? nil : SessionMCPRestartPreference(defaults: .standard))
+        self.usageThresholds = usageThresholdSettings ?? UsageThresholdSettings(defaults: nil)
         self.apiChatStore = apiChatStore ?? GRDBAPIChatStore(queue: database.queue, isReadOnly: database.isReadOnly)
         self.apiChatClient = APIChatClient(
             transport: apiChatTransport ?? BoundedURLSessionChatTransport(),

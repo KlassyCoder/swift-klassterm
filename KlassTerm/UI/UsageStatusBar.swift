@@ -158,3 +158,12 @@ private struct UsageBar: View {
         }
     }
 }
+
+/// Usage Threshold Preferences: the colour a bar at this level is drawn in,
+/// shared with the Settings swatches. Test-first stub: one colour for every
+/// level; `UsageBar` still draws through `UsageBar.color(_:)`.
+extension UsageLevel {
+    var barColor: Color {
+        Color.purple
+    }
+}

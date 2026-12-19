@@ -85,7 +85,8 @@ struct KlassTermApp: App {
                     appDelegate.workspace.affectedRunningMCPPaneIDs(scope: scope, serverID: serverID)
                 },
                 messages: appDelegate.workspace.messages,
-                setAutoDeliverDefault: { appDelegate.workspace.setAutoDeliverPeerMessagesDefault($0) }
+                setAutoDeliverDefault: { appDelegate.workspace.setAutoDeliverPeerMessagesDefault($0) },
+                usageThresholds: appDelegate.workspace.usageThresholds
             )
         }
 

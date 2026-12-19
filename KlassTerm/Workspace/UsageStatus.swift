@@ -237,6 +237,13 @@ nonisolated enum UsageLevel: Equatable, Sendable {
         if whole >= warningThreshold { return .warning }
         return .normal
     }
+
+    /// Usage Threshold Preferences, test-first stub: always `.normal`. The
+    /// implementation compares the rounded whole percent with the given
+    /// thresholds and replaces the fixed constants above.
+    static func level(usedPercent: Double, thresholds: UsageThresholds) -> UsageLevel {
+        .normal
+    }
 }
 
 nonisolated struct UsageProgressModel: Equatable, Sendable {
@@ -348,7 +355,11 @@ nonisolated enum UsageFormatting {
     /// caller that omits the argument, since production
     /// (`PaneWorkspace.usageRows`) always supplies the real one from
     /// `CodexSessionTails.defaultSessionsRoot`.
-    static func rows(installed: Set<CLIKind>, claude: [String?: ClaudeUsageState], codex: [String: CodexUsageResult], now: Date, defaultCodexRoot: String? = nil) -> [UsageRowModel] {
+    ///
+    /// Usage Threshold Preferences, test-first stub: `thresholds` is accepted
+    /// and not yet used; every bar's level still comes from the fixed
+    /// constants on `UsageLevel`.
+    static func rows(installed: Set<CLIKind>, claude: [String?: ClaudeUsageState], codex: [String: CodexUsageResult], now: Date, defaultCodexRoot: String? = nil, thresholds: UsageThresholds = .defaults) -> [UsageRowModel] {
         var rows: [UsageRowModel] = []
         if installed.contains(.claude) {
             rows.append(contentsOf: claudeRows(claude, now: now))

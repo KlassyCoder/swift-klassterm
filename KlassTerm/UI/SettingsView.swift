@@ -42,6 +42,10 @@ struct SettingsView: View {
     /// never touches the workspace (SP-AD8).
     let messages: MessageCenter
     let setAutoDeliverDefault: (Bool) -> Void
+    /// Usage Threshold Preferences: the footer threshold store, passed as a
+    /// value per the rule above. Test-first stub: stored, no tab renders it
+    /// yet.
+    let usageThresholds: UsageThresholdSettings
 
     /// The selected tab, shared with the Project Settings modal's "Open MCP
     /// Servers Settings\u{2026}" button through `UserDefaults`.

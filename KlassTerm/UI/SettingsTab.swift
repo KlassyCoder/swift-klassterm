@@ -7,7 +7,7 @@ import Foundation
 /// the MCP Servers tab before opening the window. The raw values are the
 /// persisted format.
 nonisolated enum SettingsTab: String, CaseIterable, Sendable {
-    case environment, displayProfiles, aiProviders, mcpServers, messaging
+    case environment, displayProfiles, aiProviders, mcpServers, messaging, usage
 
     static let storageKey = "settings.selectedTab"
 
