@@ -29,6 +29,28 @@ import SwiftUI
 struct CLIChooser: View {
     @Binding var selection: CLIKind
 
+    /// **STUB (New Pane sheet layout, step 1):** stored and never read. The
+    /// body still offers the three CLI segments only.
+    private var paneTypeSelection: Binding<NewPaneType>?
+    private var includesAPIChat = false
+
+    /// The CLI-only chooser with the visible "CLI:" label, used where an
+    /// API Chat pane is not an option (`NewWorktreeSheet`).
+    init(selection: Binding<CLIKind>) {
+        self._selection = selection
+    }
+
+    /// The pane-type chooser: every CLI plus API Chat, labelled "Type:".
+    ///
+    /// **STUB (New Pane sheet layout, step 1):** stores the binding with
+    /// `includesAPIChat = false` and renders the CLI-only picker against a
+    /// constant selection.
+    init(paneType: Binding<NewPaneType>) {
+        self._selection = .constant(.claude)
+        self.paneTypeSelection = paneType
+        self.includesAPIChat = false
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack {
@@ -51,4 +73,24 @@ struct CLIChooser: View {
             }
         }
     }
+}
+
+/// What a new pane runs: one of the CLIs, or an API Chat pane. The New Pane
+/// sheet's "Type:" segments are `options(includingAPIChat: true)`.
+///
+/// **STUB (New Pane sheet layout, step 1):** every member returns a sentinel
+/// no correct implementation produces.
+nonisolated enum NewPaneType: Hashable, Sendable {
+    case cli(CLIKind)
+    case apiChat
+
+    var cli: CLIKind? { nil }
+
+    var carriesConversation: Bool { false }
+
+    var displayName: String { "STUB" }
+
+    var hookTrustDisclosure: String? { "STUB" }
+
+    static func options(includingAPIChat: Bool) -> [NewPaneType] { [] }
 }
