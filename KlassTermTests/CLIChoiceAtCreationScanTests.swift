@@ -221,12 +221,14 @@ struct CLIChoiceAtCreationScanTests {
 
     /// A scan that reads nothing is green forever. This asserts the walk
     /// reached a whole-tree-sized file set and, by name, the two files
-    /// that actually call `openPane` today.
+    /// that actually call `openPane` today. The New Pane sheet no longer
+    /// calls it; every sheet Open goes through the chooser verbs in
+    /// `PaneWorkspace+SessionMCPServers.swift`, which call it.
     ///
     /// Production edit that makes this fail: rename `KlassTerm/` without
     /// updating this suite's `#filePath` assumption, or move
-    /// `PaneWorkspace` / `ProjectChooserSheet` out of the folders named
-    /// here without updating this list.
+    /// `PaneWorkspace` / `PaneWorkspace+SessionMCPServers` out of the
+    /// folders named here without updating this list.
     @Test func theScanReadsANonTrivialTreeIncludingTheFilesThatOpenPanes() throws {
         let files = try scanKlassTermDirectory()
         try #require(!files.isEmpty, "scanned zero files - every assertion below would pass vacuously")
@@ -234,7 +236,7 @@ struct CLIChoiceAtCreationScanTests {
 
         let paths = Set(files.map(\.relativePath))
         #expect(paths.contains("Workspace/PaneWorkspace.swift"), "the walk did not reach the type that declares and forwards openPane")
-        #expect(paths.contains("UI/ProjectChooserSheet.swift"), "the walk did not reach the sheet that is the named positive control below")
+        #expect(paths.contains("Workspace/PaneWorkspace+SessionMCPServers.swift"), "the walk did not reach the chooser verbs that are the named positive control below")
     }
 
     // MARK: - Anti-vacuity (b): the matcher fires on known positives and not on known negatives
@@ -351,8 +353,8 @@ struct CLIChoiceAtCreationScanTests {
 
         try #require(!callSites.isEmpty, "the matcher found no openPane call anywhere, so the rule below proves nothing")
         try #require(
-            callSites.contains { $0.path == "UI/ProjectChooserSheet.swift" },
-            "the matcher found no openPane call in ProjectChooserSheet.swift, the file that certainly makes two - an empty offender list would prove nothing. found: \(callSites)"
+            callSites.contains { $0.path == "Workspace/PaneWorkspace+SessionMCPServers.swift" },
+            "the matcher found no openPane call in PaneWorkspace+SessionMCPServers.swift, whose openPaneFromWorkstreamChooser certainly makes one - an empty offender list would prove nothing. found: \(callSites)"
         )
         try #require(
             callSites.contains { $0.path == "Workspace/PaneWorkspace.swift" },

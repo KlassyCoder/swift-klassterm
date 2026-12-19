@@ -305,15 +305,16 @@ struct ProjectsWindowScanTests {
     /// **Question 8 (a), row P28.** The chooser loses its per-row Rename
     /// and Remove (Remove deleted with no confirmation), so the Projects
     /// window's confirmed delete is the one delete path. Positive control
-    /// in the same body: the chooser still registers and opens ("Add
-    /// Folder…" stays), so the scan is reading the right file.
+    /// in the same body: the chooser still registers folders ("Add
+    /// Folder…" stays) and opens panes through the chooser verb, so the
+    /// scan is reading the right file.
     ///
     /// Production edit that makes this fail: leaving either menu item, or
     /// any direct `registry.rename`/`registry.remove` call, in the chooser.
     @Test func theChooserNoLongerRenamesOrRemovesProjects() throws {
         let chooser = try Self.requiredSource(Self.chooserPath)
         #expect(chooser.contains("registry.addProject("), "positive control: the chooser no longer adds folders; is this the right file?")
-        #expect(chooser.contains("workspace.openPane(record:"), "positive control: the chooser no longer opens panes")
+        #expect(chooser.contains("workspace.openPaneFromWorkstreamChooser("), "positive control: the chooser no longer opens panes")
         for removed in ["registry.rename(", "registry.remove(", "projectDidRename", "Button(\"Rename\u{2026}\")", "Button(\"Rename\\u{2026}\")", "Button(\"Remove\"", "renamingProjectID"] {
             #expect(!chooser.contains(removed), "the chooser still renames or removes projects")
         }

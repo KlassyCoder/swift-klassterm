@@ -285,16 +285,34 @@ struct RailModelTests {
 
     /// **Row R9.** No view under `UI/` uses `List(selection:)`: a focusable,
     /// selection-driven list captures the arrow keys the terminal needs and
-    /// has a documented double-highlight seeding bug (design note 5.7).
-    /// Declared green by design (an absence); the self-test proves the
-    /// matcher sees the forbidden shape.
+    /// has a documented double-highlight seeding bug (documented in the
+    /// project's macOS UI notes). The self-tests prove the matcher sees the
+    /// forbidden shape and that the exemption below is by exact file name.
+    ///
+    /// `ProjectChooserSheet.swift` is exempt by name: it is a window-modal
+    /// sheet, so no terminal in its window can hold first responder while it
+    /// is up (inference from sheet modality), and it seeds selection in
+    /// `onAppear`, never in `init` (the seeding cause in those notes). Any
+    /// other file using the shape fails. The sheet must actually use the
+    /// shape, so an exemption that has gone stale is red too.
     ///
     /// Production edit that makes this fail: give the sidebar `List` a
-    /// `selection:` binding.
+    /// `selection:` binding, or drop `List(selection:)` from the New Pane
+    /// sheet while leaving its exemption in place.
     @Test func noListSelectionInUIScan() throws {
         #expect(Self.usesListSelection("List(selection: $picked) { Text(\"x\") }"))
         #expect(Self.usesListSelection("List(items, selection: $picked) { _ in }"))
         #expect(!Self.usesListSelection("List { Section(isExpanded: $open) { } }"))
+
+        let sample = "List(selection: $picked) { Text(\"x\") }"
+        let exemptionSelfTest = Self.listSelectionOffenders([
+            (name: "ProjectChooserSheet.swift", source: sample),
+            (name: "NewPaneHelpers.swift", source: sample),
+            (name: "XProjectChooserSheet.swift", source: sample),
+            (name: "ProjectChooserSheet.swift.orig", source: sample),
+            (name: "Clean.swift", source: "List { }"),
+        ])
+        #expect(exemptionSelfTest == ["NewPaneHelpers.swift", "ProjectChooserSheet.swift.orig", "XProjectChooserSheet.swift"])
 
         let root = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()
@@ -302,18 +320,32 @@ struct RailModelTests {
             .appendingPathComponent("KlassTerm/UI", isDirectory: true)
         let names = try FileManager.default.contentsOfDirectory(atPath: root.path).filter { $0.hasSuffix(".swift") }
         try #require(names.count > 5, "premise: the UI folder was found and scanned")
-        var offenders: [String] = []
+        var files: [(name: String, source: String)] = []
         for name in names {
             let raw = try String(contentsOf: root.appendingPathComponent(name), encoding: .utf8)
-            if Self.usesListSelection(LaunchWiringSourceScanTests.strippingComments(raw)) {
-                offenders.append(name)
-            }
+            files.append((name: name, source: LaunchWiringSourceScanTests.strippingComments(raw)))
         }
-        #expect(offenders.isEmpty)
+        #expect(Self.listSelectionOffenders(files) == [])
+
+        let sheet = try #require(files.first { $0.name == "ProjectChooserSheet.swift" }, "premise: the New Pane sheet was scanned")
+        try #require(sheet.source.contains("struct ProjectChooserSheet"), "premise: the New Pane sheet source was read")
+        #expect(Self.usesListSelection(sheet.source), "the exemption is stale: the New Pane sheet no longer uses List(selection:)")
     }
 
     private static func usesListSelection(_ source: String) -> Bool {
         source.range(of: #"\bList\s*\([^)]*selection\s*:"#, options: .regularExpression) != nil
+    }
+
+    /// Files allowed to use `List(selection:)`, by exact file name.
+    private static let listSelectionExemptFiles: Set<String> = ["ProjectChooserSheet.swift"]
+
+    /// Names of the given (file name, comment-stripped source) pairs that use
+    /// `List(selection:)` and are not exempt, sorted.
+    private static func listSelectionOffenders(_ files: [(name: String, source: String)]) -> [String] {
+        files
+            .filter { !listSelectionExemptFiles.contains($0.name) && usesListSelection($0.source) }
+            .map { $0.name }
+            .sorted()
     }
 
     /// **R2/R6, rail projection characterization.** Projects with equal

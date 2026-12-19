@@ -579,6 +579,9 @@ struct SessionMCPSurfaceTests {
 
     /// V2 review finding 3. Truncate either rendered definition ID, or make
     /// a picker or Settings control announce only the shared server name.
+    /// The chooser half reads the New Pane sheet's `mcpSection(projects:)`,
+    /// whose checklist is bound to the sheet model's choices and draft;
+    /// binding it to anything else also fails this test.
     @Test func duplicateDefinitionLabelsAreRenderedAndSpokenInBothPickersAndSettings() throws {
         let sample = "if let definitionIDLabel = row.definitionIDLabel { Text(verbatim: definitionIDLabel) }"
         try #require(rendersFullDefinitionID(model: "row", in: sample))
@@ -589,10 +592,10 @@ struct SessionMCPSurfaceTests {
         try #require(checklistToggle(in: "var body: some View { ForEach(choices) { _ in Text(\"Unwired\") } }") == nil)
 
         let chooser = try source("ProjectChooserSheet.swift", declaring: "ProjectChooserSheet")
-        let chooserControls = try #require(S.bracedBody(after: "var sessionMCPControls: some View", in: chooser))
+        let chooserControls = try #require(S.bracedBody(after: "func mcpSection(projects:", in: chooser))
         let reset = try #require(S.bracedBody(after: "func resetMCPDraft()", in: chooser))
         let chooserCall = try #require(S.balancedArguments(of: "SessionMCPServerChecklist(", in: chooserControls.body).first)
-        try #require(compact(chooserCall).contains("choices:mcpChoices,draft:$mcpDraft"))
+        try #require(compact(chooserCall).contains("choices:model.mcpChoices,draft:$model.mcpDraft"))
         try #require(reset.body.contains("workspace.chooserMCPServerChoices("))
 
         let editor = try source("SessionMCPServersEditorSheet.swift", declaring: "SessionMCPServersEditorSheet")
@@ -706,7 +709,9 @@ struct SessionMCPSurfaceTests {
         #expect(capture.contains("hideRestartWarning=false"))
     }
 
-    private func registeredFolderBranches(in sheet: String) -> (targeted: String, untargeted: String)? {
+    /// The text of `addFolder()`'s `.registered` arm, from its `case` line
+    /// to the next `case` or `default:`, or nil when there is no such arm.
+    private func registeredFolderArm(in sheet: String) -> String? {
         let switchCall = "switch Self.prepareAddFolder("
         // Balance the arguments before looking for the switch body, since the call takes closures.
         guard let addFolder = S.bracedBody(after: "func addFolder()", in: sheet)?.body,
@@ -716,36 +721,32 @@ struct SessionMCPSurfaceTests {
 
         let afterRegistration = String(cases[registered.upperBound...])
         let nextCase = afterRegistration.range(of: #"(?m)^\h*(?:case\h|default:)"#, options: .regularExpression)
-        let arm = String(afterRegistration[..<(nextCase?.lowerBound ?? afterRegistration.endIndex)])
-        guard let condition = arm.range(of: #"\bif\s+isTargetedWorkstreamChooser\s*(?=\{)"#, options: .regularExpression),
-              let targeted = S.bracedBody(after: String(arm[condition]), in: String(arm[condition.lowerBound...]))
-        else { return nil }
-
-        // The remainder retains the condition and the text after its closing brace.
-        let afterTargeted = String(targeted.remainder.dropFirst(arm[condition].count))
-        guard afterTargeted.range(of: #"^\s*else\s*\{"#, options: .regularExpression) != nil,
-              let untargeted = S.bracedBody(after: "else", in: afterTargeted) else { return nil }
-        return (targeted.body, untargeted.body)
+        return String(afterRegistration[..<(nextCase?.lowerBound ?? afterRegistration.endIndex)])
     }
 
-    /// B1–B3/V2 wiring. Remove the targeted radio style, route both chooser
-    /// modes through the same pane creation, or immediately open after
-    /// targeted Add Folder. Renaming the qualified view anchor fails the
-    /// scanner premise before an absence test can pass.
-    @Test func targetedChooserWiresRadioSeedOpenAndFolderSelectionToTheSheet() throws {
+    /// B1 to B3/V2 wiring, rewritten for the New Pane sheet (plan section
+    /// 7.2, Amendment 1 section 4.5): one sheet for both entry points, no
+    /// radio-group picker, every Open through the chooser verbs, and Add
+    /// Folder selects on both paths and never opens. Production edit that
+    /// makes this fail: keep `.pickerStyle(.radioGroup)`, call
+    /// `workspace.openPane(record:` or `workspace.openAPIChatPane(` from the
+    /// sheet again, re-add `open(project: record, workstreamID:
+    /// targetWorkstreamID)` or a targeting branch to the registered Add
+    /// Folder arm, or select before clearing the filter. Renaming the
+    /// qualified view anchor fails the scanner premise before an absence
+    /// test can pass.
+    @Test func chooserWiresSeedOpenAndFolderSelectionToTheSheet() throws {
         let sample = "struct ProjectChooserSheet: View { var body: some View { Text(\"anchor\") } }"
         try #require(declaration("ProjectChooserSheet", in: sample)?.contains(#"Text("anchor")"#) == true)
         try #require(declaration("ProjectChooserSheet", in: sample.replacingOccurrences(of: "ProjectChooserSheet:", with: "OtherChooser:")) == nil)
 
+        let clearFilter = "model.clearFilter()"
         let selectProject = "selectProject(selectedProjectID: record.id)"
         let openProject = "open(project: record, workstreamID: targetWorkstreamID)"
         let registeredArm = """
         case .registered(let record):
-            if isTargetedWorkstreamChooser {
-                \(selectProject)
-            } else {
-                \(openProject)
-            }
+            \(clearFilter)
+            \(selectProject)
         """
         let folderSample = """
         func addFolder() {
@@ -762,69 +763,39 @@ struct SessionMCPSurfaceTests {
             }
         }
         """
-        let folderSampleBranches = try #require(registeredFolderBranches(in: folderSample))
-        try #require(folderSampleBranches.targeted.contains(selectProject))
-        try #require(!folderSampleBranches.targeted.contains("open("))
-        try #require(folderSampleBranches.untargeted.contains(openProject))
+        let folderSampleArm = try #require(registeredFolderArm(in: folderSample))
+        try #require(folderSampleArm.contains(clearFilter) && folderSampleArm.contains(selectProject))
+        try #require(!folderSampleArm.contains("open("))
+        try #require(!folderSampleArm.contains("addFailed"), "the arm must stop at the next case")
+        let openingSample = folderSample.replacingOccurrences(of: selectProject, with: selectProject + "\n" + openProject)
+        let openingArm = try #require(registeredFolderArm(in: openingSample))
+        try #require(openingArm.contains("open("), "the open check must detect an arm that also opens a pane")
         let sampleWithoutRegistration = folderSample.replacingOccurrences(of: registeredArm, with: "")
-        try #require(registeredFolderBranches(in: sampleWithoutRegistration) == nil)
+        try #require(registeredFolderArm(in: sampleWithoutRegistration) == nil)
 
         let sheet = try source("ProjectChooserSheet.swift", declaring: "ProjectChooserSheet")
         let body = try #require(S.bracedBody(after: "var body: some View", in: sheet))
         try #require(body.body.contains("workstreamPicker") && body.body.contains("Add Folder"))
-        #expect(sheet.contains(".pickerStyle(.radioGroup)"))
+        #expect(!sheet.contains(".pickerStyle(.radioGroup)"))
         #expect(sheet.contains("projectChooserTargetWorkstreamID"))
         #expect(sheet.contains("workspace.defaultProjectForWorkstreamChooser("))
         #expect(sheet.contains("workspace.canOpenProjectFromWorkstreamChooser("))
         #expect(sheet.contains("workspace.chooserMCPServerChoices("))
         #expect(sheet.contains("workspace.openPaneFromWorkstreamChooser("))
         #expect(sheet.contains("workspace.openAPIChatFromWorkstreamChooser("))
-        #expect(sheet.contains("workspace.openPane(record:"))
-        #expect(sheet.contains("workspace.openAPIChatPane("))
-        let branches = try #require(registeredFolderBranches(in: sheet),
-                                    "Add Folder must branch on targeting inside the registered case")
-        #expect(branches.targeted.contains(selectProject))
-        #expect(branches.untargeted.contains(openProject))
-        #expect(!branches.targeted.contains("open("))
-    }
-
-    private func chooserInheritanceAction(in controls: String) -> (body: String, remainder: String)? {
-        S.bracedBody(after: #"Button("Use Inherited Servers")"#, in: controls)
-    }
-
-    /// V1 chooser wiring. Remove or detach the inheritance button, send a
-    /// different context to its handler, or bypass the edited draft at Open.
-    @Test func targetedChooserRendersInheritanceForItsActualOpenContext() throws {
-        let example = #"Button("Use Inherited Servers") { mcpDraft = sentinel }"#
-        try #require(chooserInheritanceAction(in: example)?.body.contains("mcpDraft = sentinel") == true)
-        try #require(chooserInheritanceAction(in: example.replacingOccurrences(of: "Button(", with: "Text(")) == nil)
-        let sheet = try source("ProjectChooserSheet.swift", declaring: "ProjectChooserSheet")
-        let body = try #require(S.bracedBody(after: "var body: some View", in: sheet)?.body)
-        let controls = try #require(S.bracedBody(after: "var sessionMCPControls: some View", in: sheet)?.body)
-        try #require(body.contains("sessionMCPControls") && controls.contains("SessionMCPServerChecklist("))
-        let visible = try #require(S.bracedBody(after: "var showsSessionMCPServers: Bool", in: sheet)?.body)
-        #expect(compact(visible).contains("isTargetedWorkstreamChooser&&!opensAPIChat&&selectedCLI.carriesConversation"))
-        let reset = try #require(S.bracedBody(after: "func resetMCPDraft()", in: sheet)?.body)
-        let projectPicker = try #require(S.bracedBody(after: "func selectProject(", in: sheet)?.body)
-        let workstreamPicker = try #require(S.bracedBody(after: "func selectWorkstream(", in: sheet)?.body)
-        #expect(projectPicker.contains("resetMCPDraft()") && workstreamPicker.contains("selectProject("))
-        #expect(compact(reset).contains("mcpDraft=workspace.chooserMCPSelectionDraft(projectID:project.id,workstreamID:workstreamID)"))
-        let openButton = try #require(S.bracedBody(after: "func targetedOpenButton(", in: sheet)?.body)
-        let open = try #require(S.bracedBody(after: "func open(project: ProjectRecord,", in: sheet)?.body)
-        #expect(compact(openButton).contains("open(project:project,workstreamID:workstreamID)"))
-        #expect(compact(open).contains("workspace.openPaneFromWorkstreamChooser(projectID:project.id,"))
-        #expect(compact(open).contains("cli:selectedCLI,draft:mcpDraft,inWindow:windowID"))
-
-        let inherit = chooserInheritanceAction(in: controls)
-        #expect(inherit != nil, "The targeted checklist must render the deliberate opt-in")
-        guard let inherit else { return }
-        let action = compact(inherit.body)
-        #expect(action.contains("letproject=currentProject") && action.contains("letworkstreamID=effectiveSelection"))
-        #expect(action.contains("mcpDraft=workspace.chooserMCPInheritedDraft(projectID:project.id,workstreamID:workstreamID)"))
-        let tail = try #require(inherit.remainder.components(separatedBy: #"Button("Use Inherited Servers")"#).last)
-        let modifiers = compact(try #require(tail.components(separatedBy: "if canReloadMCPServers").first))
-        #expect(modifiers.contains(".disabled(mcpCatalogUnavailable||mcpDraft.selection==.inherited)")
-                || modifiers.contains(".disabled(mcpDraft.selection==.inherited||mcpCatalogUnavailable)"))
+        #expect(!sheet.contains("workspace.openPane(record:"))
+        #expect(!sheet.contains("workspace.openAPIChatPane("))
+        let arm = try #require(registeredFolderArm(in: sheet), "Add Folder must handle the registered case")
+        try #require(arm.contains("workspace.registry.refreshBranch(for: record.id)"), "positive control: the registered arm was isolated")
+        let clearAt = arm.range(of: clearFilter)
+        let selectAt = arm.range(of: selectProject)
+        #expect(clearAt != nil)
+        #expect(selectAt != nil)
+        if let clearAt, let selectAt {
+            #expect(clearAt.lowerBound < selectAt.lowerBound, "the filter must be cleared before the new project is selected")
+        }
+        #expect(!arm.contains("open("))
+        #expect(!arm.contains("isTargetedWorkstreamChooser"))
     }
 
     /// V2 wiring. Route the editor through the active selection rather than

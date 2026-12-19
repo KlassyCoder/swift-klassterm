@@ -163,7 +163,8 @@ struct ProjectDisplayOrderTests {
 }
 
 /// Source scans pinning that the views iterate the display order and that
-/// the targeted picker scrolls the selected project into view.
+/// the New Pane sheet's project list scrolls a programmatic selection into
+/// view.
 @Suite("Project display order wiring")
 struct ProjectDisplayOrderWiringScanTests {
     private static let chooserPath = "UI/ProjectChooserSheet.swift"
@@ -202,7 +203,11 @@ struct ProjectDisplayOrderWiringScanTests {
     }
 
     /// Production mutation: a view keeps `ForEach(workspace.registry.projects)`
-    /// (stored order) or drops one of the sorted iterations.
+    /// (stored order) or drops the sorted iteration. In the New Pane sheet
+    /// the body reads the display order once (`let projects = ...`) and the
+    /// list iterates the model's filtered view of it, so iterating
+    /// `projectsInDisplayOrder` directly (which would ignore the filter), or
+    /// dropping the body's single read, also fails.
     @Test func everyProjectListIteratesTheDisplayOrder() throws {
         let chooserSource = try Self.strippedSource(Self.chooserPath)
         try #require(chooserSource.contains("struct ProjectChooserSheet"), "positive control: the chooser source was not read")
@@ -210,31 +215,38 @@ struct ProjectDisplayOrderWiringScanTests {
         try #require(windowSource.contains("struct ProjectsWindowView"), "positive control: the window source was not read")
         let chooser = Self.squeezed(chooserSource)
         let window = Self.squeezed(windowSource)
-        #expect(Self.count(of: Self.sorted, in: chooser) == 2)
+        let chooserBody = try #require(ProjectsWindowScanTests.block(after: "var body: some View", in: chooserSource), "the chooser body could not be isolated")
+        #expect(Self.squeezed(chooserBody.body).contains("letprojects=workspace.registry.projectsInDisplayOrder"))
+        #expect(Self.count(of: "ForEach(model.visibleProjects(projects))", in: chooser) == 1)
+        #expect(Self.count(of: Self.sorted, in: chooser) == 0)
         #expect(Self.storedOrderReads(in: chooser) == 0)
         #expect(Self.count(of: Self.sorted, in: window) == 1)
         #expect(Self.storedOrderReads(in: window) == 0)
     }
 
     /// Production mutation: the `ScrollViewReader` / `.onChange ... scrollTo`
-    /// block is removed, keyed on other state, loses `initial: true`, has
-    /// `.tag` before `.id`, or gains a `DispatchQueue` / `Task` hop.
-    @Test func targetedPickerScrollsTheSelectedProjectOnWorkstreamChange() throws {
+    /// block in `projectList` is removed, keyed on the selection (so a click
+    /// scrolls) or on the workstream instead of `model.scrollRequest`, loses
+    /// `initial: true`, tags rows with `Optional(...)` (a `List` selection
+    /// takes the non-optional id), or gains a `DispatchQueue` / `Task` hop.
+    @Test func projectListScrollsTheSelectionOnProgrammaticChange() throws {
         let source = try Self.strippedSource(Self.chooserPath)
         try #require(source.contains("struct ProjectChooserSheet"), "positive control: the chooser source was not read")
-        let picker = try #require(ProjectsWindowScanTests.block(after: "func projectPicker(", in: source), "the projectPicker body could not be isolated")
-        let body = Self.squeezed(picker.body)
-        try #require(!body.isEmpty, "premise: the projectPicker body is empty")
+        #expect(source.contains("func projectList("))
+        let list = try #require(ProjectsWindowScanTests.block(after: "func projectList(", in: source), "the projectList body could not be isolated")
+        let body = Self.squeezed(list.body)
+        try #require(!body.isEmpty, "premise: the projectList body is empty")
         #expect(body.contains("ScrollViewReader{proxyin"))
-        #expect(body.contains(".id(project.id).tag(Optional(project.id))"))
-        #expect(body.contains(".onChange(of:selectedWorkstreamID,initial:true)"))
-        #expect(body.contains("guardletprojectID=currentProject?.idelse{return}"))
+        #expect(body.contains(".tag(project.id)"))
+        #expect(!body.contains(".tag(Optional("))
+        #expect(body.contains(".onChange(of:model.scrollRequest,initial:true)"))
+        #expect(body.contains("guardletprojectID=model.selection?.projectIDelse{return}"))
         #expect(body.contains("proxy.scrollTo(projectID,anchor:.center)"))
+        #expect(!body.contains(".onChange(of:model.selection"))
         #expect(!body.contains("DispatchQueue"))
         #expect(!body.contains("Task"))
-        // Positive controls: the radio group spellings are kept.
-        #expect(body.contains(".pickerStyle(.radioGroup)"))
-        #expect(body.contains(".accessibilityLabel(\"Project\")"))
+        // The list carries its accessible name (plan step 4, item 5).
+        #expect(body.contains(".accessibilityLabel(\"Projects\")"))
     }
 
     /// Guards the matcher itself, not production: trailing junk after the

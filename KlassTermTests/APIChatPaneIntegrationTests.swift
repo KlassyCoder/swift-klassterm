@@ -246,9 +246,11 @@ struct APIChatPaneIntegrationTests {
         #expect(workstreams.apiChatPanes[session.id]?.model != "  model  ")
     }
 
-    /// Amendment 9 A9-R4/A9-R16 chooser liveness wiring. Production edit that
-    /// makes this fail: leave either Add Folder or row Open enabled, let row
-    /// Open bypass the predicate, or let Add Folder bypass its tested helper.
+    /// Amendment 9 A9-R4/A9-R16 chooser liveness wiring, rewritten for the
+    /// New Pane sheet's single footer Open (plan section 7.2). Production
+    /// edit that makes this fail: leave either Add Folder (footer or empty
+    /// state) or the footer Open enabled, let `canOpen(projects:)` skip the
+    /// predicate, or let Add Folder bypass its tested helper.
     @Test func chooserRoutesEveryChatOpenActionThroughWorkspacePrecondition() throws {
         let source = LaunchWiringSourceScanTests.strippingComments(
             try Self.productionSource("UI/ProjectChooserSheet.swift")
@@ -257,8 +259,15 @@ struct APIChatPaneIntegrationTests {
         for suffix in Self.suffixes(after: "Button(\"Add Folder…\", action: addFolder)", in: source) {
             #expect(String(suffix.prefix(180)).contains(".disabled(!canOpenSelectedPane)"))
         }
-        let rowButton = try #require(Self.region(from: "Button(\"Open\")", to: "private func open", in: source))
-        #expect(rowButton.contains(".disabled(!canOpenSelectedPane)"))
+        let openButtons = Self.suffixes(after: "Button(\"Open\")", in: source)
+        try #require(!openButtons.isEmpty, "the sheet has no Open button")
+        for suffix in openButtons {
+            let chain = String(suffix.prefix(240)).components(separatedBy: .whitespacesAndNewlines).joined()
+            #expect(chain.contains(".disabled(!canOpen(projects:projects))"))
+        }
+        let canOpen = try #require(Self.region(from: "func canOpen(projects:", to: "private ", in: source),
+                                   "the sheet has no canOpen(projects:)")
+        #expect(canOpen.contains("canOpenSelectedPane"))
         let predicate = try #require(Self.region(from: "private var canOpenSelectedPane", to: "private var ", in: source))
         #expect(predicate.contains("workspace.canOpenAPIChatPane("))
         let openAction = try #require(Self.region(from: "private func open(project:", to: "private func ", in: source))

@@ -344,8 +344,10 @@ struct APIChatUICompletionTests {
 
     /// Amendment 9 A9-R15 through R18 production reachability. Production
     /// edit that makes this fail: shadow helper eligibility before its call,
-    /// omit target identity from either eligibility or registered Open, route
-    /// failure through registered work, or bypass the helper entirely.
+    /// omit target identity from eligibility, or open a pane from the
+    /// registered arm (Add Folder selects the new project on both paths and
+    /// never opens, Amendment 1 section 4), route failure through
+    /// registered work, or bypass the helper entirely.
     @Test func realAddFolderRoutesPickerAndRegistrationThroughPreparationHelper() throws {
         let source = LaunchWiringSourceScanTests.strippingComments(
             try Self.source("UI/ProjectChooserSheet.swift")
@@ -374,7 +376,9 @@ struct APIChatUICompletionTests {
             in: body
         ))
         #expect(registered.contains("workspace.registry.refreshBranch(for: record.id)"))
-        #expect(registered.contains("open(project: record, workstreamID: targetWorkstreamID)"))
+        #expect(registered.contains("model.clearFilter()"))
+        #expect(registered.contains("selectProject(selectedProjectID: record.id)"))
+        #expect(!registered.contains("open(project:"))
         let failureStart = try #require(body.range(of: "case .addFailed(let error, let path):"))
         let failure = String(body[failureStart.lowerBound...])
         #expect(failure.contains("addFolderError = Self.message(for: error, path: path)"))
