@@ -191,4 +191,9 @@ nonisolated enum PeerMessageText {
     /// content. The bodies travel in that turn's `UserPromptSubmit`
     /// `additionalContext`, never the PTY (SP-2).
     static let releaseNudge = "KlassTerm: peer messages are waiting; they are attached to this prompt as untrusted peer content."
+
+    /// Codex New Thread Adoption, Amendment 1 D8, test-first stub (increment
+    /// I0): the rail's waiting-badge reason while a native pickup hold is
+    /// overdue. The implementation replaces this sentinel with the D8 text.
+    static let codexPickupUnconfirmed = "STUB"
 }

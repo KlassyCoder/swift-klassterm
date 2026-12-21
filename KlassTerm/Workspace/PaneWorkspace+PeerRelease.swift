@@ -672,6 +672,9 @@ extension PaneWorkspace {
         case .codex:
             guard !codexPeerQueueIsQuitting, codexPeerQueueFlights[paneID] == nil,
                   let liveRequest = session.codexPeerQueueRequest() else { return }
+            // Amendment 1 Step 7 position (D7). Inert while the hold is a
+            // stub; the implementation adds the one-time refusal log.
+            guard codexPickupHold(paneID: paneID) == nil else { return }
             let request = CodexPeerQueueRequest(paneID: liveRequest.paneID, generation: liveRequest.generation,
                 threadID: liveRequest.threadID, context: liveRequest.context, wakeReason: scheduled.wakeReason)
             let flightID = UUID()
@@ -746,6 +749,20 @@ extension PaneWorkspace {
     /// that needs the workspace's reaction stays red.
     func codexConversationDidChange(paneID: PaneID, from previousThreadID: UUID) {
         self.codexQueuedNudges[paneID] = nil
+    }
+
+    /// Codex New Thread Adoption, Amendment 1 D7, test-first stub (increment
+    /// I0): the pane's live pickup hold. The stub never reports one, so no
+    /// native wake is ever held and every `CodexPeerPickupHoldTests` row that
+    /// needs the hold stays red.
+    func codexPickupHold(paneID: PaneID) -> CodexQueuedNudge? {
+        nil
+    }
+
+    /// Codex New Thread Adoption, Amendment 1 D8, test-first stub (increment
+    /// I0): the overdue-hold notice for the rail. The stub never reports one.
+    func codexPickupNotice(paneID: PaneID, at now: Date) -> String? {
+        nil
     }
 
     /// Retirement cancels the leaf Task but retains ownership until it settles.
