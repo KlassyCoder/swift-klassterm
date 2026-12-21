@@ -88,7 +88,11 @@ struct AutoDeliverRetryIsolationTests {
     /// Arm 1: a letter, the wake clock at `k + 3`, so the replacement sleeps
     /// 7 s. Arm 2: the clock at `k - 100`, so 110 s, unclamped. Arm 3: a
     /// `.working` refusal leaves no schedule and makes no native call. Green
-    /// before implementation by design.
+    /// before implementation by design. The turn is stamped on the fixture
+    /// clock (1,000 s ahead of real time), because the wake reads attention
+    /// at that clock and a real-time stamp would be past the 900 s working
+    /// staleness there. The runner never holds, so a wrongly opened gate
+    /// fails on `runner.requests` instead of hanging.
     ///
     /// Production edit that makes this fail: drop the `cli == .claude`
     /// check in the retry helper (arm 3 leaves a schedule); clamp the shared
@@ -98,11 +102,17 @@ struct AutoDeliverRetryIsolationTests {
         let fixture = try await F.make(cli: .codex)
         defer { fixture.stop() }
         let session = fixture.session
+        // Never hold a native dispatch: if the gate wrongly opens, the runner
+        // returns at once and `runner.requests` records it, instead of the
+        // awaited flight blocking forever on a held runner.
+        fixture.runner.holdFirst = false
         fixture.workspace.setAutoDeliverPeerMessages(paneID: session.id, enabled: true)
         try #require(fixture.workspace.autoDeliverPeerMessages(paneID: session.id), "premise: peer auto-deliver is on")
         if arm == "working" {
-            session.applyHookEvent(HookEvent(hookEventName: "UserPromptSubmit", promptID: "native-turn"))
-            try #require(session.attention == .working, "premise: the Codex turn is running")
+            // Stamped on the fixture clock, which runs 1,000 s ahead of real
+            // time: a real-time stamp would read stale (900 s) at the wake.
+            session.applyHookEvent(HookEvent(hookEventName: "UserPromptSubmit", promptID: "native-turn"), at: fixture.clock.now)
+            try #require(session.attention(at: fixture.clock.now) == .working, "premise: the Codex turn is running at the wake clock")
         }
         _ = try fixture.base.queue(from: fixture.base.alice, to: session, body: "codex peer")
         let wake = try #require(live(fixture), "premise: the send scheduled a peer wake")
@@ -115,6 +125,7 @@ struct AutoDeliverRetryIsolationTests {
             let k = try #require(session.lastKeystrokeAt, "premise: the letter was stamped")
             fixture.clock.now = k.addingTimeInterval(arm == "quietAhead" ? 3 : -100)
         } else {
+            try #require(session.attention(at: fixture.clock.now) == .working, "premise: still working at the wake clock")
             try #require(fixture.workspace.peerReleaseGate(paneID: session.id) == .closed(.working), "premise: working is the block")
         }
         fixture.sleeper.release(entry)
