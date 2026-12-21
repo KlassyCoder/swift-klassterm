@@ -51,6 +51,7 @@ struct ConsoleRootView: View {
     /// at once.
     @State private var isAttentionPopoverPresented = false
     @State private var codexAutoCompactionEditor: CodexAutoCompactionEditorModel?
+    @State private var claudeAutoCompactionEditor: ClaudeAutoCompactionEditorModel?
     @State private var sessionMCPEditor: SessionMCPEditorRoute?
     @State private var promptEditor: PromptEditorRoute?
 
@@ -120,6 +121,17 @@ struct ConsoleRootView: View {
                         }
                     case .failure(let error):
                         workspace.setCodexAutoCompactionEditorNotice(inWindow: windowID, to: error.editorMessage)
+                    }
+                },
+                onSetClaudeAutoCompaction: { paneID in
+                    switch workspace.beginClaudeAutoCompactionEdit(paneID: paneID, inWindow: windowID) {
+                    case .success(let target):
+                        claudeAutoCompactionEditor = ClaudeAutoCompactionEditorModel(target: target) { [weak workspace] windowTokens in
+                            guard let workspace else { return .failure(.paneGone) }
+                            return workspace.applyClaudeAutoCompaction(target, windowTokens: windowTokens)
+                        }
+                    case .failure(let error):
+                        workspace.setClaudeAutoCompactionEditorNotice(inWindow: windowID, to: error.editorMessage)
                     }
                 },
                 onEditSessionMCPServers: { paneID in
@@ -418,6 +430,11 @@ struct ConsoleRootView: View {
             focusToken += 1
         }) { model in
             CodexAutoCompactionEditorSheet(model: model)
+        }
+        .sheet(item: $claudeAutoCompactionEditor, onDismiss: {
+            focusToken += 1
+        }) { model in
+            ClaudeAutoCompactionEditorSheet(model: model)
         }
         .sheet(item: $sessionMCPEditor, onDismiss: {
             focusToken += 1
