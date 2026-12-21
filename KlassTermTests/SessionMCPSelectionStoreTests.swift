@@ -71,6 +71,14 @@ struct SessionMCPSelectionStoreTests {
         }
     }
 
+    /// The identifiers the app's migrator registers after `identifier`, so a
+    /// full-migrate assertion can name v19 without pinning it as the newest.
+    private func migrationsRegistered(after identifier: String) throws -> Set<String> {
+        let registered = KlassTermSchema.migrator(legacyRegistryURL: nil, importWarning: LegacyImportWarningBox()).migrations
+        let index = try #require(registered.firstIndex(of: identifier), "premise: \(identifier) is registered")
+        return Set(registered[registered.index(after: index)...])
+    }
+
     private func rawPanes(_ queue: DatabaseQueue) throws -> [Row] {
         try queue.read { db in try Row.fetchAll(db, sql: "SELECT * FROM pane ORDER BY id") }
     }
@@ -173,6 +181,8 @@ struct SessionMCPSelectionStoreTests {
 
     /// A1. Skip the v19 backfill, widen its raw kind or CLI filter, overwrite
     /// explicit links, or rerun it on open after the user selects inheritance.
+    /// The applied-migration sets redden if v19 is unregistered or not
+    /// recorded, or if any migration registered after it fails to apply.
     @Test(arguments: [false, true])
     func v19BackfillsOnlyUnmarkedV18AgentPanes(restoredCopy: Bool) throws {
         let sourceURL = makeDatabaseURL()
@@ -219,6 +229,7 @@ struct SessionMCPSelectionStoreTests {
         let before = try rawPanes(legacy)
         let applied = try appliedMigrations(legacy)
         try #require(applied.contains(Self.selectionMigration) && !applied.contains(Self.defaultMigration))
+        let fullyMigrated = try applied.union([Self.defaultMigration]).union(migrationsRegistered(after: Self.defaultMigration))
         try #require(before.count == 8)
         let storedKinds: [String] = before.map { $0["kind"] }
         let storedCLIs: [String] = before.map { $0["cli"] }
@@ -243,7 +254,7 @@ struct SessionMCPSelectionStoreTests {
         #expect(try linkedServers(upgraded.queue, paneID: empty.id).isEmpty)
         #expect(try rawPanes(upgraded.queue) == before)
         #expect(try upgraded.queue.read { db in try APIChatPaneRecord.fetchOne(db, key: chat.id) } == chatRecord)
-        #expect(try appliedMigrations(upgraded.queue) == applied.union([Self.defaultMigration]))
+        #expect(try appliedMigrations(upgraded.queue) == fullyMigrated)
 
         // Only exercise reopening after observing a successful conversion.
         // The registration-only checkpoint must report the missing markers.
@@ -254,11 +265,13 @@ struct SessionMCPSelectionStoreTests {
         #expect(try GRDBWorkstreamStore(queue: reopened.queue).readMCPSelection(paneID: claude.id) == .inherited)
         #expect(try linkedServers(reopened.queue, paneID: customized.id) == expectedLinks)
         #expect(try rawPanes(reopened.queue) == before)
-        #expect(try appliedMigrations(reopened.queue) == applied.union([Self.defaultMigration]))
+        #expect(try appliedMigrations(reopened.queue) == fullyMigrated)
     }
 
     /// A2. Commit the first v19 marker outside the migration transaction or
     /// swallow the second insert's failure and mark the migration applied.
+    /// The retry's applied-migration set reddens if v19 is not recorded on
+    /// retry or a migration registered after it fails to apply.
     @Test func v19MarkerFailureRollsBackBothPanesAndCanRetry() throws {
         let queue = try makeV18Database(makeDatabaseURL())
         let store = GRDBWorkstreamStore(queue: queue)
@@ -304,7 +317,7 @@ struct SessionMCPSelectionStoreTests {
         try queue.write { db in try db.execute(sql: "DROP TRIGGER refuse_second_v19_marker") }
         try migrator.migrate(queue)
         #expect(try markers(queue) == markerBefore.union([raw(claude.id.rawValue), raw(codex.id.rawValue)]))
-        #expect(try appliedMigrations(queue) == applied.union([Self.defaultMigration]))
+        #expect(try appliedMigrations(queue) == applied.union([Self.defaultMigration]).union(migrationsRegistered(after: Self.defaultMigration)))
         #expect(try rawPanes(queue) == paneRows)
     }
 
