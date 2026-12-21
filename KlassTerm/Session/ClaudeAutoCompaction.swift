@@ -1,8 +1,5 @@
 import Foundation
 
-// I1 STUB (Claude auto-compaction plan, Step 1). Every body below returns a
-// sentinel no correct implementation produces; increment I2 replaces them.
-
 /// Typed failures shared by persistence, launch validation and the editor.
 nonisolated enum ClaudeAutoCompactionError: Error, Equatable, Sendable {
     case invalidInput, outOfRange, paneGone, unsupportedPane
@@ -15,19 +12,32 @@ nonisolated enum ClaudeAutoCompactionPolicy {
     static var windowRange: ClosedRange<Int64> { minimumWindowTokens...maximumWindowTokens }
     static let windowEnvironmentName = "CLAUDE_CODE_AUTO_COMPACT_WINDOW"
 
-    /// STUB: parse never yields `.persistenceFailed` once implemented.
+    /// Decimal digits only after trimming, so Claude's thousands shorthand and
+    /// its tolerance of trailing junk can never come from user text.
     static func parse(_ text: String) -> Result<Int64, ClaudeAutoCompactionError> {
-        .failure(.persistenceFailed)
+        let decimal = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !decimal.isEmpty,
+              decimal.utf8.allSatisfy({ $0 >= 48 && $0 <= 57 }) else {
+            return .failure(.invalidInput)
+        }
+        guard let value = Int64(decimal), windowRange.contains(value) else {
+            return .failure(.outOfRange)
+        }
+        return .success(value)
     }
 
-    /// STUB: `"STUB"` is never a valid Claude argument.
+    /// Emits KlassTerm's own canonical decimal, never the user's text.
     static func arguments(windowTokens: Int64?) throws -> [String] {
-        ["STUB"]
+        guard let windowTokens else { return [] }
+        guard windowRange.contains(windowTokens) else { throw ClaudeAutoCompactionError.outOfRange }
+        return ["--autocompact", String(windowTokens)]
     }
 
-    /// STUB: appends an entry no correct filter adds.
+    /// With an override the flag must win, so drop exactly the one inherited
+    /// variable that would beat it; everything else keeps its order.
     static func childUserVariables(_ entries: [EnvironmentEntry], windowTokens: Int64?) -> [EnvironmentEntry] {
-        entries + [EnvironmentEntry("STUB", "STUB")]
+        guard windowTokens != nil else { return entries }
+        return entries.filter { $0.name != windowEnvironmentName }
     }
 }
 
