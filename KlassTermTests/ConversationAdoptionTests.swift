@@ -611,22 +611,29 @@ struct ConversationAdoptionTests {
 
     // MARK: - Rows N20/N21/N22
 
-    /// **Row N20, SP-N3's `.claude` gate.** A Codex pane that learned its id
-    /// A at startup receives main-session `SessionStart resume` and `clear`
-    /// events for B, and a `Stop` for B: nothing is adopted, persisted or
-    /// held. Control: a Claude pane given the same resume adopts it.
+    /// **Row N20, rewritten 2026-12-21 (Codex New Thread Adoption rows
+    /// CA4r and CA18; it used to be `codexNeverAdopts`).** Codex no longer
+    /// never adopts: a Codex TUI switches conversations in process. A Codex
+    /// pane that learned A at startup (first sight, which confirms the
+    /// generation) adopts a main-session `SessionStart resume` for B, and
+    /// then a `clear` for C directly, with no pending `/clear` hold: Claude's
+    /// hold-until-`Stop` rule (`pendingClearSessionID`) never applies to a
+    /// Codex pane. Control: a Claude pane given the same `clear` holds it
+    /// pending and persists nothing, so the two CLIs' rules stay separate.
     ///
-    /// **Why this test and not the existing AT10.** Amendment 1 section 5
-    /// names `AttentionCenterTests.aDisagreeingSessionIDOnResumeIsIgnoredRatherThanWrittenOverTheStoredOne`
-    /// as SP-N3's discriminator for the gate. Its events carry no `cwd`, so
-    /// they fail the main-session test first and stay inert with the gate
-    /// dropped. Every event here carries the pane folder's `cwd`.
+    /// Every event carries the pane folder's canonical `cwd`, so the
+    /// main-session predicate admits it.
     ///
-    /// Production edit that makes this fail: drop the `.claude` gate.
-    @Test func codexNeverAdopts() throws {
+    /// Production edit that makes this fail: never call
+    /// `applyCodexConversationAdoption` from `route`; drop its `.codex`
+    /// gate in favour of routing Codex events into
+    /// `ClaudeConversationAdoption.decide` (a Codex `clear` would then be
+    /// held pending, not adopted); or refuse a confirmed `resume`.
+    @Test func codexAdoptsAConfirmedInTUIResumeAndNeverHoldsAPendingClear() throws {
         let folder = try makeFolder()
         let a = try Self.uuid(Self.e)
         let b = try Self.uuid(Self.d)
+        let c = try Self.uuid(Self.w)
         let log = PersistLog()
         let (codex, _) = try makeRunningPane(folder, stored: nil, cli: .codex, log: log)
         let center = makeCenter([codex])
@@ -636,19 +643,21 @@ struct ConversationAdoptionTests {
         try #require(log.persisted == [a], "premise: exactly the startup id was persisted")
 
         center.route(token: token, event: sessionStart(b, source: "resume", cwd: folder.cwd))
-        center.route(token: token, event: sessionStart(b, source: "clear", cwd: folder.cwd))
-        center.route(token: token, event: event("Stop", b, cwd: folder.cwd, promptID: "t1"))
+        #expect(codex.claudeSessionID == b)
+        #expect(log.persisted == [a, b])
 
-        #expect(codex.claudeSessionID == a)
-        #expect(log.persisted == [a])
-        #expect(codex.pendingClearSessionID == nil)
+        center.route(token: token, event: sessionStart(c, source: "clear", cwd: folder.cwd))
+        #expect(codex.claudeSessionID == c, "a Codex clear is adopted at its SessionStart")
+        #expect(codex.pendingClearSessionID == nil, "a Codex pane never holds a pending clear")
+        #expect(log.persisted == [a, b, c])
 
         let claudeLog = PersistLog()
         let (claude, _) = try makeRunningPane(folder, stored: try Self.uuid(Self.c2), log: claudeLog)
         let claudeCenter = makeCenter([claude])
         let claudeToken = register(claude, in: claudeCenter)
-        claudeCenter.route(token: claudeToken, event: sessionStart(b, source: "resume", cwd: folder.cwd))
-        #expect(claudeLog.persisted == [b], "positive control: a Claude pane adopts the same resume")
+        claudeCenter.route(token: claudeToken, event: sessionStart(c, source: "clear", cwd: folder.cwd))
+        #expect(claude.pendingClearSessionID == c, "control: a Claude pane holds the same clear pending")
+        #expect(claudeLog.attempts.isEmpty, "control: a Claude clear persists nothing before its Stop")
     }
 
     /// **Row N21.** `/compact` keeps the id: a main-session `SessionStart

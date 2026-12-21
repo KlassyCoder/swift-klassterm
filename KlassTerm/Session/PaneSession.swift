@@ -337,6 +337,29 @@ final class PaneSession: ChildProcessPortDelegate, Identifiable {
         return true
     }
 
+    // MARK: - Codex conversation adoption (Codex New Thread Adoption)
+
+    /// Test-first stub (increment I0): declared, never set. Becomes `true`
+    /// once this generation has seen its own stored id (or minted it at
+    /// first sight); reset at every spawn attempt.
+    private(set) var codexStoredIDConfirmedThisGeneration = false
+
+    /// Test-first stub (increment I0): declared, never set. An adoption id
+    /// whose persist was refused, retried on later main-session events.
+    private(set) var pendingCodexAdoptionID: UUID?
+
+    /// Test-first stub (increment I0): declared, never called. Called with
+    /// `(pane id, previous conversation id)` after a Codex adoption persisted.
+    var onCodexConversationAdopted: ((PaneID, UUID) -> Void)?
+
+    /// Test-first stub (increment I0): no effects, returns a sentinel no
+    /// correct implementation produces, and is not yet called from
+    /// `AttentionCenter.route`.
+    @discardableResult
+    func applyCodexConversationAdoption(for event: HookEvent, isMainSession: Bool) -> CodexConversationAdoption.Decision {
+        .ignore("STUB")
+    }
+
     /// Applies a freshly read title, subject to two guards (Amendment 1
     /// section 3.1): for a `.claude` pane, `source` must equal the CURRENT
     /// `mainSessionTranscriptPath` - a read for a source that is no longer
