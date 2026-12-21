@@ -51,7 +51,7 @@ nonisolated enum PeerReleaseBlock: Equatable, Sendable, CaseIterable {
         case .noCompletedTurn:
             return "Deliver becomes available after this pane finishes a turn. It may still be showing a startup or trust prompt."
         case .possibleDraft:
-            return "Manual delivery is paused because KlassTerm detected typing since the last prompt."
+            return "Delivery is paused because this pane may have unsent typing. Submit a prompt there to resume delivery."
         }
     }
 }
