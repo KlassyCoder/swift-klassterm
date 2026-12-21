@@ -2178,7 +2178,15 @@ final class PaneSession: ChildProcessPortDelegate, Identifiable {
         let now = Date()
         lastKeystrokeAt = now
         keystrokeCount &+= 1
-        if ComposerKeystroke.isDraft(slice, cli: cli) { draftKeystrokeAt = now }
+        if ComposerKeystroke.isDraft(slice, cli: cli) {
+            draftKeystrokeAt = now
+        } else if cli == .claude {
+            // Only a Claude pane exempts any key, so reaching here means a
+            // lone Return or Shift-Tab. Kind only, never the bytes: this
+            // shows which encodings Claude Code actually sends.
+            let kind = ComposerKeystroke.classify(slice)
+            Log.attention.debug("PaneSession: non-draft keystroke kind \(String(describing: kind), privacy: .public) pane \(id.rawValue.uuidString, privacy: .public)")
+        }
         port.send(data: slice)
     }
 

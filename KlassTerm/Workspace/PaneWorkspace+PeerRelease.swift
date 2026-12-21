@@ -486,10 +486,10 @@ extension PaneWorkspace {
     }
 
     /// RG5: `unsentNudge` clears itself once a draft keystroke (not a lone
-    /// Return or Shift-Tab) lands after the flag was set - computed here rather than event-driven, so a read
-    /// (release, the gate, a log row) always answers correctly without
-    /// needing its own clearing call. Amendment 2 (F12): a mark from a
-    /// previous generation reads as absent.
+    /// Return or Shift-Tab) lands after the flag was set - computed here
+    /// rather than event-driven, so a read (release, the gate, a log row)
+    /// always answers correctly without needing its own clearing call.
+    /// Amendment 2 (F12): a mark from a previous generation reads as absent.
     private func isNudgeUnsent(_ paneID: PaneID, session: PaneSession) -> Bool {
         guard let stamp = self.unsentNudgeSetAt[paneID], stamp.generation == session.generation else { return false }
         if let keystroke = session.draftKeystrokeAt, keystroke > stamp.at { return false }
