@@ -406,7 +406,6 @@ final class PaneSession: ChildProcessPortDelegate, Identifiable {
 
     /// Read live before each Claude launch. A failed read refuses the spawn;
     /// an unwired directly constructed session uses Claude's default.
-    /// I1 STUB: declared only; `attemptSpawn` does not read it yet.
     var onNeedsClaudeAutoCompactionWindowTokens: (() throws -> Int64?)?
 
     /// The wall-clock time of this session's most recent SUCCESSFUL spawn
@@ -1630,7 +1629,7 @@ final class PaneSession: ChildProcessPortDelegate, Identifiable {
                 claudeWindowTokens = windowTokens
             } catch {
                 wantsFreshSession = false
-                state = .preflightFailed(reason: "Could not read or validate this pane's auto-compaction setting. Reopen Set Auto-Compaction Threshold to save a valid window or use Claude Default, then Restart.")
+                state = .preflightFailed(reason: ClaudeAutoCompactionPolicy.spawnRefusalReason(for: error))
                 return
             }
         }

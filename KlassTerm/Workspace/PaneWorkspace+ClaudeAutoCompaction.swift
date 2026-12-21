@@ -12,7 +12,17 @@ extension PaneWorkspace {
     ) -> Result<ClaudeAutoCompactionEditTarget, ClaudeAutoCompactionError> {
         do {
             let (pane, record) = try claudeAutoCompactionTarget(paneID: paneID, inWindow: windowID)
-            let windowTokens = try claudeAutoCompactionStore.readOverride(paneID: paneID)
+            // An invalid stored cell opens a flagged target so it can be repaired.
+            let windowTokens: Int64?
+            let invalidLiteral: String?
+            switch try claudeAutoCompactionStore.readStoredSetting(paneID: paneID) {
+            case .none:
+                (windowTokens, invalidLiteral) = (nil, nil)
+            case .valid(let value):
+                (windowTokens, invalidLiteral) = (value, nil)
+            case .invalid(let literal):
+                (windowTokens, invalidLiteral) = (nil, literal)
+            }
             return .success(ClaudeAutoCompactionEditTarget(
                 id: UUID(),
                 paneID: paneID,
@@ -20,7 +30,8 @@ extension PaneWorkspace {
                 generation: pane.generation,
                 sessionID: record.claudeSessionId,
                 originalWindowTokens: windowTokens,
-                displayName: record.displayName
+                displayName: record.displayName,
+                invalidStoredLiteral: invalidLiteral
             ))
         } catch let error as ClaudeAutoCompactionError {
             return .failure(error)
@@ -64,12 +75,21 @@ extension PaneWorkspace {
             // The transaction compares both durable identities. Keep validation,
             // persistence and the existing restart request synchronous, so no
             // feature-owned task can revive a pane after a later close or stop.
-            try claudeAutoCompactionStore.setOverride(
-                paneID: target.paneID,
-                windowTokens: windowTokens,
-                expectedWindowTokens: target.originalWindowTokens,
-                expectedSessionID: target.sessionID
-            )
+            if let literal = target.invalidStoredLiteral {
+                try claudeAutoCompactionStore.replaceInvalidOverride(
+                    paneID: target.paneID,
+                    windowTokens: windowTokens,
+                    expectedStoredLiteral: literal,
+                    expectedSessionID: target.sessionID
+                )
+            } else {
+                try claudeAutoCompactionStore.setOverride(
+                    paneID: target.paneID,
+                    windowTokens: windowTokens,
+                    expectedWindowTokens: target.originalWindowTokens,
+                    expectedSessionID: target.sessionID
+                )
+            }
 
             let notice: String?
             switch outcome {

@@ -30,6 +30,8 @@ struct ClaudeAutoCompactionEditorSheet: View {
                 .font(.callout)
             Text("While this override is set, a CLAUDE_CODE_AUTO_COMPACT_WINDOW variable from KlassTerm's Environment settings is not passed to this pane. The same variable set in Claude Code's own settings still takes precedence, and the window has no effect when Claude Code's auto-compact is turned off. Requires Claude Code 2.1.221 or later.")
                 .font(.callout)
+            Text("CLAUDE_AUTOCOMPACT_PCT_OVERRIDE, set in KlassTerm's Environment settings or in Claude Code's own settings, still applies and can make Claude Code compact earlier inside this window, even below 100000 tokens.")
+                .font(.callout)
             if let error = model.error {
                 Text(error.editorMessage)
                     .foregroundStyle(.red)

@@ -52,7 +52,6 @@ final class PaneWorkspace {
     /// Per-pane settings, read live for each Codex spawn.
     let codexAutoCompactionStore: any CodexAutoCompactionStore
     /// Per-pane settings, read live for each Claude spawn.
-    /// I1 STUB: stored and selected, not yet wired in `wire(_:)`.
     let claudeAutoCompactionStore: any ClaudeAutoCompactionStore
     @ObservationIgnored let sessionMCPRestartPreference: SessionMCPRestartPreference?
 

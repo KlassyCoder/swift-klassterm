@@ -19,6 +19,11 @@ final class ClaudeAutoCompactionEditorModel: Identifiable {
         self.target = target
         self.tokenText = target.originalWindowTokens.map { String($0) } ?? ""
         self.apply = apply
+        // A flagged target opens empty with the repair message already shown.
+        if target.invalidStoredLiteral != nil {
+            self.tokenText = ""
+            self.error = .invalidStoredValue
+        }
     }
 
     func save() -> Bool {
@@ -65,7 +70,7 @@ extension ClaudeAutoCompactionError {
         case .persistenceFailed:
             return "The auto-compaction setting could not be saved. Try again."
         case .invalidStoredValue:
-            return "The saved auto-compaction setting could not be read. Reopen the editor after the stored setting is repaired."
+            return "The saved auto-compaction window is not valid. Enter a window from 100000 through 1000000 tokens and choose Save & Restart, or choose Use Claude Default to remove it."
         }
     }
 }
