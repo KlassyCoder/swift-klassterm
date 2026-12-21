@@ -1563,6 +1563,10 @@ final class PaneWorkspace {
             guard let self else { throw CodexAutoCompactionError.persistenceFailed }
             return try self.codexAutoCompactionStore.readOverride(paneID: paneID)
         }
+        session.onNeedsClaudeAutoCompactionWindowTokens = { [weak self, paneID = session.id] in
+            guard let self else { throw ClaudeAutoCompactionError.persistenceFailed }
+            return try self.claudeAutoCompactionStore.readOverride(paneID: paneID)
+        }
         // MCP Server Definitions (plan section 5.10, property SP-M16): the
         // pane's scope is read LIVE at spawn time through this `weak
         // session` capture - same reasoning as `onNeedsUserEnvironment`

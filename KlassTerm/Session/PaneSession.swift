@@ -1619,6 +1619,22 @@ final class PaneSession: ChildProcessPortDelegate, Identifiable {
             }
         }
 
+        // Same ordering as Codex: read before the fresh clear and the mint.
+        // An unwired callback means no override; a throw refuses the launch.
+        var claudeAutoCompactionArguments: [String] = []
+        var claudeWindowTokens: Int64?
+        if cli == .claude {
+            do {
+                let windowTokens = try onNeedsClaudeAutoCompactionWindowTokens?()
+                claudeAutoCompactionArguments = try ClaudeAutoCompactionPolicy.arguments(windowTokens: windowTokens)
+                claudeWindowTokens = windowTokens
+            } catch {
+                wantsFreshSession = false
+                state = .preflightFailed(reason: "Could not read or validate this pane's auto-compaction setting. Reopen Set Auto-Compaction Threshold to save a valid window or use Claude Default, then Restart.")
+                return
+            }
+        }
+
         // Pane Actions slice 4, rows V13-V15, property SP-V5: consulted
         // after preflight and BEFORE anything is minted, written or
         // started - a refused read must leave this pane exactly as it was
@@ -1903,7 +1919,7 @@ final class PaneSession: ChildProcessPortDelegate, Identifiable {
             paneID: id,
             executableDirectory: executableDirectory,
             shellPath: cli == .shell ? executablePath : nil,
-            userVariables: userVariables,
+            userVariables: ClaudeAutoCompactionPolicy.childUserVariables(userVariables, windowTokens: claudeWindowTokens),
             mcpSecretEntries: mcpSecretEntries
         )
         // SP-M8: the MCP element sits between the hook flags and the plan's
@@ -1925,8 +1941,10 @@ final class PaneSession: ChildProcessPortDelegate, Identifiable {
             // config file (M1). `klassterm` is reserved as a user server name
             // (`MCPServerValidation.reservedServerName`), so the two never
             // collide. The optional Codex isolation/compaction segment follows
-            // messaging, so every `-c` pair still precedes `resume` (F12).
-            arguments: hookArguments + mcpServerArguments + messagingArguments + codexAutoCompactionArguments + plan.arguments,
+            // messaging, so every `-c` pair still precedes `resume` (F12). The Claude
+            // `--autocompact <n>` pair follows the last `--mcp-config <path>` and
+            // starts with `--`, so M1 holds.
+            arguments: hookArguments + mcpServerArguments + messagingArguments + codexAutoCompactionArguments + claudeAutoCompactionArguments + plan.arguments,
             environment: environment,
             workingDirectory: identity.folderPath,
             initialWindowSize: currentWindowSize()
