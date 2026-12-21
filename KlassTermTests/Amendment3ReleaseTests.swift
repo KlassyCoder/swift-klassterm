@@ -57,27 +57,34 @@ struct Amendment3ReleaseTests {
         #expect(try fixture.bytes(fixture.bert) == P.nudgeBytes)
     }
 
-    /// **Row AS3.** Same, but the attention `Stop` never lands: the
-    /// continuation (full gate) writes zero bytes and clears the schedule.
-    /// Paired, same body: once the attention `Stop` lands and the next
-    /// `/deliver` `Stop` reschedules, the continuation writes the nudge.
+    /// **Row AS3 (rewritten for peer draft stall, row R77).** Same, but the
+    /// attention `Stop` never lands: the continuation (full gate) writes
+    /// zero bytes, and the working refusal leaves a bounded re-evaluation:
+    /// a schedule whose id differs from the Stop's, at retry attempt 1.
+    /// Paired, same body: once the attention `Stop` lands, the next
+    /// `/deliver` `Stop` replaces that retry and the continuation writes the
+    /// nudge.
     ///
     /// Production edits that make this fail: drop attention from
-    /// `runScheduledAutoDeliver`'s gate (the zero-byte row); keep the
-    /// schedule after a refusal (the cleared row). Red before A3-1 on the
-    /// first `isAutoDeliverScheduledForTesting` expectation (nothing is
-    /// scheduled while working).
+    /// `runScheduledAutoDeliver`'s gate (the zero-byte row); return
+    /// silently on a closed gate, or reuse the consumed schedule (the retry
+    /// row). Red before A3-1 on the first `isAutoDeliverScheduledForTesting`
+    /// expectation (nothing is scheduled while working).
     @Test func theContinuationStillRefusesWhileWorking() async throws {
         let fixture = try await P.make()
         defer { fixture.stop() }
         try bertMidTurnWithAMessageWaiting(fixture)
         try fixture.deliver("Stop", from: fixture.bert)
         #expect(fixture.workspace.isAutoDeliverScheduledForTesting(paneID: fixture.bert.id))
+        let stopScheduleID = try #require(fixture.workspace.autoDeliverScheduleIDForTesting(paneID: fixture.bert.id), "premise: the Stop scheduled a wake")
 
         try #require(fixture.bert.attention == .working, "premise: still working at the continuation")
         fixture.workspace.performScheduledAutoDeliverForTesting(paneID: fixture.bert.id)
         #expect(try fixture.bytes(fixture.bert).isEmpty)
-        #expect(!fixture.workspace.isAutoDeliverScheduledForTesting(paneID: fixture.bert.id))
+        let retry = fixture.workspace.scheduledAutoDelivers[fixture.bert.id]
+        #expect(retry != nil, "the working refusal left a re-evaluation")
+        #expect(retry.map { $0.id != stopScheduleID } == true, "the re-evaluation is a new schedule")
+        #expect(retry?.retryAttempt == 1)
 
         fixture.bert.applyHookEvent(HookEvent(hookEventName: "Stop", promptID: "t1"))
         try fixture.deliver("Stop", from: fixture.bert)
@@ -312,14 +319,21 @@ struct Amendment3ReleaseTests {
         #expect(!PeerReleaseGate.isPossibleDraft(lastKeystrokeAt: nil, spawnedAt: spawned, lastHumanPromptAt: nil))
     }
 
-    /// **The tie for the boundary row above.** The workspace's
+    /// **The tie for the boundary row above (rewritten for peer draft
+    /// stall, row R74, SP15).** The workspace's
     /// `possibleDraft(paneID:session:)` decides through
-    /// `PeerReleaseGate.isPossibleDraft(` and has no comparison of its own.
-    /// Non-vacuity: the function is found and reads `lastKeystrokeAt`.
+    /// `PeerReleaseGate.isPossibleDraft(` with the session's DRAFT clock as
+    /// the keystroke argument, has no comparison of its own, and never reads
+    /// `session.lastKeystrokeAt`. The combined spelling
+    /// `isPossibleDraft(lastKeystrokeAt: session.draftKeystrokeAt` is pinned,
+    /// so the argument label alone cannot satisfy it (the previous
+    /// `body.contains("lastKeystrokeAt")` was satisfied by the label).
+    /// Non-vacuity: the function is found, its body is non-empty, and the
+    /// pinned call is in it.
     ///
-    /// Production edit that makes this fail: keep a private
-    /// `lastKeystroke > baseline` comparison in the workspace (the seam
-    /// then pins a predicate production never runs).
+    /// Production edit that makes this fail: pass `session.lastKeystrokeAt`
+    /// again; keep a private `lastKeystroke > baseline` comparison in the
+    /// workspace.
     @Test func theWorkspaceDraftPredicateIsTheGateSeam() throws {
         let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent("KlassTerm/Workspace/PaneWorkspace+PeerRelease.swift")
@@ -342,8 +356,9 @@ struct Amendment3ReleaseTests {
         }
         let end = try #require(close, "possibleDraft's body closes")
         let body = text[open...end]
-        #expect(body.contains("lastKeystrokeAt"))
-        #expect(body.contains("PeerReleaseGate.isPossibleDraft("))
+        try #require(body.count > 2, "possibleDraft's body is not empty")
+        #expect(body.contains("PeerReleaseGate.isPossibleDraft(lastKeystrokeAt: session.draftKeystrokeAt"))
+        #expect(!body.contains("session.lastKeystrokeAt"))
         #expect(!body.contains(" > "))
         #expect(!body.contains(" >= "))
     }

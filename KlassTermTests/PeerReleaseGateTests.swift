@@ -89,9 +89,11 @@ struct PeerReleaseGateTests {
 
     // MARK: - userFacingReason (RG11's text)
 
-    /// The ten texts, exactly (Amendment 1, section 3.3; Amendment 2, section 2).
+    /// The ten texts, exactly (Amendment 1, section 3.3; Amendment 2, section
+    /// 2; the `possibleDraft` text is the peer draft stall's D6, row R73).
     ///
-    /// Production edit that makes this fail: any wording change.
+    /// Production edit that makes this fail: any wording change, including
+    /// keeping the old `possibleDraft` text ("Manual delivery is paused...").
     @Test func eachBlockHasItsPlannedText() {
         let expected: [PeerReleaseBlock: String] = [
             .needsYou: "This pane is waiting for you. Open it to clear Needs you, then deliver.",
@@ -104,7 +106,8 @@ struct PeerReleaseGateTests {
             // Amendment 2, section 2 (F10, F1, F5): the three new blocks.
             .channelStale: "KlassTerm's listener restarted after this pane started. Restart the pane to deliver.",
             .noCompletedTurn: "Deliver becomes available after this pane finishes a turn. It may still be showing a startup or trust prompt.",
-            .possibleDraft: "Manual delivery is paused because KlassTerm detected typing since the last prompt.",
+            // Peer draft stall, D6 (row R73).
+            .possibleDraft: "Delivery is paused because this pane may have unsent typing. Submit a prompt there to resume delivery.",
         ]
         #expect(Set(expected.keys) == Set(PeerReleaseBlock.allCases))
         for block in PeerReleaseBlock.allCases {
