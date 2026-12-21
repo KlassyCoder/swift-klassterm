@@ -51,7 +51,7 @@ nonisolated enum PeerReleaseBlock: Equatable, Sendable, CaseIterable {
         case .noCompletedTurn:
             return "Deliver becomes available after this pane finishes a turn. It may still be showing a startup or trust prompt."
         case .possibleDraft:
-            return "Manual delivery is paused because KlassTerm detected typing since the last prompt."
+            return "Delivery is paused because this pane may have unsent typing. Submit a prompt there to resume delivery."
         }
     }
 }
@@ -112,6 +112,35 @@ nonisolated enum PeerReleaseGate {
         guard !unsentNudge else { return .closed(.nudgeUnsent) }
         guard !nudgePending else { return .closed(.nudgePending) }
         return .open
+    }
+}
+
+/// The bounded re-evaluation policy for a refused Claude peer-message wake:
+/// which gate blocks are transient, and how long to wait before each
+/// re-evaluation. The quiet period is retried through its own path; only
+/// the blocks that clear without a human act are retried here.
+nonisolated enum PeerAutoDeliverRetry {
+    /// Exhaustive, no `default:`: a new block fails to compile until it is
+    /// classified. `.possibleDraft` and `.nudgeUnsent` lift only on a human
+    /// act, and `.nudgePending` is excluded so a lost submit cannot be
+    /// followed by a second nudge.
+    static func isRetryable(_ block: PeerReleaseBlock) -> Bool {
+        switch block {
+        case .working, .needsYou:
+            return true
+        case .possibleDraft, .nudgePending, .nudgeUnsent:
+            return false
+        case .notRunning, .messagingUnavailable, .channelStale, .noCompletedTurn, .exited:
+            return false
+        }
+    }
+
+    /// The wait before re-evaluation `attempt` (1-based into
+    /// `PeerMessageLimits.autoDeliverRetryDelays`); `nil` outside the table.
+    static func delay(forAttempt attempt: Int) -> Duration? {
+        let delays = PeerMessageLimits.autoDeliverRetryDelays
+        guard attempt >= 1, attempt <= delays.count else { return nil }
+        return delays[attempt - 1]
     }
 }
 

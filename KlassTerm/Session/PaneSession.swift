@@ -2134,10 +2134,24 @@ final class PaneSession: ChildProcessPortDelegate, Identifiable {
     // MARK: - Bytes out: the three-way send split (P5.1)
 
     /// Inter-Session Messaging, Slice C: when the human last typed into this
-    /// pane, stamped by `sendFromKeyboard` only (never a programmatic write
-    /// or an emulator report). Auto-deliver's 10 s quiet period and the
-    /// `unsentNudge` clearer read it.
+    /// pane (any key), stamped by `sendFromKeyboard` only (never a
+    /// programmatic write or an emulator report). Auto-deliver's 10 s quiet
+    /// period reads it.
     @ObservationIgnored private(set) var lastKeystrokeAt: Date?
+
+    /// When the human last typed a keystroke that can leave unsent composer
+    /// text (`ComposerKeystroke.isDraft`); `nil` until one has. Never
+    /// cleared: a later draft key supersedes it and a submitted prompt makes
+    /// it moot. The peer-release draft check and `unsentNudge` read this;
+    /// `lastKeystrokeAt` drives only the quiet period.
+    @ObservationIgnored private(set) var draftKeystrokeAt: Date?
+
+    /// How many slices `sendFromKeyboard` has sent (never a programmatic
+    /// write or an emulator report). Monotonic (wrapping), compared for
+    /// inequality only: a clock-free signal that the human typed anything,
+    /// including a lone Return or Shift-Tab that leaves `draftKeystrokeAt`
+    /// untouched.
+    @ObservationIgnored private(set) var keystrokeCount: UInt64 = 0
 
     /// A real keystroke (user input: `keyDown`, the kitty path, `insertText`
     /// and paste, alt-screen scroll-as-arrows - everything that reaches
@@ -2161,7 +2175,18 @@ final class PaneSession: ChildProcessPortDelegate, Identifiable {
         // writes `attentionSignal` only when the value actually changes.
         dischargeAttention(reason: .keystroke)
         noteInterruptKeystroke(slice)
-        lastKeystrokeAt = Date()
+        let now = Date()
+        lastKeystrokeAt = now
+        keystrokeCount &+= 1
+        if ComposerKeystroke.isDraft(slice, cli: cli) {
+            draftKeystrokeAt = now
+        } else if cli == .claude {
+            // Only a Claude pane exempts any key, so reaching here means a
+            // lone Return or Shift-Tab. Kind only, never the bytes: this
+            // shows which encodings Claude Code actually sends.
+            let kind = ComposerKeystroke.classify(slice)
+            Log.attention.debug("PaneSession: non-draft keystroke kind \(String(describing: kind), privacy: .public) pane \(self.id.rawValue.uuidString, privacy: .public)")
+        }
         port.send(data: slice)
     }
 

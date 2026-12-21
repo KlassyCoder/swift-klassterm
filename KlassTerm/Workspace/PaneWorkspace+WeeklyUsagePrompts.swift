@@ -88,7 +88,10 @@ extension PaneWorkspace {
         do {
             try validateWeeklyTarget(target, writable: true, checkSource: target.originalVersion == nil)
             let record = try messages.saveWeeklyUsagePrompt(paneID: target.paneID, expected: target.originalVersion, draft: draft, source: target.source, at: promptScheduleNowForTesting()).get()
-            if let version = target.originalVersion { invalidatePromptScheduleDelivery(paneID: target.paneID, consentID: version.scheduleID) }
+            if let version = target.originalVersion,
+               invalidatePromptScheduleDelivery(paneID: target.paneID, consentID: version.scheduleID) {
+                scheduleAutoDeliverIfNeeded(paneID: target.paneID, peerRetryAttempt: 0)
+            }
             reconcileWeeklyUsagePrompt(paneID: target.paneID)
             return .success(record)
         } catch { return .failure((error as? WeeklyUsagePromptError) ?? .persistenceFailed) }
@@ -99,7 +102,9 @@ extension PaneWorkspace {
             try validateWeeklyTarget(target, writable: true, checkSource: false)
             guard let version = target.originalVersion else { throw WeeklyUsagePromptError.staleRevision }
             let result = try messages.removeWeeklyUsagePrompt(paneID: target.paneID, expected: version, at: promptScheduleNowForTesting()).get()
-            invalidatePromptScheduleDelivery(paneID: target.paneID, consentID: version.scheduleID)
+            if invalidatePromptScheduleDelivery(paneID: target.paneID, consentID: version.scheduleID) {
+                scheduleAutoDeliverIfNeeded(paneID: target.paneID, peerRetryAttempt: 0)
+            }
             return .success(result)
         } catch { return .failure((error as? WeeklyUsagePromptError) ?? .persistenceFailed) }
     }

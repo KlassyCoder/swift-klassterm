@@ -290,19 +290,22 @@ struct PeerReleaseTests {
         #expect(release(fixture, fixture.bert) == .blocked(.nudgeUnsent))
     }
 
-    /// **Row RG5, the keystroke clearer.** With a nudge left unsent, both
-    /// release and auto-deliver write nothing more; the human's keystroke
-    /// clears the unsent flag. Amendment 2 (F5, O14) then makes that
-    /// keystroke a possible draft, so release is `.blocked(.possibleDraft)`
-    /// (not `.nudgeUnsent`) until the Return the human pressed submits the
-    /// line: its `UserPromptSubmit` (the nudge line, `.klasstermNudge`)
-    /// lifts the draft, the turn ends, and the next release goes through.
-    /// (Expectation changed by Amendment 2: the release right after the
-    /// keystroke used to be `.released`.)
+    /// **Row RG5, the keystroke clearer (rewritten for peer draft stall,
+    /// row R76).** With a nudge left unsent, both release and auto-deliver
+    /// write nothing more. The human's lone Return is not a draft keystroke,
+    /// so it neither clears the unsent flag nor reads as a possible draft:
+    /// release stays `.blocked(.nudgeUnsent)` until that Return's own
+    /// `UserPromptSubmit` (the nudge line, `.klasstermNudge`) is processed,
+    /// which clears the flag; the turn ends, and the next release goes
+    /// through. (Expectation history: Amendment 2 changed the release right
+    /// after the keystroke from `.released` to `.blocked(.possibleDraft)`;
+    /// the peer draft stall change makes it `.blocked(.nudgeUnsent)`.)
     ///
     /// Production edit that makes this fail: let auto-deliver type a second
-    /// nudge onto the same line; never clear the flag; never lift the draft
-    /// on a submitted nudge.
+    /// nudge onto the same line; leave `isNudgeUnsent` on `lastKeystrokeAt`
+    /// (the Return clears the flag and the release reads
+    /// `.blocked(.possibleDraft)`); never clear the flag on a submitted
+    /// nudge.
     @Test func anUnsentNudgeBlocksFurtherWritesUntilTheHumanActs() async throws {
         let fixture = try await P.make()
         defer { fixture.stop() }
@@ -319,7 +322,7 @@ struct PeerReleaseTests {
         #expect(try fixture.bytes(fixture.bert) == P.nudgeBytes, "no second nudge from auto-deliver")
 
         fixture.bert.sendFromKeyboard([Self.carriageReturn])
-        #expect(release(fixture, fixture.bert, at: Date().addingTimeInterval(31)) == .blocked(.possibleDraft), "the unsent flag cleared; the keystroke is now a possible draft")
+        #expect(release(fixture, fixture.bert, at: Date().addingTimeInterval(31)) == .blocked(.nudgeUnsent), "a lone Return neither clears the unsent flag nor reads as a draft")
         try fixture.deliver("UserPromptSubmit", from: fixture.bert, prompt: P.nudgeLine)
         try fixture.deliver("Stop", from: fixture.bert)
         _ = try fixture.queue(from: fixture.alice, to: fixture.bert, body: "after the submitted nudge")

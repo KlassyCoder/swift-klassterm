@@ -422,6 +422,9 @@ final class PaneWorkspace {
         let task: Task<Void, Never>
         var id: UUID = UUID()
         var wakeReason: PeerWakeReason = .peerMessages
+        /// `PaneSession.keystrokeCount` at the nudge write; the CR
+        /// continuation writes nothing if the count has moved since.
+        var keystrokeCountAtWrite: UInt64 = .max
     }
     var pendingReleaseReturns: [PaneID: PeerReleasePendingReturn] = [:]
 
@@ -435,7 +438,7 @@ final class PaneWorkspace {
     /// Amendment 1, section 3.2 step 3 / RG5: set when the CR continuation
     /// finds the gate closed and withholds the return. A timestamp, not a
     /// bare `Bool`, because the flag clears itself once
-    /// `PaneSession.lastKeystrokeAt` is later than it (a human keystroke),
+    /// `PaneSession.draftKeystrokeAt` is later than it (a draft keystroke),
     /// or explicitly, on the next main-session `UserPromptSubmit`. Amendment
     /// 2 (F12): also generation-keyed, for the same reason as
     /// `nudgePendingSince`.
@@ -449,6 +452,9 @@ final class PaneWorkspace {
         let generation: Int
         let task: Task<Void, Never>
         var wakeReason: PeerWakeReason = .peerMessages
+        /// Which re-evaluation of a refused Claude peer-message wake this
+        /// schedule is (0 for a trigger's own schedule).
+        var retryAttempt: Int = 0
     }
     var scheduledAutoDelivers: [PaneID: PeerAutoDeliverSchedule] = [:]
 

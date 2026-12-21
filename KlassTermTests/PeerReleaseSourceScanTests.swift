@@ -17,6 +17,9 @@ import Testing
 /// - SP-16: the two new views hold no `PaneWorkspace` reference. The Rule 1
 ///   roster itself stays pinned by `WindowScopedSelectionSourceScanTests`,
 ///   unchanged.
+/// - Peer draft stall R75 and R106: the retry policy is an exhaustive switch,
+///   and the refusal log names no peer content. Both read red until the
+///   retry is implemented.
 ///
 /// The `classify` and view scans assert absence and read green on the
 /// test-first stubs (declared); the call-site scans require at least one
@@ -89,6 +92,51 @@ struct PeerReleaseSourceScanTests {
         #expect(classifyBody.contains("case .idle"))
         #expect(!classifyBody.contains("default"))
         #expect(!classifyBody.contains("@unknown"))
+    }
+
+    // MARK: - Peer draft stall: R75 (SP9), R106 (SP16)
+
+    /// **Row R75, SP9.** `PeerAutoDeliverRetry.isRetryable`'s body switches
+    /// on the block with no `default` and no `@unknown`, so a new
+    /// `PeerReleaseBlock` case fails to compile until it is classified, and
+    /// names the four blocks that decide the policy: `.working` and
+    /// `.needsYou` (retried) and `.possibleDraft` and `.nudgePending` (never
+    /// retried). The switch subject is pinned as `switch block {`, so a
+    /// stray `.working` elsewhere cannot satisfy it. Non-vacuity: the body
+    /// is found and contains the pinned switch.
+    ///
+    /// Production edit that makes this fail: `default: return false`;
+    /// `return block == .working || block == .needsYou` (no switch).
+    @Test func theRetryPolicyIsAnExhaustiveSwitch() throws {
+        let gate = try file("Messaging/PeerReleaseGate.swift")
+        let start = try #require(gate.stripped.range(of: "static func isRetryable("), "isRetryable is declared")
+        let range = try #require(Self.body(in: gate.stripped, from: start.lowerBound), "isRetryable has a body")
+        let policy = gate.stripped[range]
+        #expect(policy.contains("switch block {"))
+        for name in [".working", ".needsYou", ".possibleDraft", ".nudgePending"] {
+            #expect(policy.contains(name), "isRetryable names \(name)")
+        }
+        #expect(!policy.contains("default"))
+        #expect(!policy.contains("@unknown"))
+    }
+
+    /// **Row R106, SP16.** The refusal logger `deferClaudePeerWake` logs
+    /// through `Log.attention.notice(` and its body names no peer content:
+    /// no `.body`, `preview`, `prompt` or `releaseNudge`. Non-vacuity: the
+    /// function is found and contains the log call.
+    ///
+    /// Production edit that makes this fail: interpolate a message body,
+    /// preview or prompt into the refusal line; log at another level or
+    /// through another category.
+    @Test func theRefusalLogCarriesNoPeerContent() throws {
+        let release = try file("Workspace/PaneWorkspace+PeerRelease.swift")
+        let start = try #require(release.stripped.range(of: "func deferClaudePeerWake("), "deferClaudePeerWake is declared")
+        let range = try #require(Self.body(in: release.stripped, from: start.lowerBound), "deferClaudePeerWake has a body")
+        let helper = release.stripped[range]
+        #expect(helper.contains("Log.attention.notice("))
+        for forbidden in [".body", "preview", "prompt", "releaseNudge"] {
+            #expect(!helper.contains(forbidden), "deferClaudePeerWake names \(forbidden)")
+        }
     }
 
     // MARK: - SP-2, SP-19
