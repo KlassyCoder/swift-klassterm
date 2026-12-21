@@ -115,6 +115,21 @@ nonisolated enum PeerReleaseGate {
     }
 }
 
+/// The bounded re-evaluation policy for a refused Claude peer-message wake:
+/// which gate blocks are transient, and how long to wait before each
+/// re-evaluation. Test-first placeholder: `isRetryable` answers `false` and
+/// `delay(forAttempt:)` answers one year for every input; nothing calls
+/// this type yet.
+nonisolated enum PeerAutoDeliverRetry {
+    static func isRetryable(_ block: PeerReleaseBlock) -> Bool {
+        false
+    }
+
+    static func delay(forAttempt attempt: Int) -> Duration? {
+        .seconds(31_536_000)
+    }
+}
+
 /// Amendment 2 (F15, O12): which CLIs auto-deliver may nudge. Exhaustive,
 /// no `default:`.
 nonisolated enum PeerAutoDeliverEligibility {

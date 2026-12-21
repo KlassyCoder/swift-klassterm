@@ -21,6 +21,10 @@ nonisolated enum PeerMessageLimits {
     static let nudgePendingWindow: TimeInterval = 30
     static let autoDeliverDelay: Duration = .seconds(2)
     static let autoDeliverQuietPeriod: TimeInterval = 10
+    /// The re-evaluation delays after a refused Claude peer-message wake,
+    /// indexed by `PeerAutoDeliverRetry.delay(forAttempt:)`. Test-first
+    /// placeholder: empty, and nothing reads it yet.
+    static let autoDeliverRetryDelays: [Duration] = []
     static let receiptsPerCall = 50
 
     /// The whole `additionalContext` budget for one response to a pane of

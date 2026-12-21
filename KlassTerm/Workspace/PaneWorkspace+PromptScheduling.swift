@@ -117,7 +117,11 @@ extension PaneWorkspace {
     }
 
     /// Invalidation never releases a native slot before its child settles.
-    func invalidatePromptScheduleDelivery(paneID: PaneID, scheduledOnly: Bool = false, consentID: PromptScheduleID? = nil) {
+    ///
+    /// Returns whether a scheduled wake was removed. Test-first
+    /// placeholder: always `false`, and every caller discards it.
+    @discardableResult
+    func invalidatePromptScheduleDelivery(paneID: PaneID, scheduledOnly: Bool = false, consentID: PromptScheduleID? = nil) -> Bool {
         func matches(_ reason: PeerWakeReason) -> Bool {
             if let consentID {
                 if case .scheduledPrompt(_, let id, _) = reason { return id == consentID }
@@ -140,6 +144,7 @@ extension PaneWorkspace {
             if nudgePendingSince[paneID] == flight.pendingStamp { nudgePendingSince[paneID] = nil }
         }
         if !scheduledOnly && consentID == nil { nudgePendingSince[paneID] = nil }
+        return false
     }
 }
 

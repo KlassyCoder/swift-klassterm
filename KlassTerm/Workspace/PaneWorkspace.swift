@@ -422,6 +422,9 @@ final class PaneWorkspace {
         let task: Task<Void, Never>
         var id: UUID = UUID()
         var wakeReason: PeerWakeReason = .peerMessages
+        /// `PaneSession.keystrokeCount` at the nudge write. Test-first
+        /// placeholder: never set, so it keeps this default.
+        var keystrokeCountAtWrite: UInt64 = .max
     }
     var pendingReleaseReturns: [PaneID: PeerReleasePendingReturn] = [:]
 
@@ -449,6 +452,10 @@ final class PaneWorkspace {
         let generation: Int
         let task: Task<Void, Never>
         var wakeReason: PeerWakeReason = .peerMessages
+        /// Which re-evaluation of a refused Claude peer-message wake this
+        /// schedule is (0 for a trigger's own schedule). Test-first
+        /// placeholder: never set, so it keeps this default.
+        var retryAttempt: Int = .max
     }
     var scheduledAutoDelivers: [PaneID: PeerAutoDeliverSchedule] = [:]
 

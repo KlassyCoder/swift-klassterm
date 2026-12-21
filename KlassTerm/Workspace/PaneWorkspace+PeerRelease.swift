@@ -364,10 +364,14 @@ extension PaneWorkspace {
     /// so a cancelled task's continuation - even if it slips past its own
     /// `Task.isCancelled` check - can never act on a schedule it no longer
     /// owns.
+    ///
+    /// `peerRetryAttempt` is a test-first placeholder: accepted and
+    /// ignored, and no caller passes it yet.
     func scheduleAutoDeliverIfNeeded(
         paneID: PaneID,
         replacingPending: Bool = false,
-        delay: Duration = PeerMessageLimits.autoDeliverDelay
+        delay: Duration = PeerMessageLimits.autoDeliverDelay,
+        peerRetryAttempt: Int? = nil
     ) {
         guard !codexPeerQueueIsQuitting else { return }
         if codexPeerQueueFlights[paneID] != nil {

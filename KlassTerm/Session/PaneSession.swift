@@ -2139,6 +2139,16 @@ final class PaneSession: ChildProcessPortDelegate, Identifiable {
     /// `unsentNudge` clearer read it.
     @ObservationIgnored private(set) var lastKeystrokeAt: Date?
 
+    /// When the human last typed a keystroke that can leave unsent composer
+    /// text (`ComposerKeystroke.isDraft`). Test-first placeholder: holds
+    /// `.distantPast` and is never written or read by production yet.
+    @ObservationIgnored private(set) var draftKeystrokeAt: Date? = .distantPast
+
+    /// How many slices `sendFromKeyboard` has sent, compared for inequality
+    /// only. Test-first placeholder: holds `UInt64.max` and is never
+    /// incremented or read by production yet.
+    @ObservationIgnored private(set) var keystrokeCount: UInt64 = .max
+
     /// A real keystroke (user input: `keyDown`, the kitty path, `insertText`
     /// and paste, alt-screen scroll-as-arrows - everything that reaches
     /// `AppleTerminalView.send(data:)`). Discharges `.keystroke`, then
