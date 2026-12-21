@@ -404,6 +404,11 @@ final class PaneSession: ChildProcessPortDelegate, Identifiable {
     /// an unwired directly constructed session uses Codex's default.
     var onNeedsCodexAutoCompactionTokenLimit: (() throws -> Int64?)?
 
+    /// Read live before each Claude launch. A failed read refuses the spawn;
+    /// an unwired directly constructed session uses Claude's default.
+    /// I1 STUB: declared only; `attemptSpawn` does not read it yet.
+    var onNeedsClaudeAutoCompactionWindowTokens: (() throws -> Int64?)?
+
     /// The wall-clock time of this session's most recent SUCCESSFUL spawn
     /// (`.started` from the port) - `handleTermination`'s anchor for the
     /// resume-failure classification window. `nil` before the first spawn

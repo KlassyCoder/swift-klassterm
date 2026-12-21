@@ -51,6 +51,9 @@ final class PaneWorkspace {
 
     /// Per-pane settings, read live for each Codex spawn.
     let codexAutoCompactionStore: any CodexAutoCompactionStore
+    /// Per-pane settings, read live for each Claude spawn.
+    /// I1 STUB: stored and selected, not yet wired in `wire(_:)`.
+    let claudeAutoCompactionStore: any ClaudeAutoCompactionStore
     @ObservationIgnored let sessionMCPRestartPreference: SessionMCPRestartPreference?
 
     /// P4: the worktree lifecycle's teardown-record store - `WorktreesSheet`'s
@@ -727,6 +730,7 @@ final class PaneWorkspace {
         codexPeerQueueRunner: (@MainActor @Sendable (CodexPeerQueueRequest) async -> CodexPeerQueueOutcome)? = nil,
         codexPeerQueueTerminationScope: ProcessRunner.TerminationScope = ProcessRunner.TerminationScope(),
         codexAutoCompactionStore: (any CodexAutoCompactionStore)? = nil,
+        claudeAutoCompactionStore: (any ClaudeAutoCompactionStore)? = nil,
         sessionMCPRestartPreference: SessionMCPRestartPreference? = nil,
         // Usage Threshold Preferences: `nil` means a store over
         // `UserDefaults.standard` outside the test host and a memory-only
@@ -813,6 +817,16 @@ final class PaneWorkspace {
             self.codexAutoCompactionStore = InMemoryCodexAutoCompactionStore()
         } else {
             self.codexAutoCompactionStore = GRDBCodexAutoCompactionStore(
+                queue: database.queue,
+                isReadOnly: database.isReadOnly
+            )
+        }
+        if let claudeAutoCompactionStore {
+            self.claudeAutoCompactionStore = claudeAutoCompactionStore
+        } else if workstreamStore != nil {
+            self.claudeAutoCompactionStore = InMemoryClaudeAutoCompactionStore()
+        } else {
+            self.claudeAutoCompactionStore = GRDBClaudeAutoCompactionStore(
                 queue: database.queue,
                 isReadOnly: database.isReadOnly
             )
