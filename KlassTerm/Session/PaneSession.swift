@@ -2134,15 +2134,17 @@ final class PaneSession: ChildProcessPortDelegate, Identifiable {
     // MARK: - Bytes out: the three-way send split (P5.1)
 
     /// Inter-Session Messaging, Slice C: when the human last typed into this
-    /// pane, stamped by `sendFromKeyboard` only (never a programmatic write
-    /// or an emulator report). Auto-deliver's 10 s quiet period and the
-    /// `unsentNudge` clearer read it.
+    /// pane (any key), stamped by `sendFromKeyboard` only (never a
+    /// programmatic write or an emulator report). Auto-deliver's 10 s quiet
+    /// period reads it.
     @ObservationIgnored private(set) var lastKeystrokeAt: Date?
 
     /// When the human last typed a keystroke that can leave unsent composer
-    /// text (`ComposerKeystroke.isDraft`). Test-first placeholder: holds
-    /// `.distantPast` and is never written or read by production yet.
-    @ObservationIgnored private(set) var draftKeystrokeAt: Date? = .distantPast
+    /// text (`ComposerKeystroke.isDraft`); `nil` until one has. Never
+    /// cleared: a later draft key supersedes it and a submitted prompt makes
+    /// it moot. The peer-release draft check and `unsentNudge` read this;
+    /// `lastKeystrokeAt` drives only the quiet period.
+    @ObservationIgnored private(set) var draftKeystrokeAt: Date?
 
     /// How many slices `sendFromKeyboard` has sent (never a programmatic
     /// write or an emulator report). Monotonic (wrapping), compared for
@@ -2173,8 +2175,10 @@ final class PaneSession: ChildProcessPortDelegate, Identifiable {
         // writes `attentionSignal` only when the value actually changes.
         dischargeAttention(reason: .keystroke)
         noteInterruptKeystroke(slice)
-        lastKeystrokeAt = Date()
+        let now = Date()
+        lastKeystrokeAt = now
         keystrokeCount &+= 1
+        if ComposerKeystroke.isDraft(slice, cli: cli) { draftKeystrokeAt = now }
         port.send(data: slice)
     }
 

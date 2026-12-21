@@ -438,7 +438,7 @@ final class PaneWorkspace {
     /// Amendment 1, section 3.2 step 3 / RG5: set when the CR continuation
     /// finds the gate closed and withholds the return. A timestamp, not a
     /// bare `Bool`, because the flag clears itself once
-    /// `PaneSession.lastKeystrokeAt` is later than it (a human keystroke),
+    /// `PaneSession.draftKeystrokeAt` is later than it (a draft keystroke),
     /// or explicitly, on the next main-session `UserPromptSubmit`. Amendment
     /// 2 (F12): also generation-keyed, for the same reason as
     /// `nudgePendingSince`.

@@ -479,14 +479,14 @@ extension PaneWorkspace {
         return now.timeIntervalSince(stamp.at) < PeerMessageLimits.nudgePendingWindow
     }
 
-    /// RG5: `unsentNudge` clears itself once a keystroke lands after the
-    /// flag was set - computed here rather than event-driven, so a read
+    /// RG5: `unsentNudge` clears itself once a draft keystroke (not a lone
+    /// Return or Shift-Tab) lands after the flag was set - computed here rather than event-driven, so a read
     /// (release, the gate, a log row) always answers correctly without
     /// needing its own clearing call. Amendment 2 (F12): a mark from a
     /// previous generation reads as absent.
     private func isNudgeUnsent(_ paneID: PaneID, session: PaneSession) -> Bool {
         guard let stamp = self.unsentNudgeSetAt[paneID], stamp.generation == session.generation else { return false }
-        if let keystroke = session.lastKeystrokeAt, keystroke > stamp.at { return false }
+        if let keystroke = session.draftKeystrokeAt, keystroke > stamp.at { return false }
         return true
     }
 
@@ -513,7 +513,7 @@ extension PaneWorkspace {
         return .seconds(remaining)
     }
 
-    /// Amendment 2 (F5): `lastKeystrokeAt` is later than the later of this
+    /// Amendment 2 (F5): `draftKeystrokeAt` is later than the later of this
     /// generation's spawn time and its last submitted human/nudge prompt -
     /// the human may have typed something KlassTerm must never submit for
     /// them. `nil` (never typed) is never a draft.
@@ -523,7 +523,7 @@ extension PaneWorkspace {
     /// drift).
     private func possibleDraft(paneID: PaneID, session: PaneSession) -> Bool {
         let turnState = self.peerTurnState[paneID].flatMap { $0.generation == session.generation ? $0 : nil }
-        return PeerReleaseGate.isPossibleDraft(lastKeystrokeAt: session.lastKeystrokeAt, spawnedAt: session.spawnedAt, lastHumanPromptAt: turnState?.lastHumanPromptAt)
+        return PeerReleaseGate.isPossibleDraft(lastKeystrokeAt: session.draftKeystrokeAt, spawnedAt: session.spawnedAt, lastHumanPromptAt: turnState?.lastHumanPromptAt)
     }
 
     private func schedulePendingReleaseReturn(paneID: PaneID, session: PaneSession, origin: PeerReleasePendingReturn.Origin, wakeReason: PeerWakeReason = .peerMessages) {
