@@ -479,6 +479,16 @@ final class PaneWorkspace {
         var recheckRequested = false
     }
     var codexPeerQueueFlights: [PaneID: CodexPeerQueueFlight] = [:]
+
+    /// Codex New Thread Adoption, test-first stub (increment I0): the stamp
+    /// and thread of the last native nudge that settled `.queued` while its
+    /// own stamp was still the pane's. Declared only; nothing records one yet.
+    struct CodexQueuedNudge: Equatable {
+        let stamp: PeerGenerationStamp
+        let threadID: UUID
+        var refusalLogged: Bool = false
+    }
+    var codexQueuedNudges: [PaneID: CodexQueuedNudge] = [:]
     let codexPeerQueueRunner: @MainActor @Sendable (CodexPeerQueueRequest) async -> CodexPeerQueueOutcome
     let codexPeerQueueTerminationScope: ProcessRunner.TerminationScope
     var codexPeerQueueIsQuitting = false
@@ -1496,6 +1506,9 @@ final class PaneWorkspace {
         session.onSessionIDMinted = { [weak self] id, sessionID in
             guard let self else { return }
             try self.workstreams.updatePaneSessionID(id: id, to: sessionID)
+        }
+        session.onCodexConversationAdopted = { [weak self] paneID, previous in
+            self?.codexConversationDidChange(paneID: paneID, from: previous)
         }
         // P3: fail-open wiring - see `PaneSession.attemptSpawn()`'s own
         // comment for why none of these three closures returning a

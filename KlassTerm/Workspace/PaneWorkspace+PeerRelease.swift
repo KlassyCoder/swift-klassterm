@@ -739,6 +739,15 @@ extension PaneWorkspace {
         }
     }
 
+    /// Codex New Thread Adoption, test-first stub (increment I0): called by
+    /// the session after a Codex conversation adoption persisted. The stub
+    /// only drops the pane's queued-nudge record; it clears no stamp and
+    /// schedules nothing, so every `CodexPeerConversationChangeTests` row
+    /// that needs the workspace's reaction stays red.
+    func codexConversationDidChange(paneID: PaneID, from previousThreadID: UUID) {
+        self.codexQueuedNudges[paneID] = nil
+    }
+
     /// Retirement cancels the leaf Task but retains ownership until it settles.
     func cancelCodexPeerQueue(paneID: PaneID) {
         codexPeerQueueFlights[paneID]?.task.cancel()
