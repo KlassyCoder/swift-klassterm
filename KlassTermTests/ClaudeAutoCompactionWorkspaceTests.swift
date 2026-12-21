@@ -40,6 +40,7 @@ struct ClaudeAutoCompactionWorkspaceTests {
         #expect(actual.sessionID == expected.sessionID)
         let expectedWindow: Int64? = hasOverride ? 200_000 : nil
         #expect(actual.originalWindowTokens == expectedWindow)
+        #expect(actual.invalidStoredLiteral == nil, "a readable stored window never flags the target")
         #expect(actual.displayName == "Same label")
         #expect(actual.id != next.id)
         #expect(f.settings.reads.count == priorReads + 2)
@@ -49,14 +50,14 @@ struct ClaudeAutoCompactionWorkspaceTests {
         #expect(f.port.signals.isEmpty && f.port.startedRequests.count == 1)
     }
 
-    /// R28, SP8, SP10. Fails if begin or apply drops the runtime CLI check
-    /// (Codex), the terminal-runtime check (shell is a terminal, API chat is
-    /// not), the open-window or hosting-window check, the registry
-    /// read-only check, or swallows a store read failure or invalid stored
-    /// value. Unsupported and stale targets must never read the store. The
-    /// production permit runs first.
+    /// R28 (amended: the invalid-stored-value arm moved to A16-A19), SP8,
+    /// SP10. Fails if begin or apply drops the runtime CLI check (Codex), the
+    /// terminal-runtime check (shell is a terminal, API chat is not), the
+    /// open-window or hosting-window check, the registry read-only check, or
+    /// swallows a store read failure. Unsupported and stale targets must
+    /// never read the store. The production permit runs first.
     @Test(arguments: ["missingPane", "codex", "shell", "apiChat", "closedWindow", "wrongWindow",
-                      "registryReadOnly", "readFailure", "invalidStoredValue"])
+                      "registryReadOnly", "readFailure"])
     func beginAndApplyRefuseIneligibleTargets(arm: String) throws {
         try F.requirePermit()
         let f = try F.make()
@@ -114,12 +115,10 @@ struct ClaudeAutoCompactionWorkspaceTests {
             f.workspace.workstreams.load()
             try #require(f.workspace.workstreams.isReadOnly)
             expected = .readOnly
-        case "readFailure":
+        default:
+            try #require(arm == "readFailure", "fixture: unknown R28 arm \(arm)")
             f.settings.readFailure = .persistenceFailed
             expected = .persistenceFailed
-        default:
-            f.settings.readFailure = .invalidStoredValue
-            expected = .invalidStoredValue
         }
         let reads = f.settings.reads.count
         let target = ClaudeAutoCompactionEditTarget(id: UUID(), paneID: paneID, windowID: windowID,
@@ -129,13 +128,13 @@ struct ClaudeAutoCompactionWorkspaceTests {
         #expect(f.workspace.beginClaudeAutoCompactionEdit(paneID: paneID, inWindow: windowID) == .failure(expected))
         // A failed read at begin is also supplied at apply's persistence
         // boundary, so a captured editor fails closed there too.
-        if arm == "readFailure" || arm == "invalidStoredValue" { f.settings.writeFailure = expected }
+        if arm == "readFailure" { f.settings.writeFailure = expected }
         #expect(f.workspace.applyClaudeAutoCompaction(target, windowTokens: 200_000) == .failure(expected))
 
         #expect(f.settings.writes.isEmpty && f.settings.values[f.a.id] == nil)
         #expect(f.port.signals.isEmpty && f.port.startedRequests.count == 1)
         #expect(f.codexSettings.reads.isEmpty && f.codexSettings.attempts.isEmpty)
-        if arm != "readFailure" && arm != "invalidStoredValue" {
+        if arm != "readFailure" {
             #expect(f.settings.reads.count == reads && f.settings.attempts.isEmpty)
         }
     }
@@ -711,5 +710,185 @@ struct ClaudeAutoCompactionWorkspaceTests {
         f.workspace.contentSizeDidChange(windowID: f.otherWindow, size: CGSize(width: 800, height: 600))
         f.a.resume()
         _ = try F.resumeRequest(f, count: 1, value: "200000")
+    }
+
+    // MARK: - Amendment 1
+
+    /// A16 (replaces R28's invalid-stored-value arm), SP12. Fails if
+    /// PaneWorkspace.beginClaudeAutoCompactionEdit still reads through
+    /// readOverride (the invalid cell fails begin with invalidStoredValue,
+    /// the dead end of finding 2), maps `.invalid` to an original window,
+    /// drops the cell's literal, writes, or reads more than once. The
+    /// readable permit first proves an unflagged begin.
+    @Test func beginFlagsAnInvalidStoredCell() throws {
+        let f = try F.make()
+        defer { f.finish() }
+        let permit = try f.begin()
+        try #require(permit.invalidStoredLiteral == nil && permit.originalWindowTokens == nil)
+        f.settings.storedInvalid[f.a.id] = "99999"
+        let expected = try f.capture()
+        try #require(expected.invalidStoredLiteral == "99999", "fixture premise: the captured target is flagged")
+        let reads = f.settings.reads.count
+        let storedReads = f.settings.storedSettingReads.count
+
+        let result = f.workspace.beginClaudeAutoCompactionEdit(paneID: f.a.id, inWindow: f.window)
+
+        guard case .success(let target) = result else {
+            Issue.record("begin must open a flagged editor for an invalid stored cell; got \(result)")
+            return
+        }
+        #expect(target.originalWindowTokens == nil)
+        #expect(target.invalidStoredLiteral == "99999")
+        #expect(target.paneID == f.a.id && target.windowID == f.window)
+        #expect(target.generation == expected.generation && target.sessionID == expected.sessionID)
+        #expect(target.displayName == "Same label")
+        #expect(f.settings.reads.count == reads + 1)
+        #expect(f.settings.storedSettingReads.count == storedReads + 1)
+        #expect(f.settings.attempts.isEmpty && f.settings.writes.isEmpty)
+        #expect(f.settings.replaceAttempts.isEmpty && f.settings.replacements.isEmpty)
+        #expect(f.port.signals.isEmpty && f.port.startedRequests.count == 1)
+    }
+
+    /// A17, A18, SP4, SP12. Fails if PaneWorkspace.applyClaudeAutoCompaction
+    /// ignores `invalidStoredLiteral` and calls setOverride (the store
+    /// refuses the unreadable cell with invalidStoredValue), passes another
+    /// literal or value to replaceInvalidOverride, restarts before the
+    /// replace commits, or loses the value on respawn: the same conversation
+    /// must resume with `--autocompact 200000`, or with no flag after Use
+    /// Claude Default.
+    @Test(arguments: [Int64(200_000), nil] as [Int64?])
+    func applyToAFlaggedTargetReplacesThenRestarts(value: Int64?) async throws {
+        let f = try F.make()
+        defer { f.finish() }
+        let id = try #require(f.a.claudeSessionID)
+        f.settings.storedInvalid[f.a.id] = "99999"
+        let target = try f.capture()
+        try #require(target.invalidStoredLiteral == "99999" && target.originalWindowTokens == nil)
+
+        let result = f.workspace.applyClaudeAutoCompaction(target, windowTokens: value)
+
+        #expect(result == .success(.restarted))
+        #expect(f.settings.attempts.isEmpty, "the plain compare-and-set must never run for a flagged target")
+        try #require(f.settings.replacements.count == 1)
+        let replacement = try #require(f.settings.replacements.first)
+        #expect(replacement.paneID == f.a.id && replacement.value == value)
+        #expect(replacement.expectedStoredLiteral == "99999" && replacement.sessionID == id)
+        #expect(replacement.signalsBeforeCommit == 0 && replacement.startsBeforeCommit == 1)
+        #expect(f.port.signals.map(\.signal) == [SIGTERM])
+        #expect(f.settings.storedInvalid[f.a.id] == nil && f.settings.values[f.a.id] == value)
+
+        f.port.simulateTermination(generation: f.a.generation, rawWaitStatus: 0)
+        await F.settle { f.a.state == .running }
+        _ = try F.resumeRequest(f, count: 2, value: value.map { String($0) })
+        #expect(f.a.claudeSessionID == id)
+    }
+
+    /// A19, SP12. Between begin and apply the cell changes, is repaired to a
+    /// valid 300000, or is removed. Fails if apply skips the replace's
+    /// literal compare, calls setOverride for the flagged target (the
+    /// removed arm would then write, and the repaired arm would be refused
+    /// by the wrong path), writes, or signals. The flagged permit runs first.
+    @Test(arguments: ["changed", "repaired", "removed"])
+    func applyToAFlaggedTargetRefusesAChangedCell(arm: String) throws {
+        try F.requireFlaggedPermit()
+        let f = try F.make()
+        defer { f.finish() }
+        f.settings.storedInvalid[f.a.id] = "99999"
+        let target = try f.capture()
+        try #require(target.invalidStoredLiteral == "99999")
+        switch arm {
+        case "changed":
+            f.settings.storedInvalid[f.a.id] = "1000001"
+        case "repaired":
+            f.settings.storedInvalid[f.a.id] = nil
+            f.settings.values[f.a.id] = 300_000
+        default:
+            f.settings.storedInvalid[f.a.id] = nil
+        }
+        let invalid = f.settings.storedInvalid[f.a.id]
+        let value = f.settings.values[f.a.id]
+
+        #expect(f.workspace.applyClaudeAutoCompaction(target, windowTokens: 200_000) == .failure(.staleTarget))
+
+        #expect(f.settings.replaceAttempts == [f.a.id], "a flagged target is applied through the repair path only")
+        #expect(f.settings.attempts.isEmpty)
+        #expect(f.settings.replacements.isEmpty && f.settings.writes.isEmpty)
+        #expect(f.settings.storedInvalid[f.a.id] == invalid && f.settings.values[f.a.id] == value)
+        #expect(f.port.signals.isEmpty && f.port.startedRequests.count == 1)
+        #expect(f.a.state == .running)
+    }
+
+    /// A7, SP11 (real database). The record's raw `cli` is `'CODEX'`, which
+    /// the decoder loads as Claude. Fails if GRDBClaudeAutoCompactionStore's
+    /// owner check keeps the raw `cli == 'claude'` test: begin would fail
+    /// with unsupportedPane although the pane runs Claude. Begin must give
+    /// an unflagged target with no window, and the save must store 200000.
+    @Test func degradedCLIPaneOpensTheEditorAndSaves() async throws {
+        let r = try await F.makeRealDatabase(rawCLI: "CODEX")
+        defer { r.finish() }
+        let window = PerWindowWorkspaceFixture.openWindow(r.workspace, hosting: [r.workstreamID], key: true)
+        let session = try #require(r.workspace.panes.first(where: { $0.id == r.record.id }))
+        try #require(session.cli == .claude && session.state == .dormant)
+        try #require(try await D.cell(r.url, pane: r.record.id) == "")
+
+        let begin = r.workspace.beginClaudeAutoCompactionEdit(paneID: r.record.id, inWindow: window)
+
+        guard case .success(let target) = begin else {
+            Issue.record("begin must accept a pane whose raw cli degrades to Claude; got \(begin)")
+            return
+        }
+        #expect(target.originalWindowTokens == nil && target.invalidStoredLiteral == nil)
+        #expect(r.workspace.applyClaudeAutoCompaction(target, windowTokens: 200_000) == .success(.savedForNextStart(.inactivePane)))
+        #expect(try await D.cell(r.url, pane: r.record.id) == "integer|200000")
+        #expect(try await D.cell(r.url, pane: r.sibling.id) == "integer|500000")
+    }
+
+    /// A20, SP12, SP13 (end to end, real database). A restored dormant
+    /// Claude pane's cell is 99999. Fails if Resume launches (readOverride
+    /// stopped failing closed), refuses with anything but the
+    /// invalid-setting text, or drops the conversation ID; if begin cannot
+    /// open the flagged editor; if apply does not repair the cell through
+    /// replaceInvalidOverride (the raw row must become `integer|200000`, or
+    /// be deleted for Use Claude Default); or if the synchronous respawn from
+    /// preflight-failed does not resume the same ID with the new window.
+    @Test(arguments: [Int64(200_000), nil] as [Int64?])
+    func invalidCellIsRepairedInAppAndThePaneRestarts(value: Int64?) async throws {
+        let r = try await F.makeRealDatabase(seed: 99_999)
+        defer { r.finish() }
+        try #require(try await D.cell(r.url, pane: r.record.id) == "integer|99999")
+        let window = PerWindowWorkspaceFixture.openWindow(r.workspace, hosting: [r.workstreamID], key: true)
+        let session = try #require(r.workspace.panes.first(where: { $0.id == r.record.id }))
+        let port = try #require(session.port as? FakeChildProcessPort)
+        let id = try #require(r.record.claudeSessionId)
+        CodexAutoCompactionSpawnFixture.layOut(session)
+        try #require(session.state == .dormant && port.startedRequests.isEmpty)
+
+        session.resume()
+
+        #expect(D.preflightReason(session) == D.invalidSettingRefusal)
+        #expect(port.startedRequests.isEmpty && session.claudeSessionID == id)
+        guard case .preflightFailed = session.state else {
+            Issue.record("Resume must refuse an invalid stored window; got \(session.state)")
+            return
+        }
+
+        let begin = r.workspace.beginClaudeAutoCompactionEdit(paneID: r.record.id, inWindow: window)
+        guard case .success(let target) = begin else {
+            Issue.record("begin must open the flagged editor for the invalid cell; got \(begin)")
+            return
+        }
+        #expect(target.invalidStoredLiteral == "99999" && target.originalWindowTokens == nil)
+        #expect(target.sessionID == id)
+
+        #expect(r.workspace.applyClaudeAutoCompaction(target, windowTokens: value) == .success(.restarted))
+
+        if let value {
+            #expect(try await D.cell(r.url, pane: r.record.id) == "integer|\(value)")
+        } else {
+            #expect(try await D.query(r.url, "SELECT count(*) FROM paneClaudeAutoCompaction WHERE paneId='\(D.lower(r.record.id))';") == "0")
+        }
+        #expect(try await D.cell(r.url, pane: r.sibling.id) == "integer|500000")
+        _ = try F.resumeRequest(session, port: port, count: 1, value: value.map { String($0) })
+        #expect(session.claudeSessionID == id)
     }
 }

@@ -21,14 +21,32 @@ enum ClaudeAutoCompactionWorkspaceFixture {
             let startsBeforeCommit: Int
         }
 
+        /// Amendment 1: one recorded `replaceInvalidOverride` commit.
+        nonisolated struct Replacement {
+            let paneID: PaneID
+            let value: Int64?
+            let expectedStoredLiteral: String
+            let sessionID: UUID?
+            let signalsBeforeCommit: Int
+            let startsBeforeCommit: Int
+        }
+
         let owners: FakeWorkstreamStore
         var values: [PaneID: Int64] = [:]
+        /// Amendment 1: a pane's invalid cell, as its SQLite `quote()` text.
+        /// It shadows `values` the way an unreadable row does in the real
+        /// store: reads and the plain compare-and-set refuse it.
+        var storedInvalid: [PaneID: String] = [:]
         var readFailure: ClaudeAutoCompactionError?
         var writeFailure: ClaudeAutoCompactionError?
         var effectCounts: (() -> (signals: Int, starts: Int))?
         private(set) var reads: [PaneID] = []
         private(set) var attempts: [PaneID] = []
         private(set) var writes: [Write] = []
+        /// Amendment 1: `readStoredSetting` calls only (each is also in `reads`).
+        private(set) var storedSettingReads: [PaneID] = []
+        private(set) var replaceAttempts: [PaneID] = []
+        private(set) var replacements: [Replacement] = []
 
         init(owners: FakeWorkstreamStore) { self.owners = owners }
 
@@ -36,7 +54,36 @@ enum ClaudeAutoCompactionWorkspaceFixture {
             reads.append(paneID)
             if let readFailure { throw readFailure }
             _ = try owner(paneID)
+            if storedInvalid[paneID] != nil { throw ClaudeAutoCompactionError.invalidStoredValue }
             return values[paneID]
+        }
+
+        func readStoredSetting(paneID: PaneID) throws -> ClaudeAutoCompactionStoredSetting {
+            reads.append(paneID)
+            storedSettingReads.append(paneID)
+            if let readFailure { throw readFailure }
+            _ = try owner(paneID)
+            if let literal = storedInvalid[paneID] { return .invalid(storedLiteral: literal) }
+            if let value = values[paneID] { return .valid(value) }
+            return .none
+        }
+
+        func replaceInvalidOverride(paneID: PaneID, windowTokens: Int64?, expectedStoredLiteral: String, expectedSessionID: UUID?) throws {
+            replaceAttempts.append(paneID)
+            if let writeFailure { throw writeFailure }
+            // Literal plan range, independent of ClaudeAutoCompactionPolicy.
+            guard windowTokens.map({ $0 >= 100_000 && $0 <= 1_000_000 }) ?? true else {
+                throw ClaudeAutoCompactionError.outOfRange
+            }
+            let record = try owner(paneID)
+            guard record.claudeSessionId == expectedSessionID,
+                  storedInvalid[paneID] == expectedStoredLiteral else { throw ClaudeAutoCompactionError.staleTarget }
+            let counts = effectCounts?() ?? (signals: 0, starts: 0)
+            storedInvalid[paneID] = nil
+            values[paneID] = windowTokens
+            replacements.append(Replacement(paneID: paneID, value: windowTokens,
+                                            expectedStoredLiteral: expectedStoredLiteral, sessionID: expectedSessionID,
+                                            signalsBeforeCommit: counts.signals, startsBeforeCommit: counts.starts))
         }
 
         func setOverride(paneID: PaneID, windowTokens: Int64?, expectedWindowTokens: Int64?, expectedSessionID: UUID?) throws {
@@ -47,8 +94,10 @@ enum ClaudeAutoCompactionWorkspaceFixture {
             guard windowTokens.map({ $0 >= 100_000 && $0 <= 1_000_000 }) ?? true else {
                 throw ClaudeAutoCompactionError.outOfRange
             }
-            guard values[paneID] == expectedWindowTokens,
-                  record.claudeSessionId == expectedSessionID else { throw ClaudeAutoCompactionError.staleTarget }
+            guard record.claudeSessionId == expectedSessionID else { throw ClaudeAutoCompactionError.staleTarget }
+            // The real store cannot compare against a cell it cannot read.
+            if storedInvalid[paneID] != nil { throw ClaudeAutoCompactionError.invalidStoredValue }
+            guard values[paneID] == expectedWindowTokens else { throw ClaudeAutoCompactionError.staleTarget }
             let counts = effectCounts?() ?? (signals: 0, starts: 0)
             values[paneID] = windowTokens
             writes.append(Write(paneID: paneID, value: windowTokens, expected: expectedWindowTokens,
@@ -82,7 +131,9 @@ enum ClaudeAutoCompactionWorkspaceFixture {
 
         /// Inputs at the editor/apply boundary, derived from real current
         /// fixture state, never from production begin, so each apply test
-        /// reaches the apply stub on its own.
+        /// reaches the apply stub on its own. Amendment 1: a pane with a
+        /// `storedInvalid` cell captures a flagged target (no original
+        /// window, the cell's literal).
         func capture(_ session: PaneSession? = nil) throws -> ClaudeAutoCompactionEditTarget {
             let session = session ?? a
             let record = try #require(workspace.workstreams.panesByWorkstream[session.workstreamID]?.first(where: { $0.id == session.id }))
@@ -94,9 +145,11 @@ enum ClaudeAutoCompactionWorkspaceFixture {
             try #require(current.cli == .claude && record.cli == .claude)
             try #require(workspace.windows.openWindowIDs.contains(window))
             try #require(workspace.windows.window(hosting: record.workstreamId) == window)
+            let literal = settings.storedInvalid[record.id]
             return ClaudeAutoCompactionEditTarget(id: UUID(), paneID: record.id, windowID: window,
                 generation: current.generation, sessionID: current.claudeSessionID,
-                originalWindowTokens: settings.values[record.id], displayName: record.displayName)
+                originalWindowTokens: literal == nil ? settings.values[record.id] : nil,
+                displayName: record.displayName, invalidStoredLiteral: literal)
         }
 
         /// Production begin; a failure is a `#require` failure naming it.
@@ -201,6 +254,21 @@ enum ClaudeAutoCompactionWorkspaceFixture {
         try #require(f.port.signals.map(\.signal) == [SIGTERM])
     }
 
+    /// Amendment 1 (A17-A19 permit): a running Claude pane with an invalid
+    /// cell `"99999"` repairs it to 200000 through the flagged target's
+    /// replace and is signalled once; the plain compare-and-set is untouched.
+    static func requireFlaggedPermit() throws {
+        let f = try make()
+        defer { f.finish() }
+        f.settings.storedInvalid[f.a.id] = "99999"
+        let target = try f.capture()
+        try #require(target.invalidStoredLiteral == "99999" && target.originalWindowTokens == nil)
+        try f.requireApply(target, value: 200_000, outcome: .restarted)
+        try #require(f.settings.values[f.a.id] == 200_000 && f.settings.storedInvalid[f.a.id] == nil)
+        try #require(f.settings.replacements.count == 1 && f.settings.attempts.isEmpty)
+        try #require(f.port.signals.map(\.signal) == [SIGTERM])
+    }
+
     /// Existing bounded MainActor-yield join from the lifecycle suites.
     /// Callers always require the positive terminal state after it returns.
     static func settle(_ condition: () -> Bool) async {
@@ -275,7 +343,9 @@ enum ClaudeAutoCompactionWorkspaceFixture {
     /// surviving control seeded by raw SQL; `seed` optionally seeds the
     /// record's own row the same way. `supersede` marks the database as
     /// written by a newer build before the workspace opens it.
-    static func makeRealDatabase(seed: Int64? = nil, supersede: Bool = false) async throws -> RealDatabase {
+    /// Amendment 1: `rawCLI` rewrites the record's raw `cli` column before
+    /// the workspace loads it (A7).
+    static func makeRealDatabase(seed: Int64? = nil, supersede: Bool = false, rawCLI: String? = nil) async throws -> RealDatabase {
         typealias D = ClaudeAutoCompactionFixture
         let url = try CodexAutoCompactionFixture.databaseURL()
         let database = try KlassTermDatabase.open(fileURL: url, legacyRegistryURL: nil)
@@ -292,6 +362,9 @@ enum ClaudeAutoCompactionWorkspaceFixture {
         try await D.execute(url, "INSERT INTO paneClaudeAutoCompaction(paneId,windowTokens) VALUES('\(D.lower(sibling.id))',500000);")
         if let seed {
             try await D.execute(url, "INSERT INTO paneClaudeAutoCompaction(paneId,windowTokens) VALUES('\(D.lower(record.id))',\(seed));")
+        }
+        if let rawCLI {
+            try await D.setRawColumn(url, pane: record.id, column: "cli", to: rawCLI)
         }
         if supersede {
             try await D.execute(url, "INSERT INTO grdb_migrations(identifier) VALUES('v999_claude_auto_compaction_readonly_fixture');")

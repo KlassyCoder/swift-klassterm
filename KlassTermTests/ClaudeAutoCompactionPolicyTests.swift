@@ -118,4 +118,84 @@ struct ClaudeAutoCompactionPolicyTests {
         #expect(ClaudeAutoCompactionPolicy.childUserVariables(input, windowTokens: nil) == input)
         #expect(ClaudeAutoCompactionPolicy.childUserVariables([], windowTokens: 200_000) == [])
     }
+
+    // MARK: - Amendment 1
+
+    nonisolated struct OwnerArm: Sendable, CustomTestStringConvertible {
+        let cli: String?
+        let kind: String?
+        let owns: Bool
+        var testDescription: String { "\(cli.debugDescription), \(kind.debugDescription) -> \(owns)" }
+    }
+
+    /// A1, SP11. Literal truth table from Amendment 1. Fails if
+    /// ClaudeAutoCompactionPolicy.ownsOverride keeps the raw
+    /// `rawCLI == "claude"` test (every degraded cli arm, including the
+    /// `"CODEX"` permit each arm runs first, would be refused), tests only
+    /// `rawCLI != "codex"` (`"shell"` would be owned), trims or lowercases
+    /// the cli before the decoder (`"codex "` and `"CODEX"` would be refused
+    /// as Codex), or trims or case-folds `kind` (`"terminal "` and
+    /// `"Terminal"` would be owned). `cli` junk degrades to Claude like
+    /// CLIKind's tolerant decoder; `kind` stays exact.
+    @Test(arguments: [
+        OwnerArm(cli: "claude", kind: "terminal", owns: true),
+        OwnerArm(cli: "CODEX", kind: "terminal", owns: true),
+        OwnerArm(cli: "", kind: "terminal", owns: true),
+        OwnerArm(cli: "codex ", kind: "terminal", owns: true),
+        OwnerArm(cli: "claude ", kind: "terminal", owns: true),
+        OwnerArm(cli: "future-cli", kind: "terminal", owns: true),
+        OwnerArm(cli: nil, kind: "terminal", owns: true),
+        OwnerArm(cli: "codex", kind: "terminal", owns: false),
+        OwnerArm(cli: "shell", kind: "terminal", owns: false),
+        OwnerArm(cli: "claude", kind: "apiChat", owns: false),
+        OwnerArm(cli: "claude", kind: "terminal ", owns: false),
+        OwnerArm(cli: "claude", kind: "Terminal", owns: false),
+        OwnerArm(cli: "claude", kind: nil, owns: false),
+        OwnerArm(cli: "claude", kind: "future-kind", owns: false),
+    ])
+    func ownershipFollowsTheCLIDecoderAndExactKind(arm: OwnerArm) {
+        // Permits: the canonical owner, and a degraded cli that launches as
+        // Claude, so neither an always-false nor the old raw rule passes.
+        #expect(ClaudeAutoCompactionPolicy.ownsOverride(rawCLI: "claude", rawKind: "terminal"))
+        #expect(ClaudeAutoCompactionPolicy.ownsOverride(rawCLI: "CODEX", rawKind: "terminal"))
+        // Refusal control: an always-true cannot pass either.
+        #expect(!ClaudeAutoCompactionPolicy.ownsOverride(rawCLI: "codex", rawKind: "terminal"))
+        #expect(ClaudeAutoCompactionPolicy.ownsOverride(rawCLI: arm.cli, rawKind: arm.kind) == arm.owns)
+    }
+
+    nonisolated struct RefusalArm: Sendable, CustomTestStringConvertible {
+        let make: @Sendable () -> any Error
+        let invalid: Bool
+        let label: String
+        var testDescription: String { label }
+    }
+
+    /// A4, A15, SP14. Literal texts from the amendment's Signatures. Fails
+    /// if ClaudeAutoCompactionPolicy.spawnRefusalReason returns one text for
+    /// every error, maps `.persistenceFailed` (or any other read failure)
+    /// to the editor text, omits `.outOfRange` (the callback's 99999 is
+    /// refused by `arguments` as outOfRange), or matches by the error's
+    /// description: Codex's own `.invalidStoredValue` and `.outOfRange` are
+    /// not Claude errors and must give the read-failure text. Also fails if
+    /// either constant's wording changes.
+    @Test(arguments: [
+        RefusalArm(make: { ClaudeAutoCompactionError.invalidStoredValue }, invalid: true, label: "invalidStoredValue"),
+        RefusalArm(make: { ClaudeAutoCompactionError.outOfRange }, invalid: true, label: "outOfRange"),
+        RefusalArm(make: { ClaudeAutoCompactionError.persistenceFailed }, invalid: false, label: "persistenceFailed"),
+        RefusalArm(make: { ClaudeAutoCompactionError.paneGone }, invalid: false, label: "paneGone"),
+        RefusalArm(make: { ClaudeAutoCompactionError.unsupportedPane }, invalid: false, label: "unsupportedPane"),
+        RefusalArm(make: { ClaudeAutoCompactionError.staleTarget }, invalid: false, label: "staleTarget"),
+        RefusalArm(make: { ClaudeAutoCompactionError.readOnly }, invalid: false, label: "readOnly"),
+        RefusalArm(make: { ClaudeAutoCompactionError.invalidInput }, invalid: false, label: "invalidInput"),
+        RefusalArm(make: { CocoaError(.fileReadUnknown) }, invalid: false, label: "CocoaError"),
+        RefusalArm(make: { CodexAutoCompactionError.invalidStoredValue }, invalid: false, label: "Codex invalidStoredValue"),
+        RefusalArm(make: { CodexAutoCompactionError.outOfRange }, invalid: false, label: "Codex outOfRange"),
+    ])
+    func spawnRefusalTextNamesAWorkingRemedy(arm: RefusalArm) {
+        let invalidText = "This pane's saved auto-compaction window is not valid, so the pane was not started. Choose Set Auto-Compaction Threshold in this pane's sidebar menu to save a valid window or use Claude Default. A pane with a saved conversation restarts after you save; otherwise choose Restart Pane."
+        let readText = "Could not read this pane's auto-compaction setting, so the pane was not started. Choose Restart Pane to try again."
+        #expect(ClaudeAutoCompactionPolicy.invalidSettingRefusal == invalidText)
+        #expect(ClaudeAutoCompactionPolicy.readFailureRefusal == readText)
+        #expect(ClaudeAutoCompactionPolicy.spawnRefusalReason(for: arm.make()) == (arm.invalid ? invalidText : readText))
+    }
 }

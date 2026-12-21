@@ -135,7 +135,12 @@ struct ClaudeAutoCompactionSurfaceTests {
         #expect(!codexMenu.contains(".claude"))
     }
 
-    /// R48. Fails if ClaudeAutoCompactionEditorSheet drops the visible
+    /// R48 (amended by A6). Fails if ClaudeAutoCompactionEditorSheet drops
+    /// the PCT disclosure or places it anywhere but directly after the
+    /// window-variable text and before the error (finding 3: D3 passes
+    /// `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE` from KlassTerm's own Environment
+    /// settings, and it can move compaction below 100000). Also fails if it
+    /// drops the visible
     /// Tokens label or its accessibility label, binds a second field or
     /// another property, dismisses outside a successful save or default,
     /// makes Cancel apply anything, renders the raw error instead of
@@ -172,6 +177,7 @@ struct ClaudeAutoCompactionSurfaceTests {
             "Use Claude Default follows Claude Code's own settings, such as /autocompact and autoCompactWindow, without a KlassTerm override.",
             "Saving restarts this session immediately, including during a turn. Inactive panes save for their next Resume; panes without a saved conversation ID save for their next start.",
             "While this override is set, a CLAUDE_CODE_AUTO_COMPACT_WINDOW variable from KlassTerm's Environment settings is not passed to this pane. The same variable set in Claude Code's own settings still takes precedence, and the window has no effect when Claude Code's auto-compact is turned off. Requires Claude Code 2.1.221 or later.",
+            "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE, set in KlassTerm's Environment settings or in Claude Code's own settings, still applies and can make Claude Code compact earlier inside this window, even below 100000 tokens.",
         ]
         var lastOffset = body.body.startIndex
         for text in disclosures {
@@ -182,6 +188,19 @@ struct ClaudeAutoCompactionSurfaceTests {
                 lastOffset = range.upperBound
             }
         }
+        // A6: the PCT text is the last disclosure, directly after the
+        // window-variable text, with only its `.font(.callout)` between
+        // them, and before the error.
+        let pctText = "Text(\"CLAUDE_AUTOCOMPACT_PCT_OVERRIDE, set in KlassTerm's Environment settings or in Claude Code's own settings, still applies and can make Claude Code compact earlier inside this window, even below 100000 tokens.\")"
+        let windowText = "Text(\"While this override is set, a CLAUDE_CODE_AUTO_COMPACT_WINDOW variable from KlassTerm's Environment settings is not passed to this pane. The same variable set in Claude Code's own settings still takes precedence, and the window has no effect when Claude Code's auto-compact is turned off. Requires Claude Code 2.1.221 or later.\")"
+        #expect(compactBody.contains(Self.compact(windowText + ".font(.callout)" + pctText + ".font(.callout)")),
+                "the PCT disclosure directly follows the window-variable disclosure, both as callout text")
+        if let pct = body.body.range(of: pctText), let errorBlock = body.body.range(of: "if let error = model.error") {
+            #expect(pct.upperBound <= errorBlock.lowerBound, "the PCT disclosure precedes the error text")
+        } else {
+            Issue.record("the PCT disclosure and the error block must both be rendered in the sheet body")
+        }
+
         for codexOnly in ["Use Codex Default", "Codex configuration", "background server", "useCodexDefault"] {
             #expect(!sheet.contains(codexOnly), "the Claude sheet must not carry Codex wording")
         }

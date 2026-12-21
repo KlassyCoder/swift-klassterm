@@ -10,6 +10,13 @@ protocol ClaudeAutoCompactionStore {
         expectedWindowTokens: Int64?,
         expectedSessionID: UUID?
     ) throws
+    func readStoredSetting(paneID: PaneID) throws -> ClaudeAutoCompactionStoredSetting
+    func replaceInvalidOverride(
+        paneID: PaneID,
+        windowTokens: Int64?,
+        expectedStoredLiteral: String,
+        expectedSessionID: UUID?
+    ) throws
 }
 
 /// Owns validation and compare-and-set inside the same database transaction.
@@ -83,6 +90,21 @@ struct GRDBClaudeAutoCompactionStore: ClaudeAutoCompactionStore {
         }
     }
 
+    // Amendment 1 AI1 stub: sentinel.
+    func readStoredSetting(paneID: PaneID) throws -> ClaudeAutoCompactionStoredSetting {
+        .invalid(storedLiteral: "STUB")
+    }
+
+    // Amendment 1 AI1 stub: always fails.
+    func replaceInvalidOverride(
+        paneID: PaneID,
+        windowTokens: Int64?,
+        expectedStoredLiteral: String,
+        expectedSessionID: UUID?
+    ) throws {
+        throw ClaudeAutoCompactionError.persistenceFailed
+    }
+
     private static func owner(_ db: Database, paneID: PaneID) throws -> Row {
         guard let row = try Row.fetchOne(db, sql: "SELECT cli, kind, claudeSessionId FROM pane WHERE id = ?", arguments: [paneID]) else {
             throw ClaudeAutoCompactionError.paneGone
@@ -135,5 +157,20 @@ final class InMemoryClaudeAutoCompactionStore: ClaudeAutoCompactionStore {
         // Placeholder workstreams have no database owners or session records.
         // Their workspace validates identity; real stores never fall back here.
         overrides[paneID] = windowTokens
+    }
+
+    // Amendment 1 AI1 stub: sentinel.
+    func readStoredSetting(paneID: PaneID) throws -> ClaudeAutoCompactionStoredSetting {
+        .invalid(storedLiteral: "STUB")
+    }
+
+    // Amendment 1 AI1 stub: always fails.
+    func replaceInvalidOverride(
+        paneID: PaneID,
+        windowTokens: Int64?,
+        expectedStoredLiteral: String,
+        expectedSessionID: UUID?
+    ) throws {
+        throw ClaudeAutoCompactionError.persistenceFailed
     }
 }

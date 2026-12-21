@@ -129,11 +129,13 @@ struct ClaudeAutoCompactionStoreTests {
         case missing, codex, shell, apiChat
     }
 
-    /// R8, SP10. Fails if GRDBClaudeAutoCompactionStore's owner check drops
-    /// the raw `cli == 'claude'` test (Codex and shell would be accepted),
-    /// the raw `kind == 'terminal'` test (the Claude-tagged API chat would
-    /// be accepted), or reports a missing owner as anything but paneGone.
-    /// The saved pair is the permit; no row may change.
+    /// R8, SP10, SP11. Fails if GRDBClaudeAutoCompactionStore's owner check
+    /// stops following the record decoder for `cli` in a way that accepts a
+    /// recognised other CLI (raw `codex` and `shell` decode to themselves and
+    /// must be refused), drops the exact raw `kind == 'terminal'` test (the
+    /// Claude-tagged API chat would be accepted), or reports a missing owner
+    /// as anything but paneGone. The saved pair is the permit; no row may
+    /// change. Degraded `cli` values are owned (A2, A3).
     @Test(arguments: UnsupportedOwner.allCases)
     func unsupportedOwnersRefuseReadAndWrite(owner shape: UnsupportedOwner) async throws {
         let f = try F.makeDatabase()
@@ -443,5 +445,361 @@ struct ClaudeAutoCompactionStoreTests {
         }
         #expect(try await F.query(f.url, codexRowsSQL) == codexRows)
         #expect(try await F.rows(f.url) == "\(F.lower(f.a.id))|integer|200000")
+    }
+
+    // MARK: - Amendment 1
+
+    nonisolated struct DegradedCLI: Sendable, CustomTestStringConvertible {
+        let raw: String
+        var testDescription: String { "[\(raw)]" }
+    }
+
+    nonisolated static let degradedCLIs = [DegradedCLI(raw: "CODEX"), DegradedCLI(raw: ""),
+                                           DegradedCLI(raw: "codex "), DegradedCLI(raw: "future-cli")]
+
+    /// Forces A's raw `cli` and proves the record decoder still loads it as
+    /// a Claude pane, so the store and the launched runtime must agree.
+    private func requireDegraded(_ f: F.DatabaseFixture, raw: String) async throws {
+        try await F.setRawColumn(f.url, pane: f.a.id, column: "cli", to: raw)
+        let loaded = try #require(try f.workstreams.loadAll().panes.first(where: { $0.id == f.a.id }))
+        try #require(loaded.cli == .claude && loaded.kind == .terminal,
+                     "fixture premise: the tolerant decoder loads the degraded row as a Claude terminal pane")
+    }
+
+    /// A2, SP11. Fails if GRDBClaudeAutoCompactionStore's owner check keeps
+    /// the raw `cli == 'claude'` comparison instead of
+    /// ClaudeAutoCompactionPolicy.ownsOverride (each read would throw
+    /// unsupportedPane, and the spawn would refuse a pane that launches as
+    /// Claude). With no row, readOverride is nil and readStoredSetting is
+    /// `.none`. B (raw `claude`, 500000) is the permit.
+    @Test(arguments: ClaudeAutoCompactionStoreTests.degradedCLIs)
+    func degradedCLIOwnerReadsWithoutARow(cli: DegradedCLI) async throws {
+        let f = try F.makeDatabase()
+        try F.requireSave(f.store, pane: f.b, value: 500_000, expected: nil)
+        try await requireDegraded(f, raw: cli.raw)
+        try #require(try await F.cell(f.url, pane: f.a.id) == "", "fixture premise: A has no override row")
+        let none: Result<Int64?, F.Caught> = .success(nil)
+        let noneSetting: Result<ClaudeAutoCompactionStoredSetting, F.Caught> = .success(ClaudeAutoCompactionStoredSetting.none)
+        let permit: Result<ClaudeAutoCompactionStoredSetting, F.Caught> = .success(.valid(500_000))
+
+        let read1 = F.result { try f.store.readStoredSetting(paneID: f.b.id) }
+        #expect(read1 == permit)
+        let read2 = F.result { try f.store.readOverride(paneID: f.a.id) }
+        #expect(read2 == none)
+        let read3 = F.result { try f.store.readStoredSetting(paneID: f.a.id) }
+        #expect(read3 == noneSetting)
+        #expect(try await F.rows(f.url) == "\(F.lower(f.b.id))|integer|500000")
+    }
+
+    /// A3, SP11. Fails if the owner rule refuses a degraded `cli` on the
+    /// write path (setOverride would throw unsupportedPane, so the editor
+    /// could never save for a pane that launches as Claude). The stored row
+    /// is read back raw (`integer|200000`) and through readOverride.
+    @Test(arguments: ClaudeAutoCompactionStoreTests.degradedCLIs)
+    func degradedCLIOwnerSavesAndReadsBack(cli: DegradedCLI) async throws {
+        let f = try F.makeDatabase()
+        try await requireDegraded(f, raw: cli.raw)
+        try #require(try await F.cell(f.url, pane: f.a.id) == "", "fixture premise: A has no override row")
+
+        try F.requireSave(f.store, pane: f.a, value: 200_000, expected: nil)
+
+        #expect(try await F.cell(f.url, pane: f.a.id) == "integer|200000")
+        let saved: Result<Int64?, F.Caught> = .success(200_000)
+        let read4 = F.result { try f.store.readOverride(paneID: f.a.id) }
+        #expect(read4 == saved)
+    }
+
+    nonisolated enum RefusedOwner: String, CaseIterable, Sendable {
+        case codex, shell, apiChat, futureKind
+    }
+
+    /// A4 (amends R8), SP11. Fails if the new owner rule accepts a raw
+    /// `codex` or `shell` (recognised other CLIs), the Claude-tagged API
+    /// chat, or an unknown `kind` on a raw `claude` row (`kind` stays
+    /// exact), on any of the four store entry points; or if a refused call
+    /// changes a row. B's `.valid(500000)` from readStoredSetting is the
+    /// permit, so a refuse-everything stub cannot pass.
+    @Test(arguments: RefusedOwner.allCases)
+    func recognisedOtherOwnersAreRefusedEverywhere(owner shape: RefusedOwner) async throws {
+        let f = try F.makeDatabase()
+        try await requireSavedPair(f)
+        let owner: PaneRecord
+        switch shape {
+        case .codex: owner = f.codex
+        case .shell: owner = f.shell
+        case .apiChat: owner = f.chat
+        case .futureKind:
+            owner = f.a
+            try await F.setRawColumn(f.url, pane: f.a.id, column: "kind", to: "future-kind")
+        }
+        let rawCLI = try await F.query(f.url, "SELECT cli||'|'||kind FROM pane WHERE id='\(F.lower(owner.id))';")
+        let expectedRaw = ["codex": "codex|terminal", "shell": "shell|terminal",
+                           "apiChat": "claude|apiChat", "futureKind": "claude|future-kind"][shape.rawValue]
+        try #require(rawCLI == expectedRaw, "fixture premise: the owner's raw cli and kind")
+        let baseline = try await F.rows(f.url)
+        let permit: Result<ClaudeAutoCompactionStoredSetting, F.Caught> = .success(.valid(500_000))
+        let read5 = F.result { try f.store.readStoredSetting(paneID: f.b.id) }
+        #expect(read5 == permit)
+
+        #expect(throws: ClaudeAutoCompactionError.unsupportedPane) { try f.store.readOverride(paneID: owner.id) }
+        #expect(throws: ClaudeAutoCompactionError.unsupportedPane) {
+            try f.store.setOverride(paneID: owner.id, windowTokens: 300_000, expectedWindowTokens: nil,
+                                    expectedSessionID: owner.claudeSessionId)
+        }
+        #expect(throws: ClaudeAutoCompactionError.unsupportedPane) { try f.store.readStoredSetting(paneID: owner.id) }
+        #expect(throws: ClaudeAutoCompactionError.unsupportedPane) {
+            try f.store.replaceInvalidOverride(paneID: owner.id, windowTokens: 300_000,
+                                               expectedStoredLiteral: "99999", expectedSessionID: owner.claudeSessionId)
+        }
+        #expect(try await F.rows(f.url) == baseline)
+    }
+
+    nonisolated struct InvalidCell: Sendable, CustomTestStringConvertible {
+        let literal: String
+        let raw: String
+        /// SQLite `quote()` of the cell, written out by hand.
+        let quoted: String
+        var testDescription: String { literal }
+    }
+
+    nonisolated static let invalidCells = [
+        InvalidCell(literal: "99999", raw: "integer|99999", quoted: "99999"),
+        InvalidCell(literal: "1000001", raw: "integer|1000001", quoted: "1000001"),
+        InvalidCell(literal: "0", raw: "integer|0", quoted: "0"),
+        InvalidCell(literal: "200000.5", raw: "real|200000.5", quoted: "200000.5"),
+        InvalidCell(literal: "'200000x'", raw: "text|'200000x'", quoted: "'200000x'"),
+        InvalidCell(literal: "X'00'", raw: "blob|X'00'", quoted: "X'00'"),
+    ]
+
+    /// A8, SP13, SP15. Fails if GRDBClaudeAutoCompactionStore.readStoredSetting
+    /// omits the range check or the raw `typeof == 'integer'` check (a cell
+    /// would read as `.valid`), reports the literal through a coercing
+    /// conversion or `CAST(... AS TEXT)` instead of `quote()` (text would
+    /// lose its quotes, a blob would read as empty), or throws instead of
+    /// returning `.invalid`. readOverride and setOverride must still refuse
+    /// the same cell (launch stays fail-closed; the plain compare-and-set
+    /// never overwrites what it could not read). B's `.valid(500000)` is the
+    /// permit.
+    @Test(arguments: ClaudeAutoCompactionStoreTests.invalidCells)
+    func storedSettingReportsTheInvalidCellLiteral(cell: InvalidCell) async throws {
+        let f = try F.makeDatabase()
+        try await requireSavedPair(f)
+        try await F.forceCell(f.url, pane: f.a.id, literal: cell.literal, raw: cell.raw)
+        let permit: Result<ClaudeAutoCompactionStoredSetting, F.Caught> = .success(.valid(500_000))
+        let invalid: Result<ClaudeAutoCompactionStoredSetting, F.Caught> = .success(.invalid(storedLiteral: cell.quoted))
+
+        let read6 = F.result { try f.store.readStoredSetting(paneID: f.b.id) }
+        #expect(read6 == permit)
+        let read7 = F.result { try f.store.readStoredSetting(paneID: f.a.id) }
+        #expect(read7 == invalid)
+        #expect(throws: ClaudeAutoCompactionError.invalidStoredValue) { try f.store.readOverride(paneID: f.a.id) }
+        #expect(throws: ClaudeAutoCompactionError.invalidStoredValue) { try F.save(f, pane: f.a, value: 300_000, expected: nil) }
+        #expect(try await F.cell(f.url, pane: f.a.id) == cell.raw)
+    }
+
+    /// A8 permits. Fails if readStoredSetting reports a missing row as
+    /// anything but `.none`, or a valid integer (including both inclusive
+    /// bounds, 100000 and 1000000) as anything but `.valid` of that value.
+    @Test func storedSettingReportsNoneAndValidValues() async throws {
+        let f = try F.makeDatabase()
+        try #require(try await F.cell(f.url, pane: f.a.id) == "", "fixture premise: A has no override row")
+        let noneSetting: Result<ClaudeAutoCompactionStoredSetting, F.Caught> = .success(ClaudeAutoCompactionStoredSetting.none)
+        let read8 = F.result { try f.store.readStoredSetting(paneID: f.a.id) }
+        #expect(read8 == noneSetting)
+        var previous: Int64?
+        for value in [Int64(200_000), Int64(100_000), Int64(1_000_000)] {
+            try F.requireSave(f.store, pane: f.a, value: value, expected: previous)
+            try #require(try await F.cell(f.url, pane: f.a.id) == "integer|\(value)")
+            let valid: Result<ClaudeAutoCompactionStoredSetting, F.Caught> = .success(.valid(value))
+            let read9 = F.result { try f.store.readStoredSetting(paneID: f.a.id) }
+            #expect(read9 == valid)
+            previous = value
+        }
+    }
+
+    /// A9, SP12. Fails if GRDBClaudeAutoCompactionStore.replaceInvalidOverride
+    /// cannot replace a cell of any type (it must match on `quote()`), writes
+    /// another type than integer, or touches B's row. After the repair the
+    /// plain read returns the new value.
+    @Test(arguments: ClaudeAutoCompactionStoreTests.invalidCells)
+    func replaceRepairsEachInvalidCell(cell: InvalidCell) async throws {
+        let f = try F.makeDatabase()
+        try await requireSavedPair(f)
+        try await F.forceCell(f.url, pane: f.a.id, literal: cell.literal, raw: cell.raw)
+
+        try F.requireReplace(f.store, pane: f.a, value: 300_000, literal: cell.quoted)
+
+        #expect(try await F.cell(f.url, pane: f.a.id) == "integer|300000")
+        #expect(try await F.cell(f.url, pane: f.b.id) == "integer|500000")
+        let repaired: Result<Int64?, F.Caught> = .success(300_000)
+        let read10 = F.result { try f.store.readOverride(paneID: f.a.id) }
+        #expect(read10 == repaired)
+    }
+
+    /// A10, SP12. Fails if replaceInvalidOverride(nil) writes a sentinel or
+    /// leaves the invalid cell instead of deleting the row, or deletes B's.
+    @Test(arguments: ClaudeAutoCompactionStoreTests.invalidCells)
+    func replaceWithDefaultDeletesTheInvalidRow(cell: InvalidCell) async throws {
+        let f = try F.makeDatabase()
+        try await requireSavedPair(f)
+        try await F.forceCell(f.url, pane: f.a.id, literal: cell.literal, raw: cell.raw)
+
+        try F.requireReplace(f.store, pane: f.a, value: nil, literal: cell.quoted)
+
+        #expect(try await F.query(f.url, "SELECT count(*) FROM paneClaudeAutoCompaction WHERE paneId='\(F.lower(f.a.id))';") == "0")
+        let noneSetting: Result<ClaudeAutoCompactionStoredSetting, F.Caught> = .success(ClaudeAutoCompactionStoredSetting.none)
+        let read11 = F.result { try f.store.readStoredSetting(paneID: f.a.id) }
+        #expect(read11 == noneSetting)
+        #expect(try await F.cell(f.url, pane: f.b.id) == "integer|500000")
+    }
+
+    nonisolated enum StaleCell: String, CaseIterable, Sendable {
+        case otherLiteral, repairedToValid, removed, realSpelling
+    }
+
+    /// A11, SP12. The cell changes by direct SQL after the caller read its
+    /// literal, so only a compare inside the write transaction sees it.
+    /// Fails if replaceInvalidOverride compares only existence, skips the
+    /// literal compare (`"1000001"` against a stored 99999), skips the
+    /// invalidity check (a cell repaired to 300000 would be overwritten),
+    /// upserts when the row is gone, or compares `CAST(windowTokens AS TEXT)`
+    /// or a numeric value instead of `quote()` (`"99999.0"` would match the
+    /// integer 99999). Each arm then permits the honest write.
+    @Test(arguments: StaleCell.allCases)
+    func replaceRefusesAChangedCell(stale: StaleCell) async throws {
+        let f = try F.makeDatabase()
+        try await requireSavedPair(f)
+        try await F.forceCell(f.url, pane: f.a.id, literal: "99999", raw: "integer|99999")
+        let expectedLiteral: String
+        let retained: String
+        switch stale {
+        case .otherLiteral:
+            expectedLiteral = "1000001"; retained = "integer|99999"
+        case .repairedToValid:
+            try await F.execute(f.url, "UPDATE paneClaudeAutoCompaction SET windowTokens=300000 WHERE paneId='\(F.lower(f.a.id))';")
+            expectedLiteral = "99999"; retained = "integer|300000"
+        case .removed:
+            try await F.execute(f.url, "DELETE FROM paneClaudeAutoCompaction WHERE paneId='\(F.lower(f.a.id))';")
+            expectedLiteral = "99999"; retained = ""
+        case .realSpelling:
+            expectedLiteral = "99999.0"; retained = "integer|99999"
+        }
+        try #require(try await F.cell(f.url, pane: f.a.id) == retained, "fixture premise: the current cell")
+
+        #expect(throws: ClaudeAutoCompactionError.staleTarget) {
+            try F.replace(f, pane: f.a, value: 200_000, literal: expectedLiteral)
+        }
+        #expect(try await F.cell(f.url, pane: f.a.id) == retained)
+        #expect(try await F.cell(f.url, pane: f.b.id) == "integer|500000")
+
+        switch stale {
+        case .otherLiteral, .realSpelling:
+            try F.requireReplace(f.store, pane: f.a, value: 200_000, literal: "99999")
+        case .repairedToValid:
+            try F.requireSave(f.store, pane: f.a, value: 200_000, expected: 300_000)
+        case .removed:
+            try F.requireSave(f.store, pane: f.a, value: 200_000, expected: nil)
+        }
+        #expect(try await F.cell(f.url, pane: f.a.id) == "integer|200000")
+    }
+
+    nonisolated enum ReplaceRefusal: String, CaseIterable, Sendable {
+        case changedConversation, readOnlyStore, belowRange, aboveRange
+    }
+
+    /// A12, SP4, SP12. Fails if replaceInvalidOverride drops the durable
+    /// conversation compare (changed by direct SQL after capture), omits its
+    /// `isReadOnly` guard or checks it after the range, or checks the new
+    /// value's range after the owner SQL or not at all (99999 = 100000 - 1
+    /// and 1000001 = 1000000 + 1 must say outOfRange even for a missing
+    /// owner). The conversation arm then permits a repair with the new ID.
+    @Test(arguments: ReplaceRefusal.allCases)
+    func replaceRefusesStaleReadOnlyAndOutOfRange(refusal: ReplaceRefusal) async throws {
+        let f = try F.makeDatabase()
+        try await requireSavedPair(f)
+        try await F.forceCell(f.url, pane: f.a.id, literal: "99999", raw: "integer|99999")
+        switch refusal {
+        case .changedConversation:
+            let replacement = UUID()
+            try #require(replacement != f.a.claudeSessionId)
+            try await F.execute(f.url, "UPDATE pane SET claudeSessionId='\(F.lower(replacement))' WHERE id='\(F.lower(f.a.id))';")
+            #expect(throws: ClaudeAutoCompactionError.staleTarget) {
+                try F.replace(f, pane: f.a, value: 200_000, literal: "99999")
+            }
+            #expect(try await F.cell(f.url, pane: f.a.id) == "integer|99999")
+            try F.requireReplace(f.store, pane: f.a, value: 200_000, literal: "99999", sessionID: replacement)
+            #expect(try await F.cell(f.url, pane: f.a.id) == "integer|200000")
+        case .readOnlyStore:
+            let store = GRDBClaudeAutoCompactionStore(queue: f.database.queue, isReadOnly: true)
+            let values: [Int64?] = [200_000, 99_999, nil]
+            for value in values {
+                #expect(throws: ClaudeAutoCompactionError.readOnly) {
+                    try store.replaceInvalidOverride(paneID: f.a.id, windowTokens: value,
+                                                     expectedStoredLiteral: "99999", expectedSessionID: f.a.claudeSessionId)
+                }
+            }
+            #expect(try await F.cell(f.url, pane: f.a.id) == "integer|99999")
+            try F.requireReplace(f.store, pane: f.a, value: 200_000, literal: "99999")
+        case .belowRange, .aboveRange:
+            let value: Int64 = refusal == .belowRange ? 99_999 : 1_000_001
+            #expect(throws: ClaudeAutoCompactionError.outOfRange) {
+                try F.replace(f, pane: f.a, value: value, literal: "99999")
+            }
+            #expect(throws: ClaudeAutoCompactionError.outOfRange) {
+                try f.store.replaceInvalidOverride(paneID: PaneID(), windowTokens: value,
+                                                   expectedStoredLiteral: "99999", expectedSessionID: nil)
+            }
+            #expect(try await F.cell(f.url, pane: f.a.id) == "integer|99999")
+            try F.requireReplace(f.store, pane: f.a, value: 100_000, literal: "99999")
+            #expect(try await F.cell(f.url, pane: f.a.id) == "integer|100000")
+        }
+        #expect(try await F.cell(f.url, pane: f.b.id) == "integer|500000")
+    }
+
+    /// A13, SP12. Fails if replaceInvalidOverride skips its "the current cell
+    /// is invalid" check: the literal of a valid 200000 matches its own
+    /// `quote()`, so only that check refuses. The plain compare-and-set is
+    /// the permit for a valid cell.
+    @Test func replaceRefusesAValidCell() async throws {
+        let f = try F.makeDatabase()
+        try await requireSavedPair(f)
+        try #require(try await F.cell(f.url, pane: f.a.id) == "integer|200000")
+
+        #expect(throws: ClaudeAutoCompactionError.staleTarget) {
+            try F.replace(f, pane: f.a, value: 300_000, literal: "200000")
+        }
+        #expect(throws: ClaudeAutoCompactionError.staleTarget) {
+            try F.replace(f, pane: f.a, value: nil, literal: "200000")
+        }
+        #expect(try await F.rows(f.url) == pairRows(f))
+        try F.requireSave(f.store, pane: f.a, value: 300_000, expected: 200_000)
+        #expect(try await F.cell(f.url, pane: f.a.id) == "integer|300000")
+    }
+
+    /// A14. Fails if InMemoryClaudeAutoCompactionStore.readStoredSetting
+    /// reports anything but `.none` or `.valid` of its value, or if its
+    /// replaceInvalidOverride ever writes (it cannot hold an invalid cell,
+    /// so every repair is stale and the value is unchanged).
+    @Test func inMemoryStoreReportsSettingsAndRefusesRepairs() throws {
+        let store = InMemoryClaudeAutoCompactionStore()
+        let pane = PaneID()
+        let noneSetting: Result<ClaudeAutoCompactionStoredSetting, F.Caught> = .success(ClaudeAutoCompactionStoredSetting.none)
+        let read12 = F.result { try store.readStoredSetting(paneID: pane) }
+        #expect(read12 == noneSetting)
+        #expect(throws: ClaudeAutoCompactionError.staleTarget) {
+            try store.replaceInvalidOverride(paneID: pane, windowTokens: 200_000, expectedStoredLiteral: "99999", expectedSessionID: nil)
+        }
+        try store.setOverride(paneID: pane, windowTokens: 200_000, expectedWindowTokens: nil, expectedSessionID: nil)
+        let valid: Result<ClaudeAutoCompactionStoredSetting, F.Caught> = .success(.valid(200_000))
+        let read13 = F.result { try store.readStoredSetting(paneID: pane) }
+        #expect(read13 == valid)
+        for literal in ["200000", "99999", "STUB"] {
+            #expect(throws: ClaudeAutoCompactionError.staleTarget) {
+                try store.replaceInvalidOverride(paneID: pane, windowTokens: nil, expectedStoredLiteral: literal, expectedSessionID: nil)
+            }
+        }
+        let kept: Result<Int64?, F.Caught> = .success(200_000)
+        let read14 = F.result { try store.readOverride(paneID: pane) }
+        #expect(read14 == kept)
     }
 }

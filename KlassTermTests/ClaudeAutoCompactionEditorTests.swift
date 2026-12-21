@@ -21,6 +21,13 @@ struct ClaudeAutoCompactionEditorTests {
             generation: 7, sessionID: UUID(), originalWindowTokens: original, displayName: "Same label")
     }
 
+    /// Amendment 1: the target begin returns for an invalid stored cell.
+    private func flaggedTarget() -> ClaudeAutoCompactionEditTarget {
+        ClaudeAutoCompactionEditTarget(id: UUID(), paneID: PaneID(), windowID: WindowID(),
+            generation: 7, sessionID: UUID(), originalWindowTokens: nil, displayName: "Same label",
+            invalidStoredLiteral: "99999")
+    }
+
     /// A separate presentation whose Save of "200000" must apply 200000: the
     /// permit that proves the shared apply path is reachable.
     private func requireSavePermit() {
@@ -156,10 +163,12 @@ struct ClaudeAutoCompactionEditorTests {
         var testDescription: String { "\(error)" }
     }
 
-    /// R45. Fails if any ClaudeAutoCompactionError.editorMessage literal
-    /// differs from plan Step 6: the four Claude-specific strings, and the
-    /// four Codex strings carried over verbatim (copied here as literals,
-    /// never read from CodexAutoCompactionError.editorMessage).
+    /// R45 (amended). Fails if any ClaudeAutoCompactionError.editorMessage
+    /// literal differs from plan Step 6: the four Claude-specific strings,
+    /// the three Codex strings carried over verbatim (copied here as
+    /// literals, never read from CodexAutoCompactionError.editorMessage),
+    /// and Amendment 1's `invalidStoredValue` text, which describes the
+    /// in-app repair instead of telling the user to wait for one.
     @Test(arguments: [
         Message(error: .invalidInput, text: "Enter a whole number of tokens from 100000 through 1000000 using decimal digits only."),
         Message(error: .outOfRange, text: "Enter a window from 100000 through 1000000 tokens."),
@@ -168,9 +177,46 @@ struct ClaudeAutoCompactionEditorTests {
         Message(error: .staleTarget, text: "This pane or its setting changed while the editor was open. Close and reopen the editor to try again."),
         Message(error: .readOnly, text: "Settings are read-only. The auto-compaction setting was not saved."),
         Message(error: .persistenceFailed, text: "The auto-compaction setting could not be saved. Try again."),
-        Message(error: .invalidStoredValue, text: "The saved auto-compaction setting could not be read. Reopen the editor after the stored setting is repaired."),
+        Message(error: .invalidStoredValue, text: "The saved auto-compaction window is not valid. Enter a window from 100000 through 1000000 tokens and choose Save & Restart, or choose Use Claude Default to remove it."),
     ])
     func editorMessagesMatchPlanLiterals(message: Message) {
         #expect(message.error.editorMessage == message.text)
+    }
+
+    /// A21 (amends R44), SP12. Fails if ClaudeAutoCompactionEditorModel's
+    /// init ignores `invalidStoredLiteral` (the sheet would open with no
+    /// explanation of why the pane refuses to launch), pre-fills the field
+    /// with the bad literal, applies at construction, lets an empty Save
+    /// through, keeps the error after a successful repair, or routes Use
+    /// Claude Default anywhere but apply(nil). The unflagged permit still
+    /// starts with no error.
+    @Test(arguments: ["save", "default"])
+    func flaggedTargetOpensWithTheRepairMessage(arm: String) throws {
+        let permitEffects = Effects()
+        let permit = ClaudeAutoCompactionEditorModel(target: target(original: nil), apply: permitEffects.apply)
+        #expect(permit.error == nil && permit.tokenText.isEmpty)
+
+        let effects = Effects()
+        let flagged = flaggedTarget()
+        let model = ClaudeAutoCompactionEditorModel(target: flagged, apply: effects.apply)
+        #expect(model.target == flagged)
+        #expect(model.tokenText == "")
+        #expect(model.error == .invalidStoredValue)
+        try #require(effects.values.isEmpty, "constructing a flagged editor must not apply a setting")
+
+        if arm == "save" {
+            #expect(!model.save())
+            #expect(model.error == .invalidInput)
+            #expect(effects.values.isEmpty, "an empty draft must not reach persistence")
+            model.tokenText = "200000"
+            #expect(model.save())
+            #expect(effects.values == [Int64(200_000)])
+            #expect(model.error == nil)
+        } else {
+            #expect(model.useClaudeDefault())
+            let expected: [Int64?] = [nil]
+            #expect(effects.values == expected)
+            #expect(model.error == nil)
+        }
     }
 }

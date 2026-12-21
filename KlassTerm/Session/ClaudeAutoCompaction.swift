@@ -39,6 +39,26 @@ nonisolated enum ClaudeAutoCompactionPolicy {
         guard windowTokens != nil else { return entries }
         return entries.filter { $0.name != windowEnvironmentName }
     }
+
+    static let invalidSettingRefusal = "This pane's saved auto-compaction window is not valid, so the pane was not started. Choose Set Auto-Compaction Threshold in this pane's sidebar menu to save a valid window or use Claude Default. A pane with a saved conversation restarts after you save; otherwise choose Restart Pane."
+    static let readFailureRefusal = "Could not read this pane's auto-compaction setting, so the pane was not started. Choose Restart Pane to try again."
+
+    // Amendment 1 AI1 stub: the old raw rule, a placeholder the A1 arms reject.
+    static func ownsOverride(rawCLI: String?, rawKind: String?) -> Bool {
+        rawCLI == "claude" && rawKind == "terminal"
+    }
+
+    // Amendment 1 AI1 stub: sentinel, not yet called by the spawn block.
+    static func spawnRefusalReason(for error: any Error) -> String {
+        "STUB"
+    }
+}
+
+/// Amendment 1: the three states of a stored override cell.
+nonisolated enum ClaudeAutoCompactionStoredSetting: Equatable, Sendable {
+    case none
+    case valid(Int64)
+    case invalid(storedLiteral: String)   // SQLite quote() of the raw cell
 }
 
 nonisolated struct ClaudeAutoCompactionEditTarget: Identifiable, Equatable, Sendable {
@@ -49,6 +69,19 @@ nonisolated struct ClaudeAutoCompactionEditTarget: Identifiable, Equatable, Send
     let sessionID: UUID?
     let originalWindowTokens: Int64?
     let displayName: String
+    let invalidStoredLiteral: String?
+
+    init(id: UUID, paneID: PaneID, windowID: WindowID, generation: Int, sessionID: UUID?,
+         originalWindowTokens: Int64?, displayName: String, invalidStoredLiteral: String? = nil) {
+        self.id = id
+        self.paneID = paneID
+        self.windowID = windowID
+        self.generation = generation
+        self.sessionID = sessionID
+        self.originalWindowTokens = originalWindowTokens
+        self.displayName = displayName
+        self.invalidStoredLiteral = invalidStoredLiteral
+    }
 }
 
 nonisolated enum ClaudeAutoCompactionDeferredReason: Equatable, Sendable {

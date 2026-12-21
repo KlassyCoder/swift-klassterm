@@ -96,15 +96,23 @@ struct ClaudeAutoCompactionSpawnTests {
     }
 
     nonisolated enum BadRead: String, CaseIterable, Sendable {
-        case throwsError, belowRange, aboveRange
+        case throwsError, throwsInvalidStoredValue, belowRange, aboveRange
+
+        /// Amendment 1, A15: a read failure names Restart Pane; an invalid
+        /// stored window (thrown, or returned out of range) names the editor.
+        var isReadFailure: Bool { self == .throwsError }
     }
 
-    /// R21, SP3. Fails if PaneSession.attemptSpawn swallows the callback
-    /// error (`try?`), passes 99999 or 1000001 without
-    /// ClaudeAutoCompactionPolicy.arguments' range check, reads after the
-    /// fresh-session clear or the mint (Start Fresh would lose the old ID),
-    /// omits the `wantsFreshSession = false` reset (the retry would go
-    /// fresh), or words the refusal differently from the plan's Step 3 text.
+    /// R21 (amended by A15), SP3, SP14. Fails if PaneSession.attemptSpawn
+    /// swallows the callback error (`try?`), passes 99999 or 1000001
+    /// without ClaudeAutoCompactionPolicy.arguments' range check, reads
+    /// after the fresh-session clear or the mint (Start Fresh would lose the
+    /// old ID), omits the `wantsFreshSession = false` reset (the retry would
+    /// go fresh), or keeps one fixed refusal text instead of
+    /// `ClaudeAutoCompactionPolicy.spawnRefusalReason(for: error)`: a thrown
+    /// `.persistenceFailed` must give the read-failure text, and a thrown
+    /// `.invalidStoredValue` or an out-of-range value the invalid-setting
+    /// text.
     @Test(arguments: BadRead.allCases, [false, true])
     func badReadRefusesBeforeMintAndKeepsConversation(bad: BadRead, startFresh: Bool) throws {
         let id = try S.sessionID()
@@ -126,6 +134,7 @@ struct ClaudeAutoCompactionSpawnTests {
             if healthy { return 200_000 }
             switch bad {
             case .throwsError: throw ClaudeAutoCompactionError.persistenceFailed
+            case .throwsInvalidStoredValue: throw ClaudeAutoCompactionError.invalidStoredValue
             case .belowRange: return 99_999
             case .aboveRange: return 1_000_001
             }
@@ -136,7 +145,7 @@ struct ClaudeAutoCompactionSpawnTests {
         #expect(f.port.startedRequests.isEmpty)
         #expect(f.session.claudeSessionID == id)
         #expect(minted.isEmpty)
-        #expect(F.preflightReason(f.session) == F.spawnRefusalReason)
+        #expect(F.preflightReason(f.session) == (bad.isReadFailure ? F.readFailureRefusal : F.invalidSettingRefusal))
 
         healthy = true
         f.session.restart()
@@ -297,10 +306,13 @@ struct ClaudeAutoCompactionSpawnTests {
         #expect(F.windowValues(request.arguments) == ["200000"])
     }
 
-    /// R26, SP3. Fails if PaneWorkspace.wire(_:) reads with `try?` (or
-    /// returns nil on error), so a real settings-table failure would start a
-    /// second child instead of refusing Restart with the Step 3 reason. The
-    /// first launch proves the real callback delivered 200000.
+    /// R26 (amended by A15), SP3, SP14. Fails if PaneWorkspace.wire(_:) reads
+    /// with `try?` (or returns nil on error), so a real settings-table
+    /// failure would start a second child instead of refusing Restart; or if
+    /// the refusal for this read failure (GRDB's error mapped to
+    /// `.persistenceFailed`) is the invalid-setting text, which would send
+    /// the user to an editor that cannot open. The first launch proves the
+    /// real callback delivered 200000.
     @Test func droppedSettingsTableRefusesRestart() async throws {
         let restored = try await F.makeRestored()
         let id = try S.sessionID()
@@ -327,6 +339,39 @@ struct ClaudeAutoCompactionSpawnTests {
         #expect(f.session.claudeSessionID == id)
         #expect(!f.port.isRunning)
         #expect(f.port.startedRequests.count == 1)
-        #expect(F.preflightReason(f.session) == F.spawnRefusalReason)
+        #expect(F.preflightReason(f.session) == F.readFailureRefusal)
+    }
+
+    /// A5, A6, SP11 (real database). The restored pane's raw `cli` is
+    /// `'CODEX'`, which the record decoder loads as Claude, so it launches
+    /// `claude --resume`. Fails if GRDBClaudeAutoCompactionStore's owner
+    /// check keeps the raw `cli == 'claude'` test: the spawn-time read would
+    /// throw unsupportedPane and every launch of this pane would be refused.
+    /// With no row the argv carries no `--autocompact`; with 200000 seeded by
+    /// raw SQL it ends exactly `--autocompact 200000 --resume <id>`.
+    @Test(arguments: [false, true])
+    func degradedCLIPaneResumesAndHonoursItsWindow(seeded: Bool) async throws {
+        let restored = try await F.makeRestored(seed: seeded ? 200_000 : nil, rawCLI: "CODEX")
+        let id = try S.sessionID()
+        let f = restored.spawn
+        defer {
+            S.finish(f)
+            withExtendedLifetime(restored.workspace) {}
+        }
+        try #require(f.session.state == .dormant && f.port.startedRequests.isEmpty)
+        try #require(f.session.claudeSessionID == id)
+
+        f.session.resume()
+
+        #expect(F.preflightReason(f.session) == nil, "a pane that launches as Claude must not be refused by its owner check")
+        let request = try S.requireRunningRequest(f)
+        #expect(f.session.claudeSessionID == id)
+        if seeded {
+            #expect(Array(request.arguments.suffix(4)) == ["--autocompact", "200000", "--resume", id.uuidString])
+            #expect(F.windowValues(request.arguments) == ["200000"])
+        } else {
+            #expect(Array(request.arguments.suffix(2)) == ["--resume", id.uuidString])
+            #expect(F.windowValues(request.arguments).isEmpty)
+        }
     }
 }
