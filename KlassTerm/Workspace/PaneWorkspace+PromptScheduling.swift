@@ -18,8 +18,9 @@ extension PaneWorkspace {
               session.cli == .claude || session.cli == .codex else {
             let previous = promptScheduleTimersForTesting.removeValue(forKey: paneID)
             previous?.task.cancel()
-            if let previous { invalidatePromptScheduleDelivery(paneID: paneID, consentID: previous.version.scheduleID) }
+            let removed = previous.map { invalidatePromptScheduleDelivery(paneID: paneID, consentID: $0.version.scheduleID) } ?? false
             messages.expireScheduledPrompts(paneID: paneID, at: now)
+            if removed { scheduleAutoDeliverIfNeeded(paneID: paneID, peerRetryAttempt: 0) }
             return
         }
         let version = PromptScheduleVersion(scheduleID: record.id, revision: record.revision)
@@ -84,7 +85,10 @@ extension PaneWorkspace {
         do {
             try validatePromptScheduleTarget(target)
             let record = try messages.savePromptSchedule(paneID: target.paneID, expected: target.originalVersion, draft: draft, at: promptScheduleNowForTesting()).get()
-            if let version = target.originalVersion { invalidatePromptScheduleDelivery(paneID: target.paneID, consentID: version.scheduleID) }
+            if let version = target.originalVersion,
+               invalidatePromptScheduleDelivery(paneID: target.paneID, consentID: version.scheduleID) {
+                scheduleAutoDeliverIfNeeded(paneID: target.paneID, peerRetryAttempt: 0)
+            }
             refreshPromptScheduleTimer(paneID: target.paneID)
             return .success(record)
         } catch { return .failure((error as? PromptScheduleError) ?? .persistenceFailed) }
@@ -95,7 +99,10 @@ extension PaneWorkspace {
             try validatePromptScheduleTarget(target)
             guard let expected = target.originalVersion else { return .failure(.staleRevision) }
             let result = try messages.cancelPromptSchedule(paneID: target.paneID, expected: expected, at: promptScheduleNowForTesting()).get()
-            if let version = target.originalVersion { invalidatePromptScheduleDelivery(paneID: target.paneID, consentID: version.scheduleID) }
+            if let version = target.originalVersion,
+               invalidatePromptScheduleDelivery(paneID: target.paneID, consentID: version.scheduleID) {
+                scheduleAutoDeliverIfNeeded(paneID: target.paneID, peerRetryAttempt: 0)
+            }
             refreshPromptScheduleTimer(paneID: target.paneID)
             return .success(result)
         } catch { return .failure((error as? PromptScheduleError) ?? .persistenceFailed) }
@@ -118,8 +125,10 @@ extension PaneWorkspace {
 
     /// Invalidation never releases a native slot before its child settles.
     ///
-    /// Returns whether a scheduled wake was removed. Test-first
-    /// placeholder: always `false`, and every caller discards it.
+    /// Returns whether a scheduled wake was removed. Scoped callers hand
+    /// delivery back to a waiting peer wake after their store mutation; it
+    /// cannot happen in here, where a stale occurrence would still read as
+    /// the wake reason.
     @discardableResult
     func invalidatePromptScheduleDelivery(paneID: PaneID, scheduledOnly: Bool = false, consentID: PromptScheduleID? = nil) -> Bool {
         func matches(_ reason: PeerWakeReason) -> Bool {
@@ -131,8 +140,10 @@ extension PaneWorkspace {
             if case .scheduledPrompt = reason { return true }
             return false
         }
+        var removed = false
         if let wake = scheduledAutoDelivers[paneID], matches(wake.wakeReason) {
             scheduledAutoDelivers.removeValue(forKey: paneID)?.task.cancel()
+            removed = true
         }
         if let pending = pendingReleaseReturns[paneID], matches(pending.wakeReason) {
             pendingReleaseReturns.removeValue(forKey: paneID)?.task.cancel()
@@ -144,7 +155,7 @@ extension PaneWorkspace {
             if nudgePendingSince[paneID] == flight.pendingStamp { nudgePendingSince[paneID] = nil }
         }
         if !scheduledOnly && consentID == nil { nudgePendingSince[paneID] = nil }
-        return false
+        return removed
     }
 }
 

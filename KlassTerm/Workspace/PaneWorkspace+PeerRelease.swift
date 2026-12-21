@@ -365,8 +365,11 @@ extension PaneWorkspace {
     /// `Task.isCancelled` check - can never act on a schedule it no longer
     /// owns.
     ///
-    /// `peerRetryAttempt` is a test-first placeholder: accepted and
-    /// ignored, and no caller passes it yet.
+    /// `peerRetryAttempt` marks a peer-message re-evaluation request. With
+    /// `nil` this behaves as above and the new schedule stores attempt 0.
+    /// With a value it only ever fills an empty slot: it returns unless the
+    /// recomputed reason is `.peerMessages`, returns if any schedule exists
+    /// (whatever `replacingPending` says), and otherwise stores that attempt.
     func scheduleAutoDeliverIfNeeded(
         paneID: PaneID,
         replacingPending: Bool = false,
@@ -379,6 +382,9 @@ extension PaneWorkspace {
             return
         }
         guard let reason = messages.automaticWakeReason(paneID: paneID, at: promptScheduleNowForTesting()) else { return }
+        if peerRetryAttempt != nil {
+            guard case .peerMessages = reason else { return }
+        }
         if case .peerMessages = reason {
             guard messages.autoDeliverMayNudge(paneID: paneID),
                   (messages.waitingCounts(for: [paneID])[paneID] ?? 0) > 0 else { return }
@@ -390,7 +396,7 @@ extension PaneWorkspace {
         guard peerChannelIsCurrent(session) else { return }
         guard autoDeliverPromptReady(session) else { return }
         if let existing = self.scheduledAutoDelivers[paneID] {
-            guard replacingPending || existing.wakeReason != reason else { return }
+            guard peerRetryAttempt == nil, replacingPending || existing.wakeReason != reason else { return }
             existing.task.cancel()
         }
         let generation = session.generation
@@ -402,7 +408,7 @@ extension PaneWorkspace {
             guard !Task.isCancelled else { return }
             self?.runScheduledAutoDeliver(paneID: paneID, scheduleID: scheduleID)
         }
-        self.scheduledAutoDelivers[paneID] = PeerAutoDeliverSchedule(id: scheduleID, generation: generation, task: task, wakeReason: reason)
+        self.scheduledAutoDelivers[paneID] = PeerAutoDeliverSchedule(id: scheduleID, generation: generation, task: task, wakeReason: reason, retryAttempt: peerRetryAttempt ?? 0)
     }
 
     // MARK: - Private
@@ -605,8 +611,10 @@ extension PaneWorkspace {
     /// (F15), the pane's own generation, `queued > 0`, the 10 s keystroke
     /// quiet period, and (Amendment 2, F4) whether a schedule for this pane
     /// even still exists - before the gate, so a toggle flipped off, a
-    /// keystroke landed, or the schedule was never real aborts silently,
-    /// with zero bytes and no `unsentNudge` flag (RG2). Never resets the
+    /// keystroke landed, or the schedule was never real aborts with zero
+    /// bytes and no `unsentNudge` flag (RG2). A refused Claude peer wake logs
+    /// one line and re-schedules a transient refusal (see
+    /// `deferClaudePeerWake`). Never resets the
     /// hop chain (O10) - see `runPendingReleaseReturn`'s own comment for the
     /// other half of that rule.
     func runScheduledAutoDeliver(paneID: PaneID, scheduleID: UUID) {
@@ -635,6 +643,8 @@ extension PaneWorkspace {
         if let remaining = autoDeliverQuietTimeRemaining(for: session, at: now) {
             if session.cli == .codex || isScheduled {
                 scheduleAutoDeliverIfNeeded(paneID: paneID, delay: remaining)
+            } else {
+                deferClaudePeerWake(paneID: paneID, session: session, scheduled: scheduled, block: nil, quietRemaining: remaining)
             }
             return
         }
@@ -648,7 +658,12 @@ extension PaneWorkspace {
             nudgePending: isNudgePending(paneID, at: now, generation: session.generation),
             unsentNudge: isNudgeUnsent(paneID, session: session)
         )
-        guard case .open = gate else { return }
+        guard case .open = gate else {
+            if case .closed(let block) = gate, session.cli == .claude, !isScheduled {
+                deferClaudePeerWake(paneID: paneID, session: session, scheduled: scheduled, block: block, quietRemaining: nil)
+            }
+            return
+        }
         switch session.cli {
         case .claude:
             session.sendProgrammatically(Array(PeerMessageText.releaseNudge(for: scheduled.wakeReason).utf8)[...])
@@ -667,6 +682,60 @@ extension PaneWorkspace {
             codexPeerQueueFlights[paneID] = CodexPeerQueueFlight(id: flightID, request: request, task: task)
         case .shell:
             return
+        }
+    }
+
+    /// A Claude peer-message wake was refused, by the quiet period
+    /// (`block == nil`, `quietRemaining` set) or by the gate. Never writes:
+    /// it logs exactly one line naming the block (no message content) and,
+    /// for a transient refusal, asks the scheduler for the next bounded
+    /// re-evaluation. Retried: the quiet period (after its remaining time,
+    /// at most the quiet period) and `isRetryable` gate blocks (after the
+    /// table delay), at most five times per chain, and never while this
+    /// generation's nudge stamp exists or the nudge is unsent, whatever
+    /// block was reported. The scheduler never replaces an existing schedule
+    /// for this request, so a `Stop` or send that got there first wins.
+    private func deferClaudePeerWake(paneID: PaneID, session: PaneSession, scheduled: PeerAutoDeliverSchedule, block: PeerReleaseBlock?, quietRemaining: Duration?) {
+        let pane = paneID.rawValue.uuidString
+        let name = block.map { String(describing: $0) } ?? "quietPeriod"
+        let transient = block.map { PeerAutoDeliverRetry.isRetryable($0) } ?? (quietRemaining != nil)
+        guard transient else {
+            Log.attention.notice("peer auto-deliver: not retried pane=\(pane, privacy: .public) block=\(name, privacy: .public)")
+            return
+        }
+        let outstanding: String?
+        if let stamp = nudgePendingSince[paneID], stamp.generation == session.generation {
+            outstanding = "nudgePending"
+        } else if isNudgeUnsent(paneID, session: session) {
+            outstanding = "nudgeUnsent"
+        } else {
+            outstanding = nil
+        }
+        if let outstanding {
+            Log.attention.notice("peer auto-deliver: not retried pane=\(pane, privacy: .public) block=\(name, privacy: .public) outstanding=\(outstanding, privacy: .public)")
+            return
+        }
+        // Overflow-safe: compare before adding, so any stored attempt is safe.
+        let attempt = scheduled.retryAttempt
+        guard attempt >= 0, attempt < PeerMessageLimits.autoDeliverRetryDelays.count else {
+            Log.attention.notice("peer auto-deliver: retries exhausted pane=\(pane, privacy: .public) block=\(name, privacy: .public)")
+            return
+        }
+        let next = attempt + 1
+        let delay: Duration
+        if block == nil, let quietRemaining {
+            delay = min(quietRemaining, .seconds(PeerMessageLimits.autoDeliverQuietPeriod))
+        } else if let tableDelay = PeerAutoDeliverRetry.delay(forAttempt: next) {
+            delay = tableDelay
+        } else {
+            Log.attention.notice("peer auto-deliver: retries exhausted pane=\(pane, privacy: .public) block=\(name, privacy: .public)")
+            return
+        }
+        scheduleAutoDeliverIfNeeded(paneID: paneID, delay: delay, peerRetryAttempt: next)
+        if scheduledAutoDelivers[paneID]?.retryAttempt == next {
+            Log.attention.notice("peer auto-deliver: deferred pane=\(pane, privacy: .public) block=\(name, privacy: .public) retry=\(next, privacy: .public)/\(PeerMessageLimits.autoDeliverRetryDelays.count, privacy: .public) delay=\(delay.components.seconds, privacy: .public)s")
+        } else {
+            Log.attention.notice("peer auto-deliver: not retried pane=\(pane, privacy: .public) block=\(name, privacy: .public) scheduler=declined")
         }
     }
 

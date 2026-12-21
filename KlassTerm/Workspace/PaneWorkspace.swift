@@ -453,9 +453,8 @@ final class PaneWorkspace {
         let task: Task<Void, Never>
         var wakeReason: PeerWakeReason = .peerMessages
         /// Which re-evaluation of a refused Claude peer-message wake this
-        /// schedule is (0 for a trigger's own schedule). Test-first
-        /// placeholder: never set, so it keeps this default.
-        var retryAttempt: Int = .max
+        /// schedule is (0 for a trigger's own schedule).
+        var retryAttempt: Int = 0
     }
     var scheduledAutoDelivers: [PaneID: PeerAutoDeliverSchedule] = [:]
 

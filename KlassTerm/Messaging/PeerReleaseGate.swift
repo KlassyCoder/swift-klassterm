@@ -117,16 +117,30 @@ nonisolated enum PeerReleaseGate {
 
 /// The bounded re-evaluation policy for a refused Claude peer-message wake:
 /// which gate blocks are transient, and how long to wait before each
-/// re-evaluation. Test-first placeholder: `isRetryable` answers `false` and
-/// `delay(forAttempt:)` answers one year for every input; nothing calls
-/// this type yet.
+/// re-evaluation. The quiet period is retried through its own path; only
+/// the blocks that clear without a human act are retried here.
 nonisolated enum PeerAutoDeliverRetry {
+    /// Exhaustive, no `default:`: a new block fails to compile until it is
+    /// classified. `.possibleDraft` and `.nudgeUnsent` lift only on a human
+    /// act, and `.nudgePending` is excluded so a lost submit cannot be
+    /// followed by a second nudge.
     static func isRetryable(_ block: PeerReleaseBlock) -> Bool {
-        false
+        switch block {
+        case .working, .needsYou:
+            return true
+        case .possibleDraft, .nudgePending, .nudgeUnsent:
+            return false
+        case .notRunning, .messagingUnavailable, .channelStale, .noCompletedTurn, .exited:
+            return false
+        }
     }
 
+    /// The wait before re-evaluation `attempt` (1-based into
+    /// `PeerMessageLimits.autoDeliverRetryDelays`); `nil` outside the table.
     static func delay(forAttempt attempt: Int) -> Duration? {
-        .seconds(31_536_000)
+        let delays = PeerMessageLimits.autoDeliverRetryDelays
+        guard attempt >= 1, attempt <= delays.count else { return nil }
+        return delays[attempt - 1]
     }
 }
 
