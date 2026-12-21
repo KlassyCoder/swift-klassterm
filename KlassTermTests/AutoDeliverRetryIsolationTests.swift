@@ -148,13 +148,13 @@ struct AutoDeliverRetryIsolationTests {
 
     /// R98's setup: peer auto-deliver on, a peer message queued (P0, a
     /// `.peerMessages` wake), then a scheduled occurrence armed and due.
-    private func displacePeerWake(_ fixture: F) async throws -> (schedule: PromptScheduleRecord, p0: Schedule, scheduled: Schedule) {
+    private func displacePeerWake(_ fixture: F, record: PromptScheduleRecord? = nil) async throws -> (schedule: PromptScheduleRecord, p0: Schedule, scheduled: Schedule) {
         let session = fixture.session
         fixture.workspace.setAutoDeliverPeerMessages(paneID: session.id, enabled: true)
         _ = try fixture.base.queue(from: fixture.base.alice, to: session, body: "displaced")
         let p0 = try #require(live(fixture), "premise: the send scheduled P0")
         try #require(p0.wakeReason == .peerMessages, "premise: P0 is a peer wake")
-        let schedule = try fixture.arm()
+        let schedule = try fixture.arm(record)
         _ = try await fixture.due()
         let scheduled = try #require(live(fixture), "premise: a wake exists after the occurrence is due")
         return (schedule, p0, scheduled)
@@ -237,5 +237,106 @@ struct AutoDeliverRetryIsolationTests {
         fixture.workspace.scheduleAutoDeliverIfNeeded(paneID: session.id)
         let control = try #require(live(fixture), "control: an ordinary request schedules")
         #expect(control.wakeReason == setup.scheduled.wakeReason)
+    }
+
+    // MARK: - R99b, R99c
+
+    /// **Row R99b, SP14, the schedule-expiry hand-back site.** A prompt
+    /// schedule reaches its exclusive end (`endAt` = fixture clock + 90 s,
+    /// start + 30 s) after its due occurrence displaced a pending peer wake.
+    /// The timer's held sleep is released with the clock at `endAt`; the
+    /// timer's reconcile finds the schedule ended, drops the timer, expires
+    /// the occurrence and hands delivery back: the scheduled wake is
+    /// cancelled and a fresh `.peerMessages` wake exists at attempt 0, a new
+    /// id, whose real Task sleeps 2 s under its own `timerID`.
+    ///
+    /// Production edit that makes this fail: in `refreshPromptScheduleTimer`'s
+    /// expiry branch replace `if removed { scheduleAutoDeliverIfNeeded(paneID:
+    /// paneID, peerRetryAttempt: 0) }` with `_ = removed` (mutation P67; no
+    /// wake, `#require` on the live wake halts) or with `peerRetryAttempt: 5`
+    /// (mutation B42; the handed-back wake reads `retryAttempt` 5, not 0).
+    @Test func aScheduleReachingItsEndHandsBackAPeerWake() async throws {
+        let fixture = try await F.make(cli: .claude)
+        defer { fixture.stop() }
+        let end = fixture.clock.now.addingTimeInterval(90)
+        let setup = try await displacePeerWake(fixture, record: fixture.record(end: end))
+        guard case .scheduledPrompt = setup.scheduled.wakeReason else {
+            Issue.record("premise: the occurrence owns the wake")
+            return
+        }
+        let timer = try fixture.timer()
+        let timerSleep = await fixture.sleeper.entered(after: 0, task: timer.task, timerID: timer.id, purpose: .timer)
+        let timerEntry = try #require(timerSleep, "premise: the schedule's timer holds a sleep")
+        fixture.clock.now = end
+        // Bound on the await below: an ended schedule makes the released
+        // timer cancel itself, so its Task completes; an active one would
+        // re-enter the held sleeper and never finish.
+        guard case .ended = fixture.workspace.messages.promptScheduleStatus(paneID: fixture.session.id, at: end) else {
+            Issue.record("premise: the schedule is ended at its exclusive end")
+            return
+        }
+        fixture.sleeper.release(timerEntry)
+        await timer.task.value
+        #expect(setup.scheduled.task.isCancelled, "positive: the scheduled wake was removed when the schedule ended")
+        let handed = try #require(live(fixture), "a peer wake was handed back")
+        #expect(handed.wakeReason == .peerMessages)
+        #expect(handed.id != setup.scheduled.id && handed.id != setup.p0.id)
+        #expect(handed.retryAttempt == 0)
+        let entry = try await wakeEntry(fixture, handed)
+        #expect(entry.request.duration == .seconds(2))
+        #expect(entry.request.timerID == handed.id)
+    }
+}
+
+/// R99c: the weekly-usage remove hand-back site (SP14), on the real SQLite
+/// pipeline fixture. Literals: the first wake is 2 s.
+@MainActor
+@Suite("Auto-deliver retry isolation: weekly usage prompt removal hand-back")
+struct AutoDeliverRetryWeeklyRemovalTests {
+    private typealias F = WeeklyUsagePipelineFixture
+
+    /// **Row R99c, SP14, the weekly-remove hand-back site.** A weekly usage
+    /// prompt occurrence (admitted at 95 % used against the 5 % threshold)
+    /// displaced a pending peer wake; peer auto-deliver is turned ON through
+    /// the workspace setter (the weekly fixture defaults it off, and the
+    /// fixture premise says so). Removing the weekly prompt removes the
+    /// scheduled wake and hands delivery back: a fresh `.peerMessages` wake
+    /// at attempt 0, a new id, whose real Task sleeps 2 s under its own
+    /// `timerID`, read off the held sleeper's actual request.
+    ///
+    /// Production edit that makes this fail: in `removeWeeklyUsagePrompt`
+    /// replace the `if invalidatePromptScheduleDelivery(paneID: ..., consentID:
+    /// ...) { scheduleAutoDeliverIfNeeded(paneID: ..., peerRetryAttempt: 0) }`
+    /// block with `_ = invalidatePromptScheduleDelivery(...)` (mutation P44;
+    /// no wake, the `#require` on the live wake halts), or pass
+    /// `peerRetryAttempt: 5` (the wake reads `retryAttempt` 5).
+    @Test func removingAWeeklyPromptHandsBackAPeerWake() async throws {
+        let f = try await F.make(cli: .claude)
+        defer { f.stop() }
+        let id = f.session.id
+        try #require(!f.workspace.messages.autoDeliverMayNudge(paneID: id), "premise: the weekly fixture starts with peer auto-deliver off")
+        f.workspace.setAutoDeliverPeerMessages(paneID: id, enabled: true)
+        try #require(f.workspace.messages.autoDeliverMayNudge(paneID: id), "premise: peer auto-deliver is now on")
+        _ = try f.base.queue(from: f.base.alice, to: f.session, body: "displaced by the weekly prompt")
+        let p0 = try #require(f.workspace.scheduledAutoDelivers[id], "premise: the send scheduled P0")
+        try #require(p0.wakeReason == .peerMessages, "premise: P0 is a peer wake")
+        let (saved, _) = try f.arm()
+        f.workspace.scheduleAutoDeliverIfNeeded(paneID: id)
+        let scheduled = try #require(f.workspace.scheduledAutoDelivers[id], "premise: a wake exists after the occurrence was admitted")
+        guard case .scheduledPrompt = scheduled.wakeReason else {
+            Issue.record("premise: the weekly occurrence displaced the peer wake")
+            return
+        }
+        try #require(scheduled.id != p0.id, "premise: the occurrence's wake replaced P0")
+        try f.remove(saved)
+        #expect(scheduled.task.isCancelled, "positive: the scheduled wake was removed")
+        let handed = try #require(f.workspace.scheduledAutoDelivers[id], "a peer wake was handed back")
+        #expect(handed.wakeReason == .peerMessages)
+        #expect(handed.id != scheduled.id && handed.id != p0.id)
+        #expect(handed.retryAttempt == 0)
+        let entered = await f.sleeper.entered(after: 0, task: handed.task, timerID: handed.id, purpose: .wake)
+        let entry = try #require(entered, "the handed-back wake's real Task entered the held sleeper")
+        #expect(entry.request.duration == .seconds(2))
+        #expect(entry.request.timerID == handed.id)
     }
 }

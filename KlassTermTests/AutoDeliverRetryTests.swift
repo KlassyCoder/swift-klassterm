@@ -281,11 +281,16 @@ struct AutoDeliverRetryTests {
     /// **Row R54, Codex finding 4.** A nudge-pending refusal is not retried:
     /// after a release and its CR, the toggle-on wake (2 s) finds the 30 s
     /// marker and leaves no schedule. The only `.wake` sleep recorded is the
-    /// 2 s one. Green before implementation by design (nothing is retried
-    /// today); positive: R52 shows a retryable block does schedule.
+    /// 2 s one. Characterisation test: `.nudgePending` is refused twice
+    /// over, by `PeerAutoDeliverRetry.isRetryable` (not retryable) and by the
+    /// SP10 outstanding-nudge check in `deferClaudePeerWake` (the live stamp),
+    /// so no single edit turns it red. Positive: R52 shows a retryable block
+    /// does schedule.
     ///
-    /// Production edit that makes this fail: `isRetryable(.nudgePending)`
-    /// true; drop SP10's outstanding-nudge check.
+    /// Production edit pair that makes this fail: `isRetryable(.nudgePending)`
+    /// true AND the SP10 stamp clause (`nudgePendingSince[paneID]` with the
+    /// current generation) removed from `deferClaudePeerWake`. Either edit
+    /// alone leaves it green (the SP10 half is owned by R96).
     @Test func aNudgePendingRefusalIsNotRetried() async throws {
         let h = try await Harness.make()
         defer { h.stop() }
@@ -400,6 +405,48 @@ struct AutoDeliverRetryTests {
         #expect(try h.bytes() == [0x0d, 0x0d, 0x0d])
     }
 
+    /// **Row R56b, SP8 on the quiet path.** A chain whose every refusal is a
+    /// quiet-period refusal ends like the gate chain: six evaluations (S0 and
+    /// five re-evaluations), each refused by a fresh Return 3 s before the
+    /// harness clock, so each re-evaluation sleeps the 7 s remainder
+    /// (10 - 3). The sixth evaluation (attempt 5) schedules nothing, the
+    /// sleeper holds exactly six wake entries (2, 7, 7, 7, 7, 7 s), and the
+    /// bytes are the six Returns. Positive: the first five refusals each
+    /// scheduled the next evaluation, so the quiet path does retry.
+    ///
+    /// Production edit that makes this fail: in `deferClaudePeerWake` change
+    /// the bounds guard `attempt < PeerMessageLimits.autoDeliverRetryDelays
+    /// .count` to `attempt <= ...count` (mutation P26): the sixth quiet
+    /// refusal schedules a seventh sleep, so `h.live() == nil` reads a
+    /// Schedule and `wakeSleeps` has a seventh 7 s entry.
+    @Test func aQuietOnlyChainStopsAfterFiveReEvaluations() async throws {
+        let h = try await Harness.make()
+        defer { h.stop() }
+        h.workspace.setAutoDeliverPeerMessages(paneID: h.bert.id, enabled: true)
+        _ = try h.queue()
+        var schedule = try #require(h.live(), "premise: the send scheduled S0")
+        for attempt in 1...5 {
+            let entry = try await h.wakeEntry(schedule)
+            let k = try h.press([0x0d])
+            h.clock.now = k.addingTimeInterval(3)
+            await h.release(entry, of: schedule)
+            schedule = try #require(h.live(), "quiet refusal \(attempt) scheduled the next evaluation")
+            #expect(schedule.retryAttempt == attempt)
+        }
+        let last = try await h.wakeEntry(schedule)
+        let k = try h.press([0x0d])
+        h.clock.now = k.addingTimeInterval(3)
+        await h.release(last, of: schedule)
+        #expect(h.live() == nil, "the sixth evaluation does not schedule a seventh")
+        let sleeps = h.wakeSleeps
+        #expect(sleeps.count == 6)
+        #expect(sleeps.first == .seconds(2))
+        for sleep in sleeps.dropFirst() {
+            #expect(Self.near(sleep, 7), "quiet remainder 10 - 3")
+        }
+        #expect(try h.bytes() == [0x0d, 0x0d, 0x0d, 0x0d, 0x0d, 0x0d])
+    }
+
     // MARK: - R57
 
     /// **Row R57.** A draft masked by `.working` is retried (S1, 5 s); once
@@ -453,11 +500,16 @@ struct AutoDeliverRetryTests {
     /// **Row R58, SP10.** An unsent nudge is not retried, unmasked (arm 1:
     /// the gate reports `.nudgeUnsent`) or masked by needs-you (arm 2: the
     /// gate reports `.needsYou`, which is retryable on its own). Both: bytes
-    /// are the one nudge and no schedule remains. Green before
-    /// implementation by design; positive: R53 shows needs-you alone retries.
+    /// are the one nudge and no schedule remains. Positive: R53 shows
+    /// needs-you alone retries.
     ///
-    /// Production edit that makes this fail: check only the reported block
-    /// in SP10 (arm 2 leaves a schedule); `isRetryable(.nudgeUnsent)` true.
+    /// Arm "maskedByNeedsYou" is guarded by the SP10 check alone (the reported
+    /// block, `.needsYou`, is retryable): it fails when the `isNudgeUnsent`
+    /// clause is removed from the `outstanding` check in `deferClaudePeerWake`
+    /// (a schedule is left). Arm "unmasked" is a characterisation test guarded
+    /// twice, by `PeerAutoDeliverRetry.isRetryable(.nudgeUnsent)` (false) and
+    /// by that same SP10 clause, so it fails only under the edit PAIR:
+    /// `isRetryable(.nudgeUnsent)` true AND the `isNudgeUnsent` clause removed.
     @Test(arguments: ["unmasked", "maskedByNeedsYou"])
     func anUnsentNudgeIsNotRetried(arm: String) async throws {
         let h = try await Harness.make()
@@ -657,42 +709,89 @@ struct AutoDeliverRetryTests {
 
     // MARK: - R96
 
-    /// **Row R96, SP10.** An outstanding nudge (released, CR written, its
-    /// `UserPromptSubmit` never processed, so the stamp stays) suppresses a
-    /// retry under a masking block: needs-you (arm 1) or the quiet period
-    /// (arm 2). No schedule; 31 s later and after a visit, still none. Green
-    /// before implementation by design; positives: R53 and R50 show the
-    /// same blocks retry without a stamp.
-    ///
-    /// Production edit that makes this fail: apply SP10 only when the
-    /// reported block is `nudgePending` (both arms leave a schedule); expire
-    /// the SP10 check with the 30 s marker.
-    @Test(arguments: ["needsYou", "quiet"])
-    func anOutstandingNudgeSuppressesRetryUnderAMaskingBlock(arm: String) async throws {
-        let h = try await Harness.make()
-        defer { h.stop() }
+    /// The R96 setup: a nudge released and its CR written with the stamp
+    /// aged past the 30 s window (the release is made at `stampAt`, 40 s
+    /// before the harness clock), no `UserPromptSubmit` so the stamp stays,
+    /// the toggle on (S0 held), and the masking block raised: needs-you
+    /// (arm "needsYou") or a Return keystroke 3 s before the harness clock
+    /// (arm "quiet", 7 s of the 10 s quiet period left). At the retry decision
+    /// the stamp is therefore more than 30 s old (40 s, or 43 s in the quiet
+    /// arm), so `isNudgePending` reads false and only the stamp's existence
+    /// is left to refuse the retry.
+    private func agedNudgeUnderAMask(_ h: Harness, arm: String) async throws -> (s0: Schedule, e0: Entry, expected: [UInt8]) {
         _ = try h.queue()
-        try #require(h.workspace.releasePeerMessages(to: h.bert.id, inWindow: h.fixture.window, at: h.clock.now) == .released, "premise: the release wrote the nudge")
+        let stampAt = h.clock.now.addingTimeInterval(-40)
+        try #require(h.workspace.releasePeerMessages(to: h.bert.id, inWindow: h.fixture.window, at: stampAt) == .released, "premise: the release wrote the nudge")
         h.workspace.performPendingReleaseReturnForTesting(paneID: h.bert.id)
         try #require(try h.bytes() == P.nudgeBytes + [0x0d], "premise: the CR followed")
-        try #require(h.workspace.nudgePendingSince[h.bert.id] != nil, "premise: the nudge stamp stays without a UserPromptSubmit")
         h.workspace.setAutoDeliverPeerMessages(paneID: h.bert.id, enabled: true)
         let s0 = try #require(h.live(), "premise: toggle-on scheduled S0")
         let e0 = try await h.wakeEntry(s0)
         var expected = P.nudgeBytes + [0x0d]
         if arm == "needsYou" {
             try h.fixture.raiseIdleNeedsYou(h.bert)
-            try #require(h.workspace.peerReleaseGate(paneID: h.bert.id) == .closed(.needsYou), "premise: needs-you is the reported block")
+            try #require(h.workspace.peerReleaseGate(paneID: h.bert.id) == .closed(.needsYou), "premise: needs-you is the reported block (the aged stamp no longer reads as nudgePending)")
         } else {
             let k = try h.press([0x0d])
             h.clock.now = k.addingTimeInterval(3)
             expected += [0x0d]
         }
+        try #require(h.workspace.nudgePendingSince[h.bert.id]?.at == stampAt, "premise: the stamp is still outstanding, written at stampAt")
+        try #require(h.clock.now.timeIntervalSince(stampAt) > 30, "premise: the stamp is older than the 30 s window at the decision")
+        return (s0, e0, expected)
+    }
+
+    /// **Row R96, SP10.** An outstanding nudge (released, CR written, its
+    /// `UserPromptSubmit` never processed, so the stamp stays) suppresses a
+    /// retry under a masking block at ANY age: the stamp is over 30 s old at
+    /// the decision (see `agedNudgeUnderAMask`), under needs-you (arm 1) or
+    /// the quiet period (arm 2). The decision runs when e0 is released, and
+    /// no schedule exists immediately after it; only the one nudge and CR
+    /// (plus the arm's Return) were written. Positive control:
+    /// `theSameAgedDecisionRetriesWithoutTheStamp` runs the identical setup
+    /// with the stamp cleared and schedules.
+    ///
+    /// Production edit that makes this fail: expire the SP10 check with the
+    /// 30 s marker, i.e. in `deferClaudePeerWake` replace the stamp-existence
+    /// condition `if let stamp = nudgePendingSince[paneID], stamp.generation
+    /// == session.generation {` with `if isNudgePending(paneID, at:
+    /// automaticWakeNow(.peerMessages), generation: session.generation) {`
+    /// (mutation P24): both arms leave a live schedule, so `h.live() == nil`
+    /// reads a Schedule. Also fails if SP10 is applied only when the reported
+    /// block is `nudgePending`.
+    @Test(arguments: ["needsYou", "quiet"])
+    func anOutstandingNudgeSuppressesRetryUnderAMaskingBlock(arm: String) async throws {
+        let h = try await Harness.make()
+        defer { h.stop() }
+        let (s0, e0, expected) = try await agedNudgeUnderAMask(h, arm: arm)
         await h.release(e0, of: s0)
         #expect(h.live() == nil)
-        h.clock.now = h.clock.now.addingTimeInterval(31)
-        h.workspace.selectPane(id: h.bert.id)
-        #expect(h.live() == nil)
+        #expect(h.wakeSleeps == [.seconds(2)], "only S0's own sleep was ever requested")
+        #expect(try h.bytes() == expected)
+    }
+
+    /// **Positive control for R96.** The identical aged setup with the stamp
+    /// cleared just before the decision does schedule a re-evaluation: after
+    /// needs-you (arm 1) S1 at attempt 1 sleeping the first table delay, 5 s;
+    /// after the quiet refusal (arm 2) S1 at attempt 1 sleeping the 7 s
+    /// remainder (10 s quiet period - 3 s). This proves the block alone is
+    /// retryable and the stamp is the only thing R96 asserts away.
+    ///
+    /// Production edit that makes this fail: make `needsYou` or the quiet
+    /// refusal not retryable (`isRetryable(.needsYou)` false, or the
+    /// quiet path's `transient` false): no S1 and the `#require` halts.
+    @Test(arguments: ["needsYou", "quiet"])
+    func theSameAgedDecisionRetriesWithoutTheStamp(arm: String) async throws {
+        let h = try await Harness.make()
+        defer { h.stop() }
+        let (s0, e0, expected) = try await agedNudgeUnderAMask(h, arm: arm)
+        h.workspace.nudgePendingSince[h.bert.id] = nil
+        await h.release(e0, of: s0)
+        let s1 = try #require(h.live(), "without the stamp the masked refusal schedules a re-evaluation")
+        #expect(s1.id != s0.id)
+        #expect(s1.retryAttempt == 1)
+        let e1 = try await h.wakeEntry(s1)
+        #expect(Self.near(e1.request.duration, arm == "needsYou" ? 5 : 7))
         #expect(try h.bytes() == expected)
     }
 
@@ -701,13 +800,15 @@ struct AutoDeliverRetryTests {
     /// **Row R97, Codex finding 4 regression.** An automatic nudge and its
     /// CR are written, the `UserPromptSubmit` is lost, a short turn runs on
     /// the attention route, and 5 s later a new `/deliver` `Stop` (S1,
-    /// attempt 0) finds the 30 s marker: no retry, and 31 s later still
-    /// none; the nudge and CR were written exactly once. Green before
-    /// implementation by design.
+    /// attempt 0) finds the 30 s marker: no retry; the nudge and CR were
+    /// written exactly once. Characterisation test: `.nudgePending` is
+    /// refused twice over, by `PeerAutoDeliverRetry.isRetryable` and by the
+    /// SP10 outstanding-nudge check, so no single edit turns it red (R96
+    /// owns SP10 at any age).
     ///
-    /// Production edit that makes this fail: `isRetryable(.nudgePending)`
-    /// true (a retry sleeping past the marker types a second nudge); drop
-    /// SP10.
+    /// Production edit pair that makes this fail: `isRetryable(.nudgePending)`
+    /// true AND the SP10 stamp clause removed from `deferClaudePeerWake`
+    /// (a retry then schedules and could type a second nudge).
     @Test func aLostSubmitAndAShortTurnDoNotRetryIntoASecondNudge() async throws {
         let h = try await Harness.make()
         defer { h.stop() }
@@ -732,8 +833,6 @@ struct AutoDeliverRetryTests {
         let s1 = try #require(h.live(), "premise: the new Stop scheduled S1")
         let e1 = try await h.wakeEntry(s1)
         await h.release(e1, of: s1)
-        #expect(h.live() == nil)
-        h.clock.now = h.clock.now.addingTimeInterval(31)
         #expect(h.live() == nil)
         #expect(try h.bytes() == P.nudgeBytes + [0x0d])
     }

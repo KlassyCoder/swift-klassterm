@@ -144,7 +144,11 @@ struct ComposerKeystrokeTests {
     ///
     /// Production edit that makes this fail: a suffix match (`hasSuffix`)
     /// for Return or Shift-Tab; treating LF as Return; an empty slice
-    /// classified as anything but a draft.
+    /// classified as anything but a draft. The two `ESC [ Z`-suffixed rows
+    /// (4 and 6 bytes, inside the length guard) fail only under a suffix
+    /// match of Shift-Tab: `slice.suffix(shiftTab.count).elementsEqual(shiftTab)`
+    /// in place of `slice.elementsEqual(shiftTab)` (mutation P03); each reads
+    /// `.modeToggle` there instead of `.draft`.
     @Test(arguments: [
         KeyCase(name: "a CR", bytes: [0x61, 0x0d], expected: .draft),
         KeyCase(name: "CR LF", bytes: [0x0d, 0x0a], expected: .draft),
@@ -153,6 +157,8 @@ struct ComposerKeystrokeTests {
         KeyCase(name: "[ Z without ESC", bytes: [0x5b, 0x5a], expected: .draft),
         KeyCase(name: "Alt-Return ESC CR", bytes: [0x1b, 0x0d], expected: .draft),
         KeyCase(name: "Ctrl-J LF", bytes: [0x0a], expected: .draft),
+        KeyCase(name: "a then ESC [ Z (4 bytes, Shift-Tab suffix)", bytes: [0x61, 0x1b, 0x5b, 0x5a], expected: .draft),
+        KeyCase(name: "abc then ESC [ Z (6 bytes, Shift-Tab suffix)", bytes: [0x61, 0x62, 0x63, 0x1b, 0x5b, 0x5a], expected: .draft),
     ])
     func leadingBytesAndOddShapesAreDrafts(_ key: KeyCase) {
         #expect(ComposerKeystroke.classify(key.bytes[...]) == key.expected)
