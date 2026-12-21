@@ -2185,7 +2185,7 @@ final class PaneSession: ChildProcessPortDelegate, Identifiable {
             // lone Return or Shift-Tab. Kind only, never the bytes: this
             // shows which encodings Claude Code actually sends.
             let kind = ComposerKeystroke.classify(slice)
-            Log.attention.debug("PaneSession: non-draft keystroke kind \(String(describing: kind), privacy: .public) pane \(id.rawValue.uuidString, privacy: .public)")
+            Log.attention.debug("PaneSession: non-draft keystroke kind \(String(describing: kind), privacy: .public) pane \(self.id.rawValue.uuidString, privacy: .public)")
         }
         port.send(data: slice)
     }
