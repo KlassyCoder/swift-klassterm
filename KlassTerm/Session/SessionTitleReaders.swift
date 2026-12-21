@@ -234,3 +234,25 @@ nonisolated enum ClaudeConversationAdoption {
         }
     }
 }
+
+nonisolated enum CodexConversationAdoption {
+    nonisolated enum Decision: Equatable, Sendable {
+        case adopt(UUID)
+        case ignore(String)
+    }
+
+    /// Test-first stub (Codex New Thread Adoption, increment I0): returns a
+    /// sentinel no correct implementation produces, so every row in
+    /// `CodexConversationAdoptionDecisionTests` fails on an assertion with
+    /// `"STUB"` in its text. The implementation replaces this body with the
+    /// plan's Step 1 evaluation order.
+    static func decide(
+        event: HookEvent,
+        storedID: UUID?,
+        pendingID: UUID?,
+        storedIDConfirmedThisGeneration: Bool,
+        isMainSession: Bool
+    ) -> Decision {
+        .ignore("STUB")
+    }
+}
