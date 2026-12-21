@@ -422,8 +422,8 @@ final class PaneWorkspace {
         let task: Task<Void, Never>
         var id: UUID = UUID()
         var wakeReason: PeerWakeReason = .peerMessages
-        /// `PaneSession.keystrokeCount` at the nudge write. Test-first
-        /// placeholder: never set, so it keeps this default.
+        /// `PaneSession.keystrokeCount` at the nudge write; the CR
+        /// continuation writes nothing if the count has moved since.
         var keystrokeCountAtWrite: UInt64 = .max
     }
     var pendingReleaseReturns: [PaneID: PeerReleasePendingReturn] = [:]

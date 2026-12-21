@@ -538,7 +538,7 @@ extension PaneWorkspace {
             guard self?.pendingReleaseReturns[paneID]?.id == id else { return }
             self?.runPendingReleaseReturn(paneID: paneID)
         }
-        self.pendingReleaseReturns[paneID] = PeerReleasePendingReturn(origin: origin, generation: generation, task: task, id: id, wakeReason: wakeReason)
+        self.pendingReleaseReturns[paneID] = PeerReleasePendingReturn(origin: origin, generation: generation, task: task, id: id, wakeReason: wakeReason, keystrokeCountAtWrite: session.keystrokeCount)
     }
 
     /// Amendment 1, section 3.2 step 3, amended by Amendment 2's wider gate:
@@ -556,6 +556,21 @@ extension PaneWorkspace {
         pending.task.cancel()
         guard case .terminal(let session)? = runtime(id: paneID), session.generation == pending.generation else { return }
         let now = automaticWakeNow(pending.wakeReason)
+        // The human typed something (any keystroke, including a lone Return
+        // or Shift-Tab) since the nudge was written: never add a CR of our
+        // own. The nudge is unsent only if its own submission has not
+        // already been acknowledged (an acknowledged one cleared the stamp).
+        if session.keystrokeCount != pending.keystrokeCountAtWrite {
+            let paneUUID = paneID.rawValue.uuidString
+            if let stamp = nudgePendingSince[paneID], stamp.generation == session.generation {
+                unsentNudgeSetAt[paneID] = PeerGenerationStamp(generation: session.generation, at: now)
+                nudgePendingSince[paneID] = nil
+                Log.attention.notice("peer release: return cancelled: pane=\(paneUUID, privacy: .public) reason=humanInput")
+            } else {
+                Log.attention.notice("peer release: return cancelled: pane=\(paneUUID, privacy: .public) reason=acknowledged")
+            }
+            return
+        }
         let scheduled: Bool
         if case .scheduledPrompt = pending.wakeReason { scheduled = true } else { scheduled = false }
         let authorityRequired = pending.origin == .autoDeliver

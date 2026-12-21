@@ -2144,10 +2144,12 @@ final class PaneSession: ChildProcessPortDelegate, Identifiable {
     /// `.distantPast` and is never written or read by production yet.
     @ObservationIgnored private(set) var draftKeystrokeAt: Date? = .distantPast
 
-    /// How many slices `sendFromKeyboard` has sent, compared for inequality
-    /// only. Test-first placeholder: holds `UInt64.max` and is never
-    /// incremented or read by production yet.
-    @ObservationIgnored private(set) var keystrokeCount: UInt64 = .max
+    /// How many slices `sendFromKeyboard` has sent (never a programmatic
+    /// write or an emulator report). Monotonic (wrapping), compared for
+    /// inequality only: a clock-free signal that the human typed anything,
+    /// including a lone Return or Shift-Tab that leaves `draftKeystrokeAt`
+    /// untouched.
+    @ObservationIgnored private(set) var keystrokeCount: UInt64 = 0
 
     /// A real keystroke (user input: `keyDown`, the kitty path, `insertText`
     /// and paste, alt-screen scroll-as-arrows - everything that reaches
@@ -2172,6 +2174,7 @@ final class PaneSession: ChildProcessPortDelegate, Identifiable {
         dischargeAttention(reason: .keystroke)
         noteInterruptKeystroke(slice)
         lastKeystrokeAt = Date()
+        keystrokeCount &+= 1
         port.send(data: slice)
     }
 
