@@ -163,6 +163,12 @@ struct LateBoundaryDeliveryTests {
     /// `Stop` built exactly 1.0 s after its accept (1.0 <= 1.0) confirms m.
     /// Green on base too (inside the budget either way).
     ///
+    /// REGRESSION PIN, not a discriminating test: no edit of current code
+    /// fails it, because a main `Stop` confirms regardless of age (the
+    /// budget guard no longer sits above the confirmation). It pins only
+    /// that a `Stop` at the budget edge still confirms, so a future guard
+    /// added there must treat 1.0 as inside.
+    ///
     /// Production edit that makes this fail: `<` for `<=` in a guard placed
     /// above the confirmation.
     @Test func dp10AStopExactlyAtTheBudgetConfirms() throws {

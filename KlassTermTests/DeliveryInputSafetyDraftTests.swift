@@ -416,6 +416,30 @@ struct DeliveryInputSafetyDraftTests {
         #expect(s.submitBoundaryDraftSequence == two, "c CR in one slice: boundary stays 2")
     }
 
+    /// **Review finding 8, Claude Shift-Tab records no boundary.** `a`, CR
+    /// (boundary 1), `b` (sequence 2), then Shift-Tab: the boundary must stay
+    /// 1, not move to 2. Unlike the `dn9ClaudeCounterTable` Shift-Tab step,
+    /// the sequence here (2) differs from the boundary (1), so a recorded
+    /// boundary is visible.
+    ///
+    /// Production edit that makes this fail (PaneSession.sendFromKeyboard):
+    /// `if kind == .submit {` becomes `if kind == .submit || kind ==
+    /// .modeToggle {`.
+    @Test func dn9ClaudeShiftTabAfterADraftRecordsNoBoundary() async throws {
+        let fixture = try await P.make()
+        defer { fixture.stop() }
+        let s = fixture.bert
+        let one: UInt64? = 1
+        press(s, [0x61])
+        press(s, Self.cr)
+        press(s, [0x62])
+        try #require(s.draftKeystrokeSequence == 2, "premise: a and b counted, Return did not")
+        try #require(s.submitBoundaryDraftSequence == one, "premise: the Return recorded boundary 1")
+        press(s, Self.shiftTab)
+        #expect(s.draftKeystrokeSequence == 2, "Shift-Tab: sequence stays 2")
+        #expect(s.submitBoundaryDraftSequence == one, "Shift-Tab: boundary stays 1, not 2")
+    }
+
     /// **Row DN9, Codex arm.** A freshly spawned Codex pane (spawn sequence
     /// 0) counts every key, and the boundary includes the Return itself
     /// (increment first, then record): `a` 1/nil; `0x0d` 2/2; `ESC[13u`
@@ -635,6 +659,11 @@ struct DeliveryInputSafetyDraftTests {
     /// newest Return (boundary 2) covers `b`: acknowledgement 2; 2 > 2 is
     /// false. A Return that did not submit still counts as a boundary.
     /// Green on base (base over-acknowledges) and after the change.
+    ///
+    /// RESIDUAL PIN, not a discriminating test: no edit of current code
+    /// fails it short of the rejected per-prompt boundary queue. It pins the
+    /// accepted residual R-N1 (a late acknowledgement is covered by the
+    /// newest Return) so a change to it is a deliberate decision.
     ///
     /// Production edit that makes this fail: acknowledge only up to the
     /// boundary of the prompt being acknowledged (a per-prompt boundary

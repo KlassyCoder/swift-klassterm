@@ -208,7 +208,8 @@ struct PromptScheduleWorkspaceTests {
         #expect(fixture.session.attention == .needsYou)
     }
 
-    /// R31 falsifier: stamp lastHumanPromptAt at scheduled submit time,
+    /// R31 falsifier: advance the draft acknowledgement sequence (which
+    /// replaced the deleted `lastHumanPromptAt` stamp) at scheduled submit time,
     /// erasing a later keystroke, or leave its owned pending marker uncleared.
     @Test(arguments: [CLIKind.claude, .codex])
     func r31ScheduledSubmitKeepsLaterDraftAndBlocksNextWake(cli: CLIKind) async throws {

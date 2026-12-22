@@ -32,8 +32,9 @@ import Testing
 /// - `peerReleaseGate(paneID:)` reads a real `Date()`. It is only read here
 ///   where no stamp it could compare is live, or where `possibleDraft`
 ///   (which compares two real `Date()` values) decides first.
-/// - `applyHookEvent`, `lastKeystrokeAt`, `draftKeystrokeAt` and
-///   `lastHumanPromptAt` are real `Date()` values. No test advances the
+/// - `applyHookEvent`, `lastKeystrokeAt` and `draftKeystrokeAt` are real
+///   `Date()` values (the draft acknowledgement sequence, which replaced the
+///   deleted `lastHumanPromptAt` timestamp, is a counter, not a clock). No test advances the
 ///   clock and then relies on a keystroke's quiet period.
 ///
 /// Bounded waits: every await on a held sleep goes through
@@ -384,11 +385,12 @@ struct WorktreeMainSessionReleaseTests {
     /// unsent mark appears (there was none before, since the CR was
     /// written; clearing a set mark is W23c's and the W24/W33 "unsent
     /// armed" rows'), nothing is offered, m stays queued, the gate still
-    /// reads `possibleDraft` (so `lastHumanPromptAt` did not move), and
+    /// reads `possibleDraft` (so the draft acknowledgement sequence did not
+    /// advance), and
     /// Bert's next send is hop 3 + 1 = 4 (no reset, which would give 1).
     ///
     /// Production edit that makes this fail: remove the off-main clearer
-    /// (P2: the stamp is kept); let it also advance `lastHumanPromptAt`
+    /// (P2: the stamp is kept); let it also advance the draft acknowledgement sequence
     /// (gate opens), reset the hop (hop 1), or offer (offered `[m]`).
     @Test func w23aAnOffMainNudgeSubmitClearsOnlyTheStamp() async throws {
         let h = try await Harness.make()

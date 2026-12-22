@@ -103,6 +103,38 @@ struct StaleStopAttentionTests {
         #expect(after.activePromptID == "B")
     }
 
+    /// **Review finding 6, stopped ring dedupe on the stale path.** UPS(A),
+    /// UPS(B), Stop(A), Stop(A): both Stops are stale, and A is recorded
+    /// stopped once, not twice. B stays active.
+    ///
+    /// Production edit that makes this fail (PaneAttentionSignal.apply, stale
+    /// branch): `if !next.stoppedPromptIDs.contains(promptID) { next.noteStoppedPrompt(promptID) }`
+    /// becomes `next.noteStoppedPrompt(promptID)` (the ring is then
+    /// `["A", "A"]`).
+    @Test func do1bARepeatedStaleStopRecordsItsIDOnce() throws {
+        let first = Self.aThenB().staleStopStep(Self.stop("A"), at: 2)
+        try #require(first.stoppedPromptIDs == ["A"], "premise: the first stale Stop recorded A")
+        let second = first.staleStopStep(Self.stop("A"), at: 3)
+        #expect(second.stoppedPromptIDs == ["A"])
+        #expect(second.activePromptID == "B")
+    }
+
+    /// **Review finding 7, started ring dedupe is membership, not newest.**
+    /// UPS(A), UPS(B), UPS(A): A is already in the ring but is not the newest
+    /// entry, so it is not appended again.
+    ///
+    /// Production edit that makes this fail (noteStartedPrompt): `guard
+    /// !startedPromptIDs.contains(promptID) else { return }` becomes `guard
+    /// startedPromptIDs.last != promptID else { return }` (the ring is then
+    /// `["A", "B", "A"]`).
+    @Test func do14bAnOlderIDRestartedIsNotAppendedAgain() throws {
+        let s = Self.aThenB()
+        try #require(s.startedPromptIDs == ["A", "B"], "premise: A then B started")
+        let after = s.staleStopStep(Self.ups("A"), at: 2)
+        #expect(after.startedPromptIDs == ["A", "B"])
+        #expect(after.activePromptID == "A", "positive: the late UPS(A) was applied, so dedupe was exercised")
+    }
+
     // MARK: - DO4-DO6: Stops that still end the turn (permits)
 
     /// **Row DO4, the matching permit.** UPS(A), UPS(B); B's own `Stop`
