@@ -702,6 +702,31 @@ final class PaneSession: ChildProcessPortDelegate, Identifiable {
         }
     }
 
+    // MARK: - Idle Reconcile Delivery (2026-12-22): the release gate's input
+
+    /// The bound on `deliverStoppedPromptIDs` (plan S3).
+    static let deliverStoppedPromptIDsCapacity = 8
+
+    /// Plan S3: `prompt_id`s of main `/deliver` `Stop`/`StopFailure` events
+    /// this generation, oldest first. STUB (Idle Reconcile Delivery I1):
+    /// declared, never written.
+    @ObservationIgnored private(set) var deliverStoppedPromptIDs: [String] = []
+
+    /// Plan S4: called when the release read goes from busy to open. STUB
+    /// (Idle Reconcile Delivery I1): declared, never called.
+    @ObservationIgnored var onReleaseAttentionOpened: (() -> Void)?
+
+    /// Plan D1: the release gate's attention input. STUB (Idle Reconcile
+    /// Delivery I1): returns `attention(at:)`, today's gate input.
+    func releaseAttention(at now: Date) -> PaneAttention {
+        attention(at: now)
+    }
+
+    /// Plan D2: records a main `/deliver` `Stop`/`StopFailure`'s
+    /// `prompt_id`. STUB (Idle Reconcile Delivery I1): does nothing.
+    func noteMainDeliverStop(promptID: String?) {
+    }
+
     /// The one path a hook event reaches this session's state through -
     /// `AttentionCenter.route(token:event:)` is the one production caller,
     /// AFTER attributing the event to this pane by token (never by reading
