@@ -708,23 +708,61 @@ final class PaneSession: ChildProcessPortDelegate, Identifiable {
     static let deliverStoppedPromptIDsCapacity = 8
 
     /// Plan S3: `prompt_id`s of main `/deliver` `Stop`/`StopFailure` events
-    /// this generation, oldest first. STUB (Idle Reconcile Delivery I1):
-    /// declared, never written.
+    /// this generation, oldest first. Written by `noteMainDeliverStop`, read
+    /// by `releaseAttention(at:)`, reset at every spawn attempt.
     @ObservationIgnored private(set) var deliverStoppedPromptIDs: [String] = []
 
-    /// Plan S4: called when the release read goes from busy to open. STUB
-    /// (Idle Reconcile Delivery I1): declared, never called.
+    /// Plan S4: called when the release read goes from busy to open, from
+    /// `applyHookEvent(_:at:)` and `dischargeAttention(reason:)`, and only
+    /// when the signal actually changed.
     @ObservationIgnored var onReleaseAttentionOpened: (() -> Void)?
 
-    /// Plan D1: the release gate's attention input. STUB (Idle Reconcile
-    /// Delivery I1): returns `attention(at:)`, today's gate input.
+    /// Plan D1: the release gate's attention input. Needs-you first, then the
+    /// main turn (unless a main `/deliver` `Stop` for that same prompt id has
+    /// been noted), then a pending background prompt, then the
+    /// post-completion hold, then Done or idle. A running background agent
+    /// alone does not close it; the rail still reads `attention(at:)`. A
+    /// state that is not `.running` reads exactly as `attention(at:)`.
     func releaseAttention(at now: Date) -> PaneAttention {
-        attention(at: now)
+        guard state == .running else { return attention(at: now) }
+        if attentionSignal.needsYouSince != nil {
+            return .needsYou
+        }
+        if attentionSignal.isMainTurnWorking(at: now) {
+            let endedOnDeliver = attentionSignal.activePromptID.map { deliverStoppedPromptIDs.contains($0) } ?? false
+            if !endedOnDeliver {
+                return .working
+            }
+        }
+        if attentionSignal.hasPendingBackgroundPrompt || attentionSignal.isAwaitingTaskNotification(at: now) {
+            return .working
+        }
+        return attentionSignal.doneSince != nil ? .done : .idle
     }
 
     /// Plan D2: records a main `/deliver` `Stop`/`StopFailure`'s
-    /// `prompt_id`. STUB (Idle Reconcile Delivery I1): does nothing.
+    /// `prompt_id` (nil records nothing) into a ring of
+    /// `deliverStoppedPromptIDsCapacity`, oldest out. It ends the matching
+    /// main turn for the release gate only; attention still comes from
+    /// `/hook`.
     func noteMainDeliverStop(promptID: String?) {
+        guard let promptID, !deliverStoppedPromptIDs.contains(promptID) else { return }
+        deliverStoppedPromptIDs.append(promptID)
+        if deliverStoppedPromptIDs.count > Self.deliverStoppedPromptIDsCapacity {
+            deliverStoppedPromptIDs.removeFirst(deliverStoppedPromptIDs.count - Self.deliverStoppedPromptIDsCapacity)
+        }
+    }
+
+    /// Writes `newSignal` and calls `onReleaseAttentionOpened` exactly when
+    /// the release read goes from busy to at-input-prompt across the write.
+    /// Only called where the signal changed, so unchanged events cost nothing.
+    private func assignAttentionSignal(_ newSignal: PaneAttentionSignal, at now: Date) {
+        let before = PeerReleaseGate.classify(releaseAttention(at: now))
+        attentionSignal = newSignal
+        let after = PeerReleaseGate.classify(releaseAttention(at: now))
+        if case .busy = before, after == .atInputPrompt {
+            onReleaseAttentionOpened?()
+        }
     }
 
     /// The one path a hook event reaches this session's state through -
@@ -760,7 +798,7 @@ final class PaneSession: ChildProcessPortDelegate, Identifiable {
 
         let next = attentionSignal.applying(event, kind: cli, at: now)
         if next != attentionSignal {
-            attentionSignal = next
+            assignAttentionSignal(next, at: now)
         }
 
         // Pane Actions slice 1: the diagnostic is gated on the shared
@@ -819,8 +857,10 @@ final class PaneSession: ChildProcessPortDelegate, Identifiable {
         // else - see `lastDischargedAt`'s own doc comment above.
         let next = attentionSignal.discharged()
         if next != attentionSignal {
-            attentionSignal = next
-            lastDischargedAt = Date()
+            // Read once: the discharge has no `now` parameter.
+            let now = Date()
+            assignAttentionSignal(next, at: now)
+            lastDischargedAt = now
             lastDischargeReason = reason
             Log.session.notice("PaneSession: discharged needs-you for \(self.identity.folderPath, privacy: .public) via \(String(describing: reason), privacy: .public)")
         }
@@ -834,7 +874,7 @@ final class PaneSession: ChildProcessPortDelegate, Identifiable {
         // pins against.
         let acknowledged = attentionSignal.acknowledgingDone()
         if acknowledged != attentionSignal {
-            attentionSignal = acknowledged
+            assignAttentionSignal(acknowledged, at: Date())
         }
         hasPendingBell = false
         // Matrix row 21: withdraws any delivered system notification for
@@ -1663,6 +1703,7 @@ final class PaneSession: ChildProcessPortDelegate, Identifiable {
         if attentionSignal != PaneAttentionSignal() {
             attentionSignal = PaneAttentionSignal()
         }
+        deliverStoppedPromptIDs = []
 
         // SP-N12: a pending clear never survives its generation - a respawn
         // (restart, or a resume/fresh-session attempt) starts a fresh
