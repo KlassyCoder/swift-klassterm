@@ -748,6 +748,20 @@ nonisolated enum KlassTermSchema {
                 """, arguments: [CLIKind.claude.rawValue, CLIKind.codex.rawValue])
         }
 
+        // Per-pane Claude auto-compact window overrides. Absence follows
+        // Claude Code's own settings; deleting the pane deletes its override
+        // through the foreign key. The 100000...1000000 range lives in Swift.
+        migrator.registerMigration("v20_claude_auto_compaction") { db in
+            try db.execute(sql: """
+                CREATE TABLE paneClaudeAutoCompaction (
+                  paneId TEXT PRIMARY KEY NOT NULL
+                    REFERENCES pane(id) ON DELETE CASCADE,
+                  windowTokens INTEGER NOT NULL
+                    CHECK (typeof(windowTokens) = 'integer' AND windowTokens > 0)
+                );
+                """)
+        }
+
         return migrator
     }
 
