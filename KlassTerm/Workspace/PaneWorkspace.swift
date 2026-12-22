@@ -848,13 +848,15 @@ final class PaneWorkspace {
             )
         }
         self.codexNetworkAccessStore = resolvedCodexNetworkAccessStore
-        // At construction `workstreams.isReadOnly` is seeded from the same
-        // `database.isReadOnly` (or `false` for an injected owner store), so
-        // the database flag is the whole read-only answer here without
-        // reading `self` before every stored property is set.
+        // Row N34a: read-only is evaluated live, because the registry can
+        // fail closed after construction (`loadPersistedState`). `self`
+        // cannot be captured before every stored property is set, so the
+        // closure captures the database local and the already-assigned
+        // registry reference instead.
+        let settingsWorkstreams = self.workstreams
         self.codexNetworkAccessSettings = CodexNetworkAccessSettings(
             store: resolvedCodexNetworkAccessStore,
-            isReadOnly: database.isReadOnly
+            isReadOnly: { database.isReadOnly || settingsWorkstreams.isReadOnly }
         )
         // Pane Actions slice 4, row V26: `nil` means the real Keychain
         // outside the test host, so no test - which never passes a

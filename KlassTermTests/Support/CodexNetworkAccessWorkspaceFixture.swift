@@ -165,6 +165,10 @@ enum CodexNetworkAccessWorkspaceFixture {
         /// A dormant Claude pane in the same workstream and window.
         let claude: PaneSession
         let port: FakeChildProcessPort
+        /// B4b: extra dormant Codex panes (each with a conversation ID) in
+        /// the same workstream, in ordinal order. Empty unless `make` is
+        /// asked for them.
+        var extras: [PaneSession] = []
 
         func fakePort(_ session: PaneSession) throws -> FakeChildProcessPort {
             try #require(session.port as? FakeChildProcessPort, "fixture: every pane uses the fake port")
@@ -231,7 +235,7 @@ enum CodexNetworkAccessWorkspaceFixture {
         }
 
         func finish() {
-            for session in workspace.panes + [a, b, claude] {
+            for session in workspace.panes + [a, b, claude] + extras {
                 session.close()
                 if let fake = session.port as? FakeChildProcessPort, fake.isRunning {
                     fake.simulateTermination(generation: fake.currentGeneration, rawWaitStatus: 0)
@@ -246,7 +250,8 @@ enum CodexNetworkAccessWorkspaceFixture {
     /// pane Default, global Use Codex Settings). A test that needs a first
     /// launch under other values passes `running: false`, sets the store,
     /// then calls `start(_:)`. `b` and `claude` stay dormant.
-    static func make(hasSessionID: Bool = true, running: Bool = true, geometry: Bool = true) throws -> Workspace {
+    static func make(hasSessionID: Bool = true, running: Bool = true, geometry: Bool = true,
+                     extraCodexPanes: Int = 0) throws -> Workspace {
         let owners = FakeWorkstreamStore()
         let source = try owners.createWorkstream(name: "Network source")
         let destination = try owners.createWorkstream(name: "Network destination")
@@ -257,7 +262,11 @@ enum CodexNetworkAccessWorkspaceFixture {
                            displayName: "Same label", claudeSessionId: UUID(), cli: .codex, ordinal: 1)
         let claude = PaneRecord(workstreamId: source.id, projectId: nil, folderPath: folder,
                                 displayName: "Claude label", claudeSessionId: UUID(), cli: .claude, ordinal: 2)
-        for record in [a, b, claude] { _ = try owners.insertPane(record) }
+        let extraRecords = (0..<extraCodexPanes).map { index in
+            PaneRecord(workstreamId: source.id, projectId: nil, folderPath: folder,
+                       displayName: "Extra \(index)", claudeSessionId: UUID(), cli: .codex, ordinal: 3 + index)
+        }
+        for record in [a, b, claude] + extraRecords { _ = try owners.insertPane(record) }
         let settings = RecordingStore(owners: owners)
         let compaction = CodexAutoCompactionWorkspaceFixture.RecordingStore(owners: owners)
         let workspace = try PaneWorkspace(
@@ -280,6 +289,12 @@ enum CodexNetworkAccessWorkspaceFixture {
         let session = try #require(workspace.panes.first(where: { $0.id == a.id }))
         let sibling = try #require(workspace.panes.first(where: { $0.id == b.id }))
         let claudeSession = try #require(workspace.panes.first(where: { $0.id == claude.id }))
+        var extraSessions: [PaneSession] = []
+        for record in extraRecords {
+            let extra = try #require(workspace.panes.first(where: { $0.id == record.id }))
+            try #require(extra.cli == .codex && extra.state == .dormant, "fixture: an extra Codex pane restores dormant")
+            extraSessions.append(extra)
+        }
         let port = try #require(session.port as? FakeChildProcessPort)
         let window = workspace.windows.claimWindow()
         let other = workspace.windows.claimWindow()
@@ -302,7 +317,7 @@ enum CodexNetworkAccessWorkspaceFixture {
         try #require(workspace.windows.window(hosting: source.id) == window)
         return Workspace(workspace: workspace, owners: owners, settings: settings, compaction: compaction,
                          window: window, otherWindow: other, workstream: source.id, destination: destination.id,
-                         a: session, b: sibling, claude: claudeSession, port: port)
+                         a: session, b: sibling, claude: claudeSession, port: port, extras: extraSessions)
     }
 
     /// The production apply permit that runs before every refusal: a running

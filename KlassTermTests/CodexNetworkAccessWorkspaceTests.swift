@@ -64,7 +64,7 @@ struct CodexNetworkAccessWorkspaceTests {
             (expected, next) = (nil, .on)
         }
 
-        let settings = CodexNetworkAccessSettings(store: store, isReadOnly: false)
+        let settings = CodexNetworkAccessSettings(store: store, isReadOnly: { false })
 
         #expect(store.defaultReads == 1, "the model reloads once at init")
         #expect(settings.currentDefault == expected)
@@ -92,7 +92,7 @@ struct CodexNetworkAccessWorkspaceTests {
     func settingsSetDefaultRepairsAnInvalidDefault(mode: CodexNetworkAccessMode) throws {
         let store = F.RecordingStore(owners: FakeWorkstreamStore())
         store.defaultValue = .invalid(storedLiteral: "'1x'")
-        let settings = CodexNetworkAccessSettings(store: store, isReadOnly: false)
+        let settings = CodexNetworkAccessSettings(store: store, isReadOnly: { false })
         #expect(settings.currentDefault == nil && settings.storedDefaultIsInvalid, "the invalid global is shown as invalid")
 
         let saved = settings.setDefault(mode)
@@ -113,13 +113,13 @@ struct CodexNetworkAccessWorkspaceTests {
     @Test func settingsRefusesWritesWhenReadOnly() throws {
         let permitStore = F.RecordingStore(owners: FakeWorkstreamStore())
         permitStore.defaultValue = .valid(.off)
-        let permit = CodexNetworkAccessSettings(store: permitStore, isReadOnly: false)
+        let permit = CodexNetworkAccessSettings(store: permitStore, isReadOnly: { false })
         #expect(permit.setDefault(.on))
         #expect(permitStore.defaultWrites == [.on] && permit.currentDefault == .on)
 
         let store = F.RecordingStore(owners: FakeWorkstreamStore())
         store.defaultValue = .valid(.off)
-        let settings = CodexNetworkAccessSettings(store: store, isReadOnly: true)
+        let settings = CodexNetworkAccessSettings(store: store, isReadOnly: { true })
         #expect(settings.isReadOnly)
         #expect(settings.currentDefault == .off && !settings.storedDefaultIsInvalid, "a read-only model still reads")
 
@@ -140,7 +140,7 @@ struct CodexNetworkAccessWorkspaceTests {
     func settingsReportsAStoreWriteFailure(error: CodexNetworkAccessError) throws {
         let store = F.RecordingStore(owners: FakeWorkstreamStore())
         store.defaultValue = .valid(.on)
-        let settings = CodexNetworkAccessSettings(store: store, isReadOnly: false)
+        let settings = CodexNetworkAccessSettings(store: store, isReadOnly: { false })
         store.defaultWriteFailure = error
 
         let saved = settings.setDefault(.off)
