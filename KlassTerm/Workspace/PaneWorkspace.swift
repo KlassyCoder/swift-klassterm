@@ -466,8 +466,8 @@ final class PaneWorkspace {
 
     /// Idle Reconcile Delivery (plan S5): a Claude nudge whose CR the
     /// continuation withheld, kept so a later main `Stop`/`StopFailure` or a
-    /// busy-to-open transition can resume the CR alone. STUB (I1): declared,
-    /// never written.
+    /// busy-to-open transition can resume the CR alone. Written by
+    /// `recordWithheldReturn`, cleared by the resume or an invalidation.
     struct PeerWithheldReturn {
         let origin: PeerReleasePendingReturn.Origin
         let generation: Int
@@ -478,7 +478,7 @@ final class PaneWorkspace {
     var withheldReturns: [PaneID: PeerWithheldReturn] = [:]
 
     /// Idle Reconcile Delivery (plan S6): the one pending 2 s resume sleep
-    /// per pane. STUB (I1): declared, never written.
+    /// per pane.
     struct PeerWithheldReturnResume {
         let id: UUID
         let generation: Int
@@ -5489,7 +5489,7 @@ final class PaneWorkspace {
         codexPeerQueueIsQuitting = true
         for timer in promptScheduleTimersForTesting.values { timer.task.cancel() }
         promptScheduleTimersForTesting.removeAll()
-        for paneID in Set(scheduledAutoDelivers.keys).union(pendingReleaseReturns.keys) {
+        for paneID in Set(scheduledAutoDelivers.keys).union(pendingReleaseReturns.keys).union(withheldReturns.keys).union(withheldReturnResumes.keys) {
             invalidatePromptScheduleDelivery(paneID: paneID)
         }
         // Seal native launches before cancellation can race a queue child

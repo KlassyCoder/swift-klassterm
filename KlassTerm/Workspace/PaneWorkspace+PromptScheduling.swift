@@ -150,6 +150,12 @@ extension PaneWorkspace {
             unsentNudgeSetAt[paneID] = PeerGenerationStamp(generation: pending.generation, at: promptScheduleNowForTesting())
             nudgePendingSince[paneID] = nil
         }
+        if let record = withheldReturns[paneID], matches(record.wakeReason) {
+            withheldReturns[paneID] = nil
+        }
+        if withheldReturns[paneID] == nil {
+            withheldReturnResumes.removeValue(forKey: paneID)?.task.cancel()
+        }
         if let flight = codexPeerQueueFlights[paneID], matches(flight.request.wakeReason) {
             cancelCodexPeerQueue(paneID: paneID)
             if nudgePendingSince[paneID] == flight.pendingStamp { nudgePendingSince[paneID] = nil }

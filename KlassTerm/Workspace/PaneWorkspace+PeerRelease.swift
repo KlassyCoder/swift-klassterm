@@ -453,23 +453,94 @@ extension PaneWorkspace {
         scheduleAutoDeliverIfNeeded(paneID: paneID)
     }
 
-    /// Plan step 6: starts the 2 s resume sleep for a withheld Return.
-    /// STUB (I1): reads the resume slot and does nothing.
+    /// Plan step 6: keeps what a later resume needs after the CR continuation
+    /// withheld the Return. Claude only; the moved-keystroke site never
+    /// calls this (a human typed, so there is nothing to resume).
+    private func recordWithheldReturn(paneID: PaneID, session: PaneSession, pending: PeerReleasePendingReturn, unsentStamp: PeerGenerationStamp) {
+        guard session.cli == .claude else { return }
+        withheldReturns[paneID] = PeerWithheldReturn(
+            origin: pending.origin,
+            generation: pending.generation,
+            wakeReason: pending.wakeReason,
+            keystrokeCountAtWrite: pending.keystrokeCountAtWrite,
+            unsentStamp: unsentStamp
+        )
+    }
+
+    /// Plan step 6: starts the 2 s resume sleep for a withheld Return. Only
+    /// when a record exists for the session's current generation and no
+    /// resume is already pending. The 2 s matches the Stop wake so a CR is
+    /// never written while the turn's synchronous Stop hook still runs.
     func scheduleWithheldReturnResume(paneID: PaneID) {
-        _ = self.withheldReturnResumes[paneID]
+        guard !codexPeerQueueIsQuitting,
+              let record = withheldReturns[paneID],
+              withheldReturnResumes[paneID] == nil,
+              case .terminal(let session)? = runtime(id: paneID),
+              session.generation == record.generation else { return }
+        let resumeID = UUID()
+        let sleep = promptScheduleSleepForTesting
+        let task = Task { [weak self] in
+            do { try await sleep(PromptScheduleSleepRequest(paneID: paneID, timerID: resumeID, purpose: .resumeReturn, duration: PeerMessageLimits.autoDeliverDelay)) }
+            catch { return }
+            guard !Task.isCancelled else { return }
+            self?.runWithheldReturnResume(paneID: paneID, resumeID: resumeID)
+        }
+        withheldReturnResumes[paneID] = PeerWithheldReturnResume(id: resumeID, generation: session.generation, task: task)
     }
 
-    /// Plan step 6: the resume continuation. STUB (I1): does nothing.
+    /// Plan step 6: the resume continuation. Writes the CR alone (never a
+    /// second nudge) when the human has not typed since the nudge write, the
+    /// nudge is still unsent, and the full gate is open. Identity first, so a
+    /// stale continuation never acts on a replacement.
     func runWithheldReturnResume(paneID: PaneID, resumeID: UUID) {
+        guard let slot = withheldReturnResumes[paneID], slot.id == resumeID else { return }
+        withheldReturnResumes[paneID] = nil
+        slot.task.cancel()
+        guard let record = withheldReturns[paneID] else { return }
+        let paneUUID = paneID.rawValue.uuidString
+        guard case .terminal(let session)? = runtime(id: paneID), session.cli == .claude,
+              session.generation == record.generation, slot.generation == record.generation,
+              unsentNudgeSetAt[paneID] == record.unsentStamp else {
+            withheldReturns[paneID] = nil
+            return
+        }
+        if session.keystrokeCount != record.keystrokeCountAtWrite {
+            withheldReturns[paneID] = nil
+            Log.attention.notice("peer release: resume dropped: pane=\(paneUUID, privacy: .public) reason=humanInput")
+            return
+        }
+        guard !codexPeerQueueIsQuitting else { return }
+        let now = automaticWakeNow(record.wakeReason)
+        if record.origin == .autoDeliver, !messages.wakeIsAuthorized(record.wakeReason, paneID: paneID, at: now) { return }
+        if case .scheduledPrompt = record.wakeReason, autoDeliverQuietTimeRemaining(for: session, at: now) != nil { return }
+        let gate = PeerReleaseGate.evaluate(
+            state: session.state,
+            attention: session.releaseAttention(at: now),
+            messaging: session.messagingState,
+            portIsCurrent: peerChannelIsCurrent(session),
+            turnCompletedThisGeneration: turnCompletedThisGeneration(paneID: paneID, generation: session.generation),
+            possibleDraft: possibleDraft(paneID: paneID, session: session),
+            nudgePending: false,
+            unsentNudge: false
+        )
+        guard case .open = gate else { return }
+        session.sendProgrammatically([0x0d][...])
+        unsentNudgeSetAt[paneID] = nil
+        nudgePendingSince[paneID] = PeerGenerationStamp(generation: session.generation, at: now)
+        withheldReturns[paneID] = nil
+        Log.attention.notice("peer release: withheld return resumed: pane=\(paneUUID, privacy: .public)")
     }
 
-    /// Runs the pending resume continuation now. STUB (I1): does nothing.
+    /// Runs the pending resume continuation now, without waiting out its
+    /// sleep.
     func performWithheldReturnResumeForTesting(paneID: PaneID) {
+        guard let slot = withheldReturnResumes[paneID] else { return }
+        runWithheldReturnResume(paneID: paneID, resumeID: slot.id)
     }
 
-    /// The pending resume's identity. STUB (I1): always `nil`.
+    /// The pending resume's identity, or `nil` when none is pending.
     func withheldReturnResumeIDForTesting(paneID: PaneID) -> UUID? {
-        nil
+        withheldReturnResumes[paneID]?.id
     }
 
     // MARK: - Private
@@ -642,8 +713,12 @@ extension PaneWorkspace {
         if case .scheduledPrompt = pending.wakeReason { scheduled = true } else { scheduled = false }
         let authorityRequired = pending.origin == .autoDeliver
         if codexPeerQueueIsQuitting || (authorityRequired && !messages.wakeIsAuthorized(pending.wakeReason, paneID: paneID, at: now)) || (scheduled && autoDeliverQuietTimeRemaining(for: session, at: now) != nil) {
-            unsentNudgeSetAt[paneID] = PeerGenerationStamp(generation: session.generation, at: now)
+            let stamp = PeerGenerationStamp(generation: session.generation, at: now)
+            unsentNudgeSetAt[paneID] = stamp
             nudgePendingSince[paneID] = nil
+            if !codexPeerQueueIsQuitting {
+                recordWithheldReturn(paneID: paneID, session: session, pending: pending, unsentStamp: stamp)
+            }
             return
         }
         let gate = PeerReleaseGate.evaluate(
@@ -658,8 +733,10 @@ extension PaneWorkspace {
         )
         guard case .open = gate else {
             if case .closed(let block) = gate {
-                self.unsentNudgeSetAt[paneID] = PeerGenerationStamp(generation: session.generation, at: now)
+                let stamp = PeerGenerationStamp(generation: session.generation, at: now)
+                self.unsentNudgeSetAt[paneID] = stamp
                 self.nudgePendingSince[paneID] = nil
+                recordWithheldReturn(paneID: paneID, session: session, pending: pending, unsentStamp: stamp)
                 Log.attention.notice("peer release: return withheld: pane=\(paneID.rawValue.uuidString, privacy: .public) block=\(String(describing: block), privacy: .public)")
             }
             return
