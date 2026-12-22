@@ -10,8 +10,10 @@ import os
 /// **This machine is total and order-insensitive by construction**, which
 /// matters because `"async": true` (measured fact F, falsifiability
 /// property P6) gives Claude Code's hook delivery NO ordering guarantee.
-/// `prompt_id` plus `stoppedPromptIDs` (a bounded ring) is the ONLY defence
-/// against a late `PreToolUse` arriving after its own `Stop` - see
+/// `prompt_id` plus `stoppedPromptIDs` and `startedPromptIDs` (bounded
+/// rings) are the ONLY defence against a late `PreToolUse` arriving after
+/// its own `Stop`, and against a late `Stop` for an older prompt ending a
+/// newer turn (`mainStopBelongsToActiveTurn(promptID:)`) - see
 /// `applying(_:kind:at:)`'s `PreToolUse`/`PermissionRequest` case below. Do not
 /// add a transition anywhere in this file that depends on two hook events
 /// arriving in a particular order.
@@ -75,18 +77,42 @@ nonisolated struct PaneAttentionSignal: Equatable, Sendable {
 
     static let stoppedPromptIDsCapacity = 8
 
-    /// STUB (Delivery Input Safety, increment I1, plan step O1). Returns the
-    /// sentinel `["STUB"]`; I3 replaces it with a stored bounded ring
-    /// (capacity `stoppedPromptIDsCapacity`) of prompt ids that became the
-    /// active turn.
-    var startedPromptIDs: [String] { ["STUB"] }
+    /// Bounded ring (capacity `stoppedPromptIDsCapacity`) of prompt ids that
+    /// became the active turn, oldest first, no duplicates. With
+    /// `stoppedPromptIDs` it lets a main `Stop` tell a known older prompt's
+    /// late or duplicate `Stop` from one for a prompt never seen (see
+    /// `mainStopBelongsToActiveTurn(promptID:)`). Replaced with the whole
+    /// signal on respawn.
+    private(set) var startedPromptIDs: [String] = []
 
-    /// STUB (Delivery Input Safety, increment I1, plan step O2). Returns
-    /// `true` for every input, today's behaviour (every agent-less main
-    /// `Stop` ends the turn); the reducer is unchanged at I1. I3 implements
-    /// decision D4.
+    /// Whether a main `Stop`/`StopFailure` carrying `promptID` ends the
+    /// active turn. Pure and read-only. `false` only when a turn is active,
+    /// the id is non-nil and differs from it, and the id is a known older
+    /// prompt (in `stoppedPromptIDs` or `startedPromptIDs`): a delayed or
+    /// duplicate `Stop` for a previous turn must not end the current one.
+    /// A nil id, a matching id, nothing active, or an id never seen all end
+    /// the turn: Claude replaces its current prompt id on inputs that fire
+    /// no `UserPromptSubmit` (slash commands), so an unseen id is more
+    /// likely newer than older, and treating it as stale would pin the pane
+    /// `.working` until `workingStaleInterval`.
     func mainStopBelongsToActiveTurn(promptID: String?) -> Bool {
-        true
+        guard let activePromptID, let promptID, promptID != activePromptID else { return true }
+        return !(stoppedPromptIDs.contains(promptID) || startedPromptIDs.contains(promptID))
+    }
+
+    private mutating func noteStartedPrompt(_ promptID: String) {
+        guard !startedPromptIDs.contains(promptID) else { return }
+        startedPromptIDs.append(promptID)
+        if startedPromptIDs.count > Self.stoppedPromptIDsCapacity {
+            startedPromptIDs.removeFirst(startedPromptIDs.count - Self.stoppedPromptIDsCapacity)
+        }
+    }
+
+    private mutating func noteStoppedPrompt(_ promptID: String) {
+        stoppedPromptIDs.append(promptID)
+        if stoppedPromptIDs.count > Self.stoppedPromptIDsCapacity {
+            stoppedPromptIDs.removeFirst(stoppedPromptIDs.count - Self.stoppedPromptIDsCapacity)
+        }
     }
 
     /// Background Agent Attention (2026-09-25): when the pane's work last
@@ -327,6 +353,7 @@ nonisolated struct PaneAttentionSignal: Equatable, Sendable {
             } else {
                 next.activePromptID = event.promptID
                 next.activePromptSetAt = event.promptID != nil ? now : nil
+                if let promptID = event.promptID { next.noteStartedPrompt(promptID) }
             }
             // Not gated on whether the main turn actually adopted this id
             // (keeps `AttentionCenterTests
@@ -353,6 +380,7 @@ nonisolated struct PaneAttentionSignal: Equatable, Sendable {
                !next.stoppedPromptIDs.contains(promptID) {
                 next.activePromptID = promptID
                 next.activePromptSetAt = now
+                next.noteStartedPrompt(promptID)
             }
             if event.hookEventName == "PermissionRequest" {
                 // Pane Actions slice 1: raising itself now goes through the
@@ -414,29 +442,40 @@ nonisolated struct PaneAttentionSignal: Equatable, Sendable {
                 // a duplicate/late `Stop` for a `prompt_id` already stopped
                 // (and possibly already visited) must never re-raise a
                 // Done a visit already cleared.
-                let wasDuplicate = event.promptID.map { next.stoppedPromptIDs.contains($0) } ?? false
-                next.activePromptID = nil
-                next.activePromptSetAt = nil
-                if let promptID = event.promptID {
-                    next.stoppedPromptIDs.append(promptID)
-                    if next.stoppedPromptIDs.count > Self.stoppedPromptIDsCapacity {
-                        next.stoppedPromptIDs.removeFirst(next.stoppedPromptIDs.count - Self.stoppedPromptIDsCapacity)
+                //
+                // Delivery Input Safety (O): a `Stop` for a known OLDER
+                // prompt while a different turn is active (a delayed or
+                // duplicate `Stop` under `"async": true`) is stale. It
+                // records its id as stopped, so a late start for it cannot
+                // reopen it, and changes nothing else: no clear, no
+                // snapshot, no Done.
+                if !next.mainStopBelongsToActiveTurn(promptID: event.promptID) {
+                    if let promptID = event.promptID {
+                        if !next.stoppedPromptIDs.contains(promptID) { next.noteStoppedPrompt(promptID) }
+                        Log.attention.info("PaneAttentionSignal: stale Stop for prompt_id \(promptID, privacy: .public) while \(next.activePromptID ?? "none", privacy: .public) is active; ignoring for the main turn")
                     }
-                }
-                // SP14: the snapshot excludes nothing here (there is no
-                // stopping agent on a MAIN Stop), but a `SubagentStop`'s own
-                // snapshot always excludes that agent - see
-                // `applyAgentStop(_:tasks:kind:at:)`.
-                let snapshot = Self.subagentSnapshot(backgroundTasks, excluding: nil)
-                next.applySnapshot(snapshot, at: now)
-                // D1, SP12: Done only when nothing tracked by the snapshot
-                // is unfinished AND nothing this signal tracks is still
-                // running and fresh - either alone could disagree with the
-                // other (a lost `SubagentStart` the snapshot has not caught
-                // up on yet, or a stale tracked entry the snapshot no longer
-                // mentions), and D1 must not fire on either disagreement.
-                if kind != .shell, !wasDuplicate, (snapshot?.unfinishedCount ?? 0) == 0, !next.hasFreshRunningAgent(at: now) {
-                    next.doneSince = next.doneSince ?? now
+                } else {
+                    let wasDuplicate = event.promptID.map { next.stoppedPromptIDs.contains($0) } ?? false
+                    next.activePromptID = nil
+                    next.activePromptSetAt = nil
+                    if let promptID = event.promptID {
+                        next.noteStoppedPrompt(promptID)
+                    }
+                    // SP14: the snapshot excludes nothing here (there is no
+                    // stopping agent on a MAIN Stop), but a `SubagentStop`'s own
+                    // snapshot always excludes that agent - see
+                    // `applyAgentStop(_:tasks:kind:at:)`.
+                    let snapshot = Self.subagentSnapshot(backgroundTasks, excluding: nil)
+                    next.applySnapshot(snapshot, at: now)
+                    // D1, SP12: Done only when nothing tracked by the snapshot
+                    // is unfinished AND nothing this signal tracks is still
+                    // running and fresh - either alone could disagree with the
+                    // other (a lost `SubagentStart` the snapshot has not caught
+                    // up on yet, or a stale tracked entry the snapshot no longer
+                    // mentions), and D1 must not fire on either disagreement.
+                    if kind != .shell, !wasDuplicate, (snapshot?.unfinishedCount ?? 0) == 0, !next.hasFreshRunningAgent(at: now) {
+                        next.doneSince = next.doneSince ?? now
+                    }
                 }
             }
 
