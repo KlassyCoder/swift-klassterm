@@ -408,6 +408,16 @@ final class PaneSession: ChildProcessPortDelegate, Identifiable {
     /// an unwired directly constructed session uses Claude's default.
     var onNeedsClaudeAutoCompactionWindowTokens: (() throws -> Int64?)?
 
+    /// Read live before each Codex launch. A failed read refuses the spawn;
+    /// an unwired directly constructed session uses Codex's own settings and
+    /// records no launch. STUB (I1): declared only; `attemptSpawn` does not
+    /// read it yet.
+    var onNeedsCodexNetworkAccess: (() throws -> CodexNetworkAccessLaunch)?
+
+    /// The network access the current Codex child started with, recorded
+    /// when a spawn starts. STUB (I1): declared only; never assigned yet.
+    private(set) var launchedCodexNetworkAccess: CodexNetworkAccessLaunch?
+
     /// The wall-clock time of this session's most recent SUCCESSFUL spawn
     /// (`.started` from the port) - `handleTermination`'s anchor for the
     /// resume-failure classification window. `nil` before the first spawn

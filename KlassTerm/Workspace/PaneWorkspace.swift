@@ -53,6 +53,10 @@ final class PaneWorkspace {
     let codexAutoCompactionStore: any CodexAutoCompactionStore
     /// Per-pane settings, read live for each Claude spawn.
     let claudeAutoCompactionStore: any ClaudeAutoCompactionStore
+    /// Per-pane Codex network access, read live for each Codex spawn.
+    let codexNetworkAccessStore: any CodexNetworkAccessStore
+    /// The app-wide default Codex panes set to Default follow.
+    let codexNetworkAccessSettings: CodexNetworkAccessSettings
     @ObservationIgnored let sessionMCPRestartPreference: SessionMCPRestartPreference?
 
     /// P4: the worktree lifecycle's teardown-record store - `WorktreesSheet`'s
@@ -730,6 +734,7 @@ final class PaneWorkspace {
         codexPeerQueueTerminationScope: ProcessRunner.TerminationScope = ProcessRunner.TerminationScope(),
         codexAutoCompactionStore: (any CodexAutoCompactionStore)? = nil,
         claudeAutoCompactionStore: (any ClaudeAutoCompactionStore)? = nil,
+        codexNetworkAccessStore: (any CodexNetworkAccessStore)? = nil,
         sessionMCPRestartPreference: SessionMCPRestartPreference? = nil,
         // Usage Threshold Preferences: `nil` means a store over
         // `UserDefaults.standard` outside the test host and a memory-only
@@ -830,6 +835,27 @@ final class PaneWorkspace {
                 isReadOnly: database.isReadOnly
             )
         }
+        // Same three-way selection as the compaction stores above.
+        let resolvedCodexNetworkAccessStore: any CodexNetworkAccessStore
+        if let codexNetworkAccessStore {
+            resolvedCodexNetworkAccessStore = codexNetworkAccessStore
+        } else if workstreamStore != nil {
+            resolvedCodexNetworkAccessStore = InMemoryCodexNetworkAccessStore()
+        } else {
+            resolvedCodexNetworkAccessStore = GRDBCodexNetworkAccessStore(
+                queue: database.queue,
+                isReadOnly: database.isReadOnly
+            )
+        }
+        self.codexNetworkAccessStore = resolvedCodexNetworkAccessStore
+        // At construction `workstreams.isReadOnly` is seeded from the same
+        // `database.isReadOnly` (or `false` for an injected owner store), so
+        // the database flag is the whole read-only answer here without
+        // reading `self` before every stored property is set.
+        self.codexNetworkAccessSettings = CodexNetworkAccessSettings(
+            store: resolvedCodexNetworkAccessStore,
+            isReadOnly: database.isReadOnly
+        )
         // Pane Actions slice 4, row V26: `nil` means the real Keychain
         // outside the test host, so no test - which never passes a
         // `secureValueStore` override on this path - ever touches it.
@@ -1146,6 +1172,13 @@ final class PaneWorkspace {
 
     private var spawnPermitted: Bool {
         spawnPermittedOverride ?? !AppRuntimeConfig.isRunningUnderTestHost
+    }
+
+    /// Running Codex panes that followed the global default at launch and
+    /// whose launched value differs from the current default. STUB (I1):
+    /// returns `Int.max`, a count no workspace can hold.
+    func codexPanesUsingPreviousNetworkDefault() -> Int {
+        Int.max
     }
 
     // MARK: - Bootstrap
