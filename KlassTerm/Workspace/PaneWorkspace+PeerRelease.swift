@@ -511,7 +511,7 @@ extension PaneWorkspace {
         }
         guard !codexPeerQueueIsQuitting else { return }
         let now = automaticWakeNow(record.wakeReason)
-        if record.origin == .autoDeliver, !messages.wakeIsAuthorized(record.wakeReason, paneID: paneID, at: now) { return }
+        if record.origin == .autoDeliver, !withheldResumeIsAuthorized(record, paneID: paneID, at: now) { return }
         if case .scheduledPrompt = record.wakeReason, autoDeliverQuietTimeRemaining(for: session, at: now) != nil { return }
         let gate = PeerReleaseGate.evaluate(
             state: session.state,
@@ -529,6 +529,20 @@ extension PaneWorkspace {
         nudgePendingSince[paneID] = PeerGenerationStamp(generation: session.generation, at: now)
         withheldReturns[paneID] = nil
         Log.attention.notice("peer release: withheld return resumed: pane=\(paneUUID, privacy: .public)")
+    }
+
+    /// The automatic-origin authority for a resume. `wakeIsAuthorized` needs
+    /// a still-`queued` message, but a task-notification turn's own
+    /// `UserPromptSubmit` answer can offer that message before the resume
+    /// runs, so for a peer wake an `offered` message with the toggle still on
+    /// also counts. A dismissed or expired message, or the toggle off, does
+    /// not.
+    private func withheldResumeIsAuthorized(_ record: PeerWithheldReturn, paneID: PaneID, at now: Date) -> Bool {
+        if messages.wakeIsAuthorized(record.wakeReason, paneID: paneID, at: now) { return true }
+        guard case .peerMessages = record.wakeReason, messages.autoDeliverMayNudge(paneID: paneID) else { return false }
+        return messages.records.values.contains {
+            $0.origin == .peer && $0.recipientPaneID == paneID && $0.state == .offered
+        }
     }
 
     /// Runs the pending resume continuation now, without waiting out its
