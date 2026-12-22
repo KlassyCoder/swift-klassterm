@@ -2283,6 +2283,21 @@ final class PaneSession: ChildProcessPortDelegate, Identifiable {
     /// untouched.
     @ObservationIgnored private(set) var keystrokeCount: UInt64 = 0
 
+    // Delivery Input Safety, increment I1: stubs for plan steps N1 and N2.
+    // Each returns a sentinel no correct implementation produces; I2
+    // replaces them with `@ObservationIgnored private(set)` stored
+    // properties maintained by `sendFromKeyboard` and the spawn site.
+
+    /// STUB (I1). How many draft keystrokes `sendFromKeyboard` has seen.
+    var draftKeystrokeSequence: UInt64 { UInt64.max }
+
+    /// STUB (I1). `draftKeystrokeSequence` at the newest keyboard Return.
+    /// `nil` is a legal answer, so the sentinel is `UInt64.max`.
+    var submitBoundaryDraftSequence: UInt64? { UInt64.max }
+
+    /// STUB (I1). `draftKeystrokeSequence` when the current spawn started.
+    var draftSequenceAtSpawn: UInt64? { UInt64.max }
+
     /// A real keystroke (user input: `keyDown`, the kitty path, `insertText`
     /// and paste, alt-screen scroll-as-arrows - everything that reaches
     /// `AppleTerminalView.send(data:)`). Discharges `.keystroke`, then

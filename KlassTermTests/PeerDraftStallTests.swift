@@ -72,11 +72,19 @@ struct PeerDraftStallTests {
     /// re-stamp the draft clock (it would revive the earlier letter's
     /// evidence past the baseline); keep `possibleDraft` on
     /// `lastKeystrokeAt`.
+    ///
+    /// Rewritten for Delivery Input Safety: a Return now precedes the
+    /// submit, because a prompt acknowledges only keys up to the newest
+    /// keyboard Return (Claude: `a` = 1, Return boundary 1, acknowledgement
+    /// 1). The trailing Return assertion is unchanged; under the new rule a
+    /// Claude Return that counted as a draft would read 2 > 1 and fail it.
+    /// Passes on base and after the change.
     @Test func aReturnAfterASubmittedPromptDoesNotReviveAnEarlierDraft() async throws {
         let fixture = try await P.make()
         defer { fixture.stop() }
         fixture.bert.sendFromKeyboard([0x61])
         try #require(gate(fixture, fixture.bert) == .closed(.possibleDraft), "premise: the letter is a draft before the prompt")
+        fixture.bert.sendFromKeyboard(Self.cr[...])
         try fixture.deliver("UserPromptSubmit", from: fixture.bert, prompt: "the human's own prompt")
         try fixture.deliver("Stop", from: fixture.bert)
         try #require(gate(fixture, fixture.bert) == .open, "premise: the submitted prompt lifted the letter")

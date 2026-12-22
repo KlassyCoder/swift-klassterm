@@ -75,6 +75,22 @@ nonisolated enum PeerReleaseGate {
         return lastKeystrokeAt > baseline
     }
 
+    /// STUB (Delivery Input Safety, increment I1, plan step N3). Returns
+    /// `false` for every input; `Bool` has no sentinel, so rows asserting
+    /// `true` go red and rows asserting `false` pass at this stub
+    /// (declared in the plan). I2 replaces the body and deletes the
+    /// time-based overload above.
+    static func isPossibleDraft(draftSequence: UInt64, spawnSequence: UInt64?, acknowledgedSequence: UInt64?) -> Bool {
+        false
+    }
+
+    /// STUB (Delivery Input Safety, increment I1, plan step N3). Returns the
+    /// sentinel `UInt64.max`, which no correct acknowledgement step
+    /// produces from the inputs the tests use.
+    static func advancedAcknowledgement(current: UInt64?, submitBoundary: UInt64?) -> UInt64? {
+        UInt64.max
+    }
+
     /// Exhaustive over `PaneAttention` with NO `default:` - a new attention
     /// case must fail to compile here until it is classified (RG10).
     /// `.idle` and `.done` are the allowlist today.
