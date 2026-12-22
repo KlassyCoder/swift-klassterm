@@ -189,6 +189,13 @@ final class PaneSession: ChildProcessPortDelegate, Identifiable {
     /// silently. This is the one shape here that is not expected, and it
     /// must not be muted into the same bucket as the two Claude shapes above.
     ///
+    /// Corrected 2026-12-21: F10 still holds for a resume KlassTerm
+    /// launches. A Codex TUI also switches conversations in process (`/new`,
+    /// `/clear`, `/fork`, `/resume`); those arrive as a main-session
+    /// `SessionStart` and are adopted by `applyCodexConversationAdoption`
+    /// before this method runs, so a disagreement still reaching here is
+    /// one that rule refused.
+    ///
     /// **Never believe an id the store refused** (row RC5): if the persist
     /// closure throws, `claudeSessionID` is left alone so a later hook
     /// retries, rather than the pane believing an id that was written
@@ -202,6 +209,9 @@ final class PaneSession: ChildProcessPortDelegate, Identifiable {
         // mints, persists or adopts a session id, however one might arrive.
         guard cli.carriesConversation else { return false }
         if let existing = claudeSessionID {
+            if existing == sessionID, cli == .codex {
+                codexStoredIDConfirmedThisGeneration = true
+            }
             if existing != sessionID {
                 switch cli {
                 case .claude:
@@ -228,6 +238,7 @@ final class PaneSession: ChildProcessPortDelegate, Identifiable {
             return false
         }
         claudeSessionID = sessionID
+        if cli == .codex { codexStoredIDConfirmedThisGeneration = true }
         return true
     }
 
@@ -321,9 +332,10 @@ final class PaneSession: ChildProcessPortDelegate, Identifiable {
     /// persists `id` through `onSessionIDMinted` FIRST, and only assigns
     /// `claudeSessionID` if that succeeds - the same "never believe an id
     /// the store refused" discipline `noteDiscoveredSessionID` already
-    /// follows. A terminal pane never adopts (SP-T1); a Codex pane's own id
-    /// is learned through `noteDiscoveredSessionID`, never through this
-    /// method, so this is `.claude`-only.
+    /// follows. A terminal pane never adopts (SP-T1); a Codex pane's first id
+    /// is learned through `noteDiscoveredSessionID` and a later one through
+    /// `applyCodexConversationAdoption`, never through this method, so this
+    /// is `.claude`-only.
     @discardableResult
     func adoptLiveConversationID(_ sessionID: UUID) -> Bool {
         guard cli == .claude else { return false }
@@ -339,25 +351,60 @@ final class PaneSession: ChildProcessPortDelegate, Identifiable {
 
     // MARK: - Codex conversation adoption (Codex New Thread Adoption)
 
-    /// Test-first stub (increment I0): declared, never set. Becomes `true`
-    /// once this generation has seen its own stored id (or minted it at
-    /// first sight); reset at every spawn attempt.
+    /// `true` once this generation has seen its own stored id (a hook
+    /// naming it, or the first-sight mint). Gates whether a `resume`
+    /// `SessionStart` naming another id is an in-TUI switch or Codex
+    /// answering KlassTerm's own resume with a different conversation.
+    /// Reset at every spawn attempt.
     private(set) var codexStoredIDConfirmedThisGeneration = false
 
-    /// Test-first stub (increment I0): declared, never set. An adoption id
-    /// whose persist was refused, retried on later main-session events.
+    /// An adoption id whose persist was refused, retried on later
+    /// main-session events. Cleared at every spawn attempt, `close()` and
+    /// `stop()`.
     private(set) var pendingCodexAdoptionID: UUID?
 
-    /// Test-first stub (increment I0): declared, never called. Called with
-    /// `(pane id, previous conversation id)` after a Codex adoption persisted.
+    /// Called with `(pane id, previous conversation id)` after a Codex
+    /// adoption persisted.
     var onCodexConversationAdopted: ((PaneID, UUID) -> Void)?
 
-    /// Test-first stub (increment I0): no effects, returns a sentinel no
-    /// correct implementation produces, and is not yet called from
-    /// `AttentionCenter.route`.
+    /// Adopts the conversation a Codex TUI moved to (`/new`, `/clear`,
+    /// `/fork`, or an in-TUI `/resume`), as reported by a main-session
+    /// `SessionStart`. `.codex` panes only. Persist, then believe (row
+    /// RC5): `claudeSessionID` changes only after `onSessionIDMinted`
+    /// returns; a refused persist leaves the stored id alone and keeps the
+    /// id as `pendingCodexAdoptionID` for the next main-session event.
     @discardableResult
     func applyCodexConversationAdoption(for event: HookEvent, isMainSession: Bool) -> CodexConversationAdoption.Decision {
-        .ignore("STUB")
+        guard cli == .codex else { return .ignore("not codex") }
+
+        if let eventID = event.sessionID, eventID == claudeSessionID {
+            codexStoredIDConfirmedThisGeneration = true
+        }
+
+        let decision = CodexConversationAdoption.decide(
+            event: event,
+            storedID: claudeSessionID,
+            pendingID: pendingCodexAdoptionID,
+            storedIDConfirmedThisGeneration: codexStoredIDConfirmedThisGeneration,
+            isMainSession: isMainSession
+        )
+
+        guard case .adopt(let newID) = decision, let previous = claudeSessionID else { return decision }
+        do {
+            try onSessionIDMinted?(id, newID)
+        } catch {
+            Log.session.error("PaneSession: could not persist an adopted Codex conversation id for \(self.identity.folderPath, privacy: .public); a later main-session event will retry: \(String(describing: error), privacy: .public)")
+            pendingCodexAdoptionID = newID
+            return decision
+        }
+        claudeSessionID = newID
+        pendingCodexAdoptionID = nil
+        codexStoredIDConfirmedThisGeneration = true
+        sessionTitle = nil
+        sessionTitleTier = nil
+        Log.session.notice("PaneSession: adopted Codex conversation \(newID, privacy: .public) (was \(previous, privacy: .public)) for \(self.identity.folderPath, privacy: .public), source \(event.source ?? "none", privacy: .public)")
+        onCodexConversationAdopted?(id, previous)
+        return decision
     }
 
     /// Applies a freshly read title, subject to two guards (Amendment 1
@@ -1236,6 +1283,7 @@ final class PaneSession: ChildProcessPortDelegate, Identifiable {
     func close() {
         // SP-N12: a pending clear never survives its generation.
         pendingClearSessionID = nil
+        pendingCodexAdoptionID = nil
         switch state {
         case .closed:
             Log.session.error("PaneSession: close refused, pane \(self.identity.folderPath, privacy: .public) is already closed")
@@ -1298,6 +1346,7 @@ final class PaneSession: ChildProcessPortDelegate, Identifiable {
     func stop() {
         // SP-N12's rule extended to stop: a pending clear never survives.
         pendingClearSessionID = nil
+        pendingCodexAdoptionID = nil
         switch state {
         case .closed:
             Log.session.error("PaneSession: stop refused, pane \(self.identity.folderPath, privacy: .public) is already closed")
@@ -1582,6 +1631,10 @@ final class PaneSession: ChildProcessPortDelegate, Identifiable {
         // generation with no memory of a clear the PREVIOUS generation was
         // waiting to see completed.
         pendingClearSessionID = nil
+        // Codex counterparts: the confirmation and a refused adoption belong
+        // to one generation, so neither survives a respawn.
+        codexStoredIDConfirmedThisGeneration = false
+        pendingCodexAdoptionID = nil
 
         guard state != .closed else {
             Log.session.error("PaneSession: attemptSpawn refused, pane \(self.identity.folderPath, privacy: .public) is closed")
