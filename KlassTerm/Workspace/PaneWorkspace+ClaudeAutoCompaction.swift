@@ -83,12 +83,18 @@ extension PaneWorkspace {
                     expectedSessionID: target.sessionID
                 )
             } else {
-                try claudeAutoCompactionStore.setOverride(
-                    paneID: target.paneID,
-                    windowTokens: windowTokens,
-                    expectedWindowTokens: target.originalWindowTokens,
-                    expectedSessionID: target.sessionID
-                )
+                // An unflagged target saw a readable cell, so an invalid one now
+                // means it changed while the editor was open: reopen, not repair.
+                do {
+                    try claudeAutoCompactionStore.setOverride(
+                        paneID: target.paneID,
+                        windowTokens: windowTokens,
+                        expectedWindowTokens: target.originalWindowTokens,
+                        expectedSessionID: target.sessionID
+                    )
+                } catch ClaudeAutoCompactionError.invalidStoredValue {
+                    throw ClaudeAutoCompactionError.staleTarget
+                }
             }
 
             let notice: String?
