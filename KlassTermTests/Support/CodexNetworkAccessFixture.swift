@@ -221,6 +221,122 @@ enum CodexNetworkAccessFixture {
         try #require(failure == nil, "Codex network access repair must succeed; error: \(failure ?? "none")")
     }
 
+    // MARK: - B3 spawn support (real database, restored workspace)
+
+    /// How a restored pane's `paneCodexNetworkAccess` cell is prepared.
+    nonisolated enum RestoredCell: Sendable {
+        case none
+        case seeded(Int)
+        case forced(literal: String, raw: String)
+    }
+
+    /// How the restored database's global cell is prepared.
+    nonisolated enum RestoredGlobal: Sendable {
+        case null
+        case seeded(Int)
+        case forced(literal: String, raw: String)
+    }
+
+    /// One pane in a restored workspace. Inserted as a Codex terminal pane
+    /// with its own conversation ID; `rawCLI` rewrites the raw `cli` column
+    /// after the cell is seeded (the FK only needs the pane row).
+    nonisolated struct RestoredPane: Sendable {
+        let cell: RestoredCell
+        var rawCLI: String? = nil
+    }
+
+    @MainActor
+    struct RestoredWorkspace {
+        let workspace: PaneWorkspace
+        let url: URL
+        let records: [PaneRecord]
+        let workstreamID: WorkstreamID
+
+        /// The restored session and its fake port for `record`.
+        func spawn(_ record: PaneRecord) throws -> CodexAutoCompactionSpawnFixture.Spawn {
+            let session = try #require(workspace.panes.first { $0.id == record.id }, "premise: the pane was restored")
+            let port = try #require(session.port as? FakeChildProcessPort)
+            return CodexAutoCompactionSpawnFixture.Spawn(session: session, port: port)
+        }
+
+        func record(_ index: Int) throws -> PaneRecord {
+            try #require(records.dropFirst(index).first, "premise: the fixture holds this pane")
+        }
+    }
+
+    /// The production database at the latest schema, panes seeded by raw
+    /// SQL (never through the store under test), optionally superseded by a
+    /// newer migration so it reopens read-only, then a real-database
+    /// `PaneWorkspace` restored through `loadPersistedState`, which wires
+    /// every pane through the shared `wire(_:)`. The v21 premise runs first,
+    /// so with the migration absent each caller stops on one named
+    /// assertion before any new-table SQL.
+    static func makeRestoredWorkspace(
+        panes: [RestoredPane], global: RestoredGlobal = .null, supersede: Bool = false
+    ) async throws -> RestoredWorkspace {
+        let url = try databaseURL()
+        let database = try KlassTermDatabase.open(fileURL: url, legacyRegistryURL: nil)
+        try #require(!database.isReadOnly && database.openWarning == nil)
+        try #require(try await migrationCount(url, v21) == "1",
+                     "v21_codex_network_access must be registered before new-table fixture SQL")
+        let owners = GRDBWorkstreamStore(queue: database.queue)
+        let workstream = try owners.createWorkstream(name: "Restored Codex network")
+        var records: [PaneRecord] = []
+        for (ordinal, pane) in panes.enumerated() {
+            let record = PaneRecord(
+                workstreamId: workstream.id, projectId: nil, folderPath: TestScratch.root.path,
+                displayName: "Restored \(ordinal)", claudeSessionId: UUID(), cli: .codex, ordinal: ordinal
+            )
+            _ = try owners.insertPane(record)
+            switch pane.cell {
+            case .none:
+                try #require(try await cell(url, pane: record.id) == "", "fixture premise: a Default pane has no row")
+            case .seeded(let value):
+                try await seed(url, pane: record.id, value: value)
+            case .forced(let literal, let raw):
+                try await forceCell(url, pane: record.id, literal: literal, raw: raw)
+            }
+            if let rawCLI = pane.rawCLI {
+                try await setRawColumn(url, pane: record.id, column: "cli", to: rawCLI)
+            }
+            records.append(record)
+        }
+        switch global {
+        case .null:
+            try #require(try await globalCell(url) == "null|NULL", "fixture premise: the global starts NULL")
+        case .seeded(let value):
+            try await execute(url, "UPDATE appState SET codexNetworkAccessDefault=\(value) WHERE id=1;")
+            try #require(try await globalCell(url) == "integer|\(value)", "fixture premise: the seeded global")
+        case .forced(let literal, let raw):
+            try await forceDefault(url, literal: literal, raw: raw)
+        }
+        if supersede {
+            try await execute(url, "INSERT INTO grdb_migrations(identifier) VALUES('v999_codex_network_access_spawn_fixture');")
+        }
+        let workspace = try PaneWorkspace(
+            portFactory: { FakeChildProcessPort() }, locator: CodexAutoCompactionSpawnFixture.locator(),
+            branchProbe: { _ in GitBranchProbe.Info(isRepository: false, currentBranch: nil, defaultBranch: nil, probeFailed: false) },
+            derivedDataRootOverride: TestScratch.root.appendingPathComponent("network-b3-derived-\(UUID().uuidString)"),
+            spawnPermittedOverride: true, quitDrainDuration: 0.05,
+            secureValueStore: InMemorySecureValueStore(),
+            providerSecureValueStore: InMemorySecureValueStore(), databaseFileURL: url,
+            mcpSecureValueStore: InMemorySecureValueStore(), codexConfigReader: { _ in nil },
+            mcpHomeDirectory: TestScratch.root.path
+        )
+        try #require(workspace.database.isReadOnly == supersede, "fixture premise: read-only exactly when superseded")
+        try #require(workspace.codexNetworkAccessStore is GRDBCodexNetworkAccessStore,
+                     "fixture premise: a real-database workspace selects the GRDB network store")
+        workspace.loadPersistedState()
+        for record in records {
+            let session = try #require(workspace.panes.first { $0.id == record.id }, "fixture premise: the pane was restored")
+            try #require(session.state == .dormant, "fixture premise: restore never auto-resumes")
+            try #require(session.claudeSessionID == record.claudeSessionId, "fixture premise: the conversation ID was restored")
+            let port = try #require(session.port as? FakeChildProcessPort)
+            try #require(port.startedRequests.isEmpty, "fixture premise: nothing started during restore")
+        }
+        return RestoredWorkspace(workspace: workspace, url: url, records: records, workstreamID: workstream.id)
+    }
+
     /// A global write that must succeed.
     static func requireSetDefault(_ store: some CodexNetworkAccessStore, _ mode: CodexNetworkAccessMode) throws {
         let failure: String?

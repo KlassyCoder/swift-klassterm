@@ -2,7 +2,8 @@ import Foundation
 import GRDB
 
 // STUB (I1): reads return `.invalid(storedLiteral: "STUB")`, `resolveLaunch`
-// returns `(.off, followedDefault: false)`, and every write throws
+// returns `(.codexSettings, followedDefault: false)` (no explicit pane
+// value resolves to that), and every write throws
 // `.persistenceFailed` without touching storage. I2 replaces the bodies;
 // the v21 migration is deliberately absent until then.
 
@@ -45,7 +46,7 @@ struct GRDBCodexNetworkAccessStore: CodexNetworkAccessStore {
     }
 
     func resolveLaunch(paneID: PaneID) throws -> CodexNetworkAccessLaunch {
-        CodexNetworkAccessLaunch(mode: .off, followedDefault: false)
+        CodexNetworkAccessLaunch(mode: .codexSettings, followedDefault: false)
     }
 
     func setPaneSetting(
@@ -84,7 +85,7 @@ final class InMemoryCodexNetworkAccessStore: CodexNetworkAccessStore {
     }
 
     func resolveLaunch(paneID: PaneID) throws -> CodexNetworkAccessLaunch {
-        CodexNetworkAccessLaunch(mode: .off, followedDefault: false)
+        CodexNetworkAccessLaunch(mode: .codexSettings, followedDefault: false)
     }
 
     func setPaneSetting(
