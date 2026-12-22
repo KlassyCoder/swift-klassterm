@@ -3453,7 +3453,7 @@ final class PaneWorkspace {
         for paneID in waitingMessages.keys {
             if let notice = codexPickupNotice(paneID: paneID, at: Date()) {
                 // Amendment 1 Step 8 (D8): an overdue pickup hold replaces
-                // the gate's reason. Inert while the notice is a stub.
+                // the gate's reason.
                 waitingBlockedReasons[paneID] = notice
             } else if case .closed(let block) = peerReleaseGate(paneID: paneID) {
                 waitingBlockedReasons[paneID] = block.userFacingReason
