@@ -409,11 +409,13 @@ struct CodexPeerPickupHoldTests {
         #expect(fixture.recorder.requests.count == 1)
     }
 
-    /// CH6. A non-main `/deliver` prompt naming A (`agent_id` set, or `cwd`
-    /// outside the pane folder) keeps the hold. Paired positive: CH3.
-    /// Production edit that makes this fail: run the lift before the
-    /// `isMainDelivery` guard.
-    @Test(arguments: ["agentID", "outsideCwd"])
+    /// CH6. A non-main `/deliver` prompt naming A (`agent_id` set, pane
+    /// `cwd`) keeps the hold. Paired positive: CH3. The outside-folder shape
+    /// that used to be an arm here is main on the merged tree (identity
+    /// first) and lifts the hold; it is CH6b. Production edit that makes
+    /// this fail: run the lift before the `isMainDelivery` guard; or let an
+    /// accepted id make an `agent_id` event main in `DeliveryGate.isMain`.
+    @Test(arguments: ["agentID"])
     func ch6ANonMainEventFromTheThreadKeepsTheHold(shape: String) async throws {
         let fixture = try await F.make()
         defer { finish(fixture) }
@@ -421,14 +423,44 @@ struct CodexPeerPickupHoldTests {
         let (t0, _) = try await settleToA(fixture, clock: clock)
         expectHeldForA(fixture)
         var body = fields(fixture, "UserPromptSubmit", sessionID: Self.a, extra: ["prompt": P.nudgeLine])
-        if shape == "agentID" { body["agent_id"] = "subagent-1" }
-        else { body["cwd"] = PerWindowWorkspaceFixture.makeTempDirectory() }
+        body["agent_id"] = "subagent-1"
         try deliverRaw(fixture, clock: clock, body)
         try #require(fixture.workspace.nudgePendingSince[fixture.codex.id] == PeerGenerationStamp(generation: fixture.codex.generation, at: t0),
                      "premise: the request was not main-session (a main prompt clears the stamp)")
         #expect(fixture.workspace.codexQueuedNudges[fixture.codex.id]?.threadID == fixture.threadID)
         try await trigger(fixture, clock: clock, at: t0.addingTimeInterval(31))
         #expect(fixture.recorder.requests.count == 1)
+    }
+
+    /// CH6b. A `/deliver` `UserPromptSubmit` naming A with no `agent_id`,
+    /// from a `cwd` outside the pane folder, lifts the hold like CH3: the
+    /// record is removed, the stamp cleared, and a later trigger queues
+    /// (count 2). Under the Worktree Main Session Delivery run's
+    /// identity-first rule, `DeliveryGate.isMain` treats an event with no
+    /// `agent_id` whose `session_id` the pane accepts (here the known id A)
+    /// as main whatever its `cwd`, so the prompt is evidence from the held
+    /// thread. Premise: the `cwd` is a real directory outside the pane
+    /// folder, so placement alone would call it non-main. Production edit
+    /// that makes this fail: restore placement ahead of the accepted-id
+    /// check in `DeliveryGate.isMain` (that run's regression mutation R1):
+    /// the prompt is then non-main, the stamp and the record stay, and the
+    /// trigger is held (count 1).
+    @Test func ch6bAnOutsideFolderPromptFromTheThreadLiftsTheHold() async throws {
+        let fixture = try await F.make()
+        defer { finish(fixture) }
+        let clock = installClock(fixture)
+        let (t0, _) = try await settleToA(fixture, clock: clock)
+        expectHeldForA(fixture)
+        var body = fields(fixture, "UserPromptSubmit", sessionID: Self.a, extra: ["prompt": P.nudgeLine])
+        let outside = PerWindowWorkspaceFixture.makeTempDirectory()
+        body["cwd"] = outside
+        try #require(!CanonicalPathGuard.contains(fixture.codex.identity.folderPath, outside),
+                     "premise: the cwd is outside the pane folder, so placement alone is not main")
+        try deliverRaw(fixture, clock: clock, body)
+        #expect(fixture.workspace.codexQueuedNudges[fixture.codex.id] == nil)
+        #expect(fixture.workspace.nudgePendingSince[fixture.codex.id] == nil)
+        try await trigger(fixture, clock: clock, at: t0.addingTimeInterval(31))
+        #expect(fixture.recorder.requests.count == 2)
     }
 
     /// CH7. `/hook`-only events naming A (`PreToolUse`, `PermissionRequest`,
