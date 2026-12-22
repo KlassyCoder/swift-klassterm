@@ -682,7 +682,7 @@ extension PaneWorkspace {
             if let hold = codexPickupHold(paneID: paneID) {
                 if !hold.refusalLogged {
                     self.codexQueuedNudges[paneID]?.refusalLogged = true
-                    Log.attention.notice("peer auto-deliver: held pane=\(paneID, privacy: .public) generation=\(hold.stamp.generation, privacy: .public) thread=\(hold.threadID, privacy: .public); waiting for a hook from that conversation")
+                    Log.attention.notice("peer auto-deliver: held pane=\(paneID.rawValue.uuidString, privacy: .public) generation=\(hold.stamp.generation, privacy: .public) thread=\(hold.threadID, privacy: .public); waiting for a hook from that conversation")
                 }
                 return
             }
@@ -766,7 +766,7 @@ extension PaneWorkspace {
             nudgePendingSince[paneID] = nil
         }
         self.codexQueuedNudges[paneID] = nil
-        Log.attention.notice("peer auto-deliver: codex conversation changed pane=\(paneID, privacy: .public); rechecking waiting work")
+        Log.attention.notice("peer auto-deliver: codex conversation changed pane=\(paneID.rawValue.uuidString, privacy: .public); rechecking waiting work")
         scheduleAutoDeliverIfNeeded(paneID: paneID)
     }
 
