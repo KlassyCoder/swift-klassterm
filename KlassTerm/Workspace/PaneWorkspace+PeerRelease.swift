@@ -48,7 +48,11 @@ nonisolated struct PeerPaneTurnState: Equatable, Sendable {
     let generation: Int
     var completedTurn: Bool
     var resumedCodexThreadID: UUID?
-    var lastHumanPromptAt: Date?
+    /// The draft-keystroke sequence this generation's submitted human or
+    /// nudge prompts have acknowledged (`PaneSession
+    /// .submitBoundaryDraftSequence` when the prompt was processed, never
+    /// moved backwards). `nil` until one has.
+    var acknowledgedDraftSequence: UInt64?
 }
 
 /// One row of a workstream's message log popover.
@@ -293,7 +297,7 @@ extension PaneWorkspace {
             // KlassTerm nudge is its own proof the composer was consumed,
             // so it clears the two marks even when the event cannot be
             // attributed to the main session. Nothing else changes (no
-            // turn credit, hop reset, offer or `lastHumanPromptAt`).
+            // turn credit, hop reset, offer or draft acknowledgement).
             // Claude only, no `agent_id`; a human, task-notification or
             // unclassifiable prompt never clears off-main.
             let scheduledSubmit: Bool
@@ -315,7 +319,7 @@ extension PaneWorkspace {
         let generation = session.generation
         var state = self.peerTurnState[paneID]
         if state?.generation != generation {
-            state = PeerPaneTurnState(generation: generation, completedTurn: false, resumedCodexThreadID: nil, lastHumanPromptAt: nil)
+            state = PeerPaneTurnState(generation: generation, completedTurn: false, resumedCodexThreadID: nil, acknowledgedDraftSequence: nil)
         }
         guard var resolvedState = state else { return }
 
@@ -333,8 +337,17 @@ extension PaneWorkspace {
             // F5: a submitted human or nudge prompt is what lifts a
             // possible draft. F7: the SAME submitted prompt also clears a
             // pending nudge marker and an unsent one - a task-notification
-            // or unclassifiable prompt does neither.
-            if !scheduledSubmit { resolvedState.lastHumanPromptAt = Date() }
+            // or unclassifiable prompt does neither. The acknowledgement
+            // covers draft keystrokes only up to the newest keyboard Return
+            // recorded now, so keys typed after that Return (this prompt's
+            // hook is processed later than its Return) stay a possible
+            // draft.
+            if !scheduledSubmit {
+                resolvedState.acknowledgedDraftSequence = PeerReleaseGate.advancedAcknowledgement(
+                    current: resolvedState.acknowledgedDraftSequence,
+                    submitBoundary: session.submitBoundaryDraftSequence
+                )
+            }
             self.unsentNudgeSetAt[paneID] = nil
             self.nudgePendingSince[paneID] = nil
         }
@@ -545,17 +558,18 @@ extension PaneWorkspace {
         return .seconds(remaining)
     }
 
-    /// Amendment 2 (F5): `draftKeystrokeAt` is later than the later of this
-    /// generation's spawn time and its last submitted human/nudge prompt -
-    /// the human may have typed something KlassTerm must never submit for
-    /// them. `nil` (never typed) is never a draft.
+    /// Amendment 2 (F5): the session's draft-keystroke sequence is past the
+    /// later of this generation's spawn baseline and the sequence its
+    /// submitted human/nudge prompts have acknowledged - the human may have
+    /// typed something KlassTerm must never submit for them. Never typed
+    /// (sequence 0) is never a draft.
     /// Amendment 3 (F5): decides entirely through `PeerReleaseGate
     /// .isPossibleDraft(` - no comparison of its own (a source scan checks
     /// this, so the pure predicate and the one production caller cannot
     /// drift).
     private func possibleDraft(paneID: PaneID, session: PaneSession) -> Bool {
         let turnState = self.peerTurnState[paneID].flatMap { $0.generation == session.generation ? $0 : nil }
-        return PeerReleaseGate.isPossibleDraft(lastKeystrokeAt: session.draftKeystrokeAt, spawnedAt: session.spawnedAt, lastHumanPromptAt: turnState?.lastHumanPromptAt)
+        return PeerReleaseGate.isPossibleDraft(draftSequence: session.draftKeystrokeSequence, spawnSequence: session.draftSequenceAtSpawn, acknowledgedSequence: turnState?.acknowledgedDraftSequence)
     }
 
     private func schedulePendingReleaseReturn(paneID: PaneID, session: PaneSession, origin: PeerReleasePendingReturn.Origin, wakeReason: PeerWakeReason = .peerMessages) {

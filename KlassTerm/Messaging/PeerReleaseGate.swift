@@ -62,33 +62,30 @@ nonisolated enum PeerReleaseGateResult: Equatable, Sendable {
 }
 
 nonisolated enum PeerReleaseGate {
-    /// Amendment 3 (F5, falsifier round 2): the pure possible-draft
-    /// predicate - a keystroke strictly later than `max(spawnedAt,
-    /// lastHumanPromptAt)` is a possible draft; `nil` (never typed) never
-    /// is; a `nil` baseline input reads as `.distantPast`, never the
-    /// baseline by itself. The workspace's `possibleDraft(paneID:session:)`
-    /// calls this and makes no comparison of its own (a source scan
-    /// checks this).
-    static func isPossibleDraft(lastKeystrokeAt: Date?, spawnedAt: Date?, lastHumanPromptAt: Date?) -> Bool {
-        guard let lastKeystrokeAt else { return false }
-        let baseline = max(spawnedAt ?? .distantPast, lastHumanPromptAt ?? .distantPast)
-        return lastKeystrokeAt > baseline
-    }
-
-    /// STUB (Delivery Input Safety, increment I1, plan step N3). Returns
-    /// `false` for every input; `Bool` has no sentinel, so rows asserting
-    /// `true` go red and rows asserting `false` pass at this stub
-    /// (declared in the plan). I2 replaces the body and deletes the
-    /// time-based overload above.
+    /// The pure possible-draft predicate (Delivery Input Safety, N3): the
+    /// session's draft-keystroke sequence is a possible draft when it is
+    /// strictly past `max(spawnSequence, acknowledgedSequence)`. A `nil`
+    /// input reads as 0, so a never-typed pane (sequence 0) never is. The
+    /// comparison is clock-free: it counts draft keystrokes, so a wall-clock
+    /// step or two keystrokes at an equal `Date` cannot move it. The
+    /// workspace's `possibleDraft(paneID:session:)` calls this and makes no
+    /// comparison of its own (a source scan checks this).
     static func isPossibleDraft(draftSequence: UInt64, spawnSequence: UInt64?, acknowledgedSequence: UInt64?) -> Bool {
-        false
+        draftSequence > max(spawnSequence ?? 0, acknowledgedSequence ?? 0)
     }
 
-    /// STUB (Delivery Input Safety, increment I1, plan step N3). Returns the
-    /// sentinel `UInt64.max`, which no correct acknowledgement step
-    /// produces from the inputs the tests use.
+    /// The acknowledgement step (Delivery Input Safety, N3): a submitted
+    /// prompt acknowledges the draft keystrokes up to the newest keyboard
+    /// Return (`submitBoundary`), never past it, and never moves the
+    /// acknowledgement backwards. `nil` means "no value"; both `nil` stays
+    /// `nil`.
     static func advancedAcknowledgement(current: UInt64?, submitBoundary: UInt64?) -> UInt64? {
-        UInt64.max
+        switch (current, submitBoundary) {
+        case let (current?, boundary?): return max(current, boundary)
+        case let (current?, nil): return current
+        case let (nil, boundary?): return boundary
+        case (nil, nil): return nil
+        }
     }
 
     /// Exhaustive over `PaneAttention` with NO `default:` - a new attention
