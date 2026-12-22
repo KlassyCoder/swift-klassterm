@@ -10,22 +10,31 @@ nonisolated struct DeliveryAnswer: Equatable, Sendable {
 }
 
 /// Whether a `/deliver` request comes from the pane's main session (SP-7,
-/// plan section 3.4): `MainSessionPredicate.isMainSession` (no `agent_id`,
-/// `cwd` inside the pane folder and not under `.claude/worktrees`), and,
-/// when the pane knows its session id, the event's `session_id` is absent
-/// or equal to it (row D19).
+/// plan section 3.4). Identity first (Worktree Main Session Delivery, point
+/// 1): an event with an `agent_id` is never main; an event whose
+/// `session_id` the pane accepts is main whatever its `cwd`, so a main
+/// session that changes directory (into `.claude/worktrees`, or anywhere
+/// else) keeps its offers, confirmations and turn credit. Placement
+/// (`MainSessionPredicate.isMainSession`: `cwd` inside the pane folder and
+/// not under `.claude/worktrees`) still decides when the id cannot: an event
+/// with no `session_id`, and a pane that accepts no id yet. An id outside a
+/// non-empty accepted set is never main here (row D19).
 nonisolated enum DeliveryGate {
-    /// Amendment 2 (F9): the event's `session_id`, when present, must be in
-    /// `acceptedSessionIDs` (the known id, the pending `/clear` id, and the
-    /// id this token's own `/deliver` `SessionStart` introduced); an empty
-    /// set accepts any.
+    /// Amendment 2 (F9): the event's `session_id`, when present, is checked
+    /// against `acceptedSessionIDs` (the known id, the pending `/clear` id,
+    /// and the id this token's own `/deliver` `SessionStart` introduced); an
+    /// empty set accepts any id that passes placement. An accepted id does
+    /// no filesystem resolution (WSP9).
     static func isMain(_ event: HookEvent, paneFolder: String, acceptedSessionIDs: Set<UUID>, isContained: (String, String) -> Bool?) -> Bool {
+        guard event.agentID == nil else { return false }
+        if let eventSessionID = event.sessionID, acceptedSessionIDs.contains(eventSessionID) {
+            return true
+        }
         guard MainSessionPredicate.isMainSession(event, paneFolder: paneFolder, isContained: isContained) else {
             return false
         }
-        guard let eventSessionID = event.sessionID else { return true }
-        guard !acceptedSessionIDs.isEmpty else { return true }
-        return acceptedSessionIDs.contains(eventSessionID)
+        guard event.sessionID != nil else { return true }
+        return acceptedSessionIDs.isEmpty
     }
 }
 

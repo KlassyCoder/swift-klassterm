@@ -281,8 +281,29 @@ extension PaneWorkspace {
     /// defect: an id introduced by this token's own `SessionStart` but
     /// never adopted by `/hook` was then treated as not-main by this
     /// method, even though `deliveryResponse` itself already accepted it).
+    /// Worktree Main Session Delivery: a second, attribution-free clearer
+    /// runs for an event that is NOT main - a Claude `UserPromptSubmit`
+    /// with no `agent_id` classified as a KlassTerm nudge or scheduled
+    /// prompt clears the pending-nudge and unsent marks and does nothing
+    /// else, so a future attribution fault degrades to delivery through
+    /// `receive_messages` rather than a stall.
     func handlePeerReleaseSideEffects(event: HookEvent, token: SpawnToken, target: PeerDeliveryTarget, paneID: PaneID, promptKind: DeliveryPromptKind) {
         guard messages.isMainDelivery(event: event, token: token, pane: target) else {
+            // Worktree Main Session Delivery (point 3): a submitted
+            // KlassTerm nudge is its own proof the composer was consumed,
+            // so it clears the two marks even when the event cannot be
+            // attributed to the main session. Nothing else changes (no
+            // turn credit, hop reset, offer or `lastHumanPromptAt`).
+            // Claude only, no `agent_id`; a human, task-notification or
+            // unclassifiable prompt never clears off-main.
+            let scheduledSubmit: Bool
+            if case .scheduledPrompt = promptKind { scheduledSubmit = true } else { scheduledSubmit = false }
+            if event.hookEventName == "UserPromptSubmit", event.agentID == nil, target.cli == .claude,
+               promptKind == .klasstermNudge || scheduledSubmit {
+                self.unsentNudgeSetAt[paneID] = nil
+                self.nudgePendingSince[paneID] = nil
+                Log.attention.notice("peer release: nudge acknowledged outside the main session pane=\(paneID.rawValue.uuidString, privacy: .public)")
+            }
             return
         }
         guard case .terminal(let session)? = runtime(id: paneID) else { return }

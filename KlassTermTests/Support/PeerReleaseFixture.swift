@@ -144,22 +144,91 @@ struct PeerReleaseFixture {
     /// (default `humanPrompt`); `attempt` names the spawn whose token is
     /// used (a respawn is attempt 2). `acceptedAt` can share an injected
     /// attention clock; existing callers keep the real-time default.
+    ///
+    /// Worktree Main Session Delivery (additive; every default reproduces
+    /// the request this built before): `cwd` (default the pane folder) and
+    /// `sessionID` (default `session.claudeSessionID`) go into BOTH the
+    /// `HookEvent` and the JSON body, so the two can never disagree.
+    /// `omitSessionID` leaves `session_id` out of both (and then needs no
+    /// minted id). `agentID` and `source` are added to both only when
+    /// given. `rawBody` replaces the encoded body byte for byte (the
+    /// trailing-junk row); the event is still built from the other values.
     @discardableResult
-    func deliver(_ eventName: String, from session: PaneSession, prompt: String? = nil, attempt: Int = 1, acceptedAt: Date = Date()) throws -> DeliveryAnswer {
+    func deliver(
+        _ eventName: String,
+        from session: PaneSession,
+        prompt: String? = nil,
+        attempt: Int = 1,
+        acceptedAt: Date = Date(),
+        cwd: String? = nil,
+        sessionID: UUID? = nil,
+        omitSessionID: Bool = false,
+        agentID: String? = nil,
+        source: String? = nil,
+        rawBody: Data? = nil
+    ) throws -> DeliveryAnswer {
         let token = try PeerMessagingFixtures.tokenFromHeadersFile(paneID: session.id, attempt: attempt)
-        let sessionID = try #require(session.claudeSessionID, "fixture premise: a Claude session id was minted")
-        let event = HookEvent(hookEventName: eventName, sessionID: sessionID, cwd: session.identity.folderPath)
+        let eventSessionID: UUID?
+        if omitSessionID {
+            eventSessionID = nil
+        } else if let sessionID {
+            eventSessionID = sessionID
+        } else {
+            eventSessionID = try #require(session.claudeSessionID, "fixture premise: a Claude session id was minted")
+        }
+        let eventCWD = cwd ?? session.identity.folderPath
+        let event = HookEvent(hookEventName: eventName, sessionID: eventSessionID, agentID: agentID, cwd: eventCWD, source: source)
         var object: [String: String] = [
             "hook_event_name": eventName,
-            "session_id": sessionID.uuidString,
-            "cwd": session.identity.folderPath,
+            "cwd": eventCWD,
         ]
+        if let eventSessionID {
+            object["session_id"] = eventSessionID.uuidString
+        }
+        if let agentID {
+            object["agent_id"] = agentID
+        }
+        if let source {
+            object["source"] = source
+        }
         if eventName == "UserPromptSubmit" {
             object["prompt"] = prompt ?? Self.humanPrompt
         }
-        let body = try JSONEncoder().encode(object)
+        let body = try rawBody ?? JSONEncoder().encode(object)
         let handler = try #require(workspace.attention.onDeliveryRequest, "the workspace wires /deliver")
         return handler(token, event, body, acceptedAt)
+    }
+
+    /// Worktree Main Session Delivery: creates
+    /// `<folder>/.claude/worktrees/<name>/KlassCRM` on disk and returns it,
+    /// after requiring that it resolves inside `folder` AND under
+    /// `<folder>/.claude/worktrees`, both by the production
+    /// `CanonicalPathGuard.contains` and by an independent `realpath(3)`
+    /// prefix check. Without the directory, base would refuse the event for
+    /// the wrong reason (containment fails closed on a missing path).
+    static func worktreeCWD(inFolder folder: String, name: String) throws -> String {
+        let worktrees = folder + "/.claude/worktrees"
+        let path = worktrees + "/" + name + "/KlassCRM"
+        try FileManager.default.createDirectory(atPath: path, withIntermediateDirectories: true)
+        let canonicalFolder = try #require(Self.realPath(folder), "fixture premise: the pane folder resolves")
+        let canonicalPath = try #require(Self.realPath(path), "fixture premise: the worktree cwd resolves")
+        try #require(canonicalPath.hasPrefix(canonicalFolder + "/"), "fixture premise: realpath puts the worktree cwd inside the pane folder")
+        try #require(canonicalPath.hasPrefix(canonicalFolder + "/.claude/worktrees/"), "fixture premise: realpath puts the worktree cwd under .claude/worktrees")
+        try #require(CanonicalPathGuard.contains(folder, path), "fixture premise: the production guard puts the worktree cwd inside the pane folder")
+        try #require(CanonicalPathGuard.contains(worktrees, path), "fixture premise: the production guard puts the worktree cwd under .claude/worktrees")
+        return path
+    }
+
+    /// `worktreeCWD(inFolder:name:)` for `session`'s own folder.
+    func worktreeCWD(_ session: PaneSession, name: String = "wt-1") throws -> String {
+        try Self.worktreeCWD(inFolder: session.identity.folderPath, name: name)
+    }
+
+    /// `realpath(3)` with a C-allocated buffer, `nil` on failure.
+    private static func realPath(_ path: String) -> String? {
+        guard let resolved = path.withCString({ realpath($0, nil) }) else { return nil }
+        defer { free(resolved) }
+        return String(cString: resolved)
     }
 
     /// Raises needs-you on an IDLE pane the way the app can: a `Notification`

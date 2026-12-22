@@ -999,7 +999,10 @@ final class MessageCenter {
     /// `mainSessionIDByToken[token]` (Amendment 2, F9). Every other event
     /// needs its id, when it has one, in the accepted set: the known id,
     /// the pane's own pending-`/clear` id, or the id this token's own
-    /// `SessionStart` already introduced.
+    /// `SessionStart` already introduced. An id in that set is main whatever
+    /// its `cwd` (Worktree Main Session Delivery); the `SessionStart` branch
+    /// above still uses placement, so a worktree-`cwd` `SessionStart` cannot
+    /// introduce an id.
     func isMainDelivery(event: HookEvent, token: SpawnToken, pane: PeerDeliveryTarget) -> Bool {
         let isMainByPlacement = MainSessionPredicate.isMainSession(
             event,
