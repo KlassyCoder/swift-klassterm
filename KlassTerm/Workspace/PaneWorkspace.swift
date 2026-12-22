@@ -486,7 +486,10 @@ final class PaneWorkspace {
         let stamp: PeerGenerationStamp
         let threadID: UUID
         var refusalLogged: Bool = false
-        /// Set once when the hold becomes overdue, so the rail redraws.
+        /// Set once when the hold becomes overdue. The write is a
+        /// notification poke: assigning through the dictionary subscript makes
+        /// Observation notify, which is what redraws the rail. Nothing reads
+        /// this value, so it is not itself what drives the redraw.
         var noticeDue: Bool = false
     }
     var codexQueuedNudges: [PaneID: CodexQueuedNudge] = [:]

@@ -183,10 +183,13 @@ struct CodexPeerPickupHoldTests {
     /// `Stop` with no `session_id`. That `Stop` makes generation 2 ready
     /// (`DeliveryGate.isMain` accepts a main-placement event with no id) but
     /// names no thread, so the D7 lift cannot remove the hold for A; only
-    /// the record's generation tells it apart from a live hold. Premises,
-    /// read on the dictionary (a `codexPickupHold` read would heal it): the
-    /// old generation's record for A survives and the pane is still on A.
-    /// Returns the old generation.
+    /// the record's generation tells it apart from a live hold. That `Stop`
+    /// is a structural shape KlassTerm accepts, not one observed from Codex
+    /// 0.179, which sends `session_id` on its hooks. Premises, read on the
+    /// dictionary (a `codexPickupHold` read would heal it): generation 2 is
+    /// ready from that `Stop`, so a tightened `DeliveryGate.isMain` reads
+    /// as a premise failure here; the old generation's record for A
+    /// survives; and the pane is still on A. Returns the old generation.
     private func restartWithoutThreadEvidence(_ fixture: F, clock: Clock) async throws -> Int {
         let old = fixture.codex.generation
         let port = try fixture.base.port(fixture.codex)
@@ -197,6 +200,9 @@ struct CodexPeerPickupHoldTests {
         try #require(fixture.codex.state == .running && fixture.codex.generation != old)
         try routeStart(fixture, thread: fixture.threadID, source: "resume", attempt: 2)
         try deliverRaw(fixture, clock: clock, fields(fixture, "Stop", sessionID: nil), attempt: 2)
+        let turn = fixture.workspace.peerTurnState[fixture.codex.id]
+        try #require(turn?.generation == fixture.codex.generation && turn?.completedTurn == true,
+                     "premise: the main-placement Stop with no session_id made generation 2 ready")
         try #require(fixture.codex.claudeSessionID == fixture.threadID, "premise: the restart resumed A")
         let record = try #require(fixture.workspace.codexQueuedNudges[fixture.codex.id],
                                   "premise: no event since the restart named A, so nothing lifted the record")
@@ -514,7 +520,14 @@ struct CodexPeerPickupHoldTests {
     /// the `fresh` arm the thread differs, so both stay green under that
     /// edit; they redden only if the generation comparison is dropped
     /// together with the lift (`restart`) or the thread comparison
-    /// (`fresh`).
+    /// (`fresh`). The `Stop` with no `session_id` is a structural shape,
+    /// not one observed from Codex 0.179. For real Codex events naming the
+    /// pane's thread, R13 is equivalent: any `/deliver` event that writes
+    /// readiness for that thread (`autoDeliverPromptReady`, a `Stop` or a
+    /// matching `resume`) also lifts the hold first, in the same call
+    /// (`handlePeerReleaseSideEffects`, PaneWorkspace+PeerRelease.swift
+    /// :291 and :514-518 at d1c1d5f). The generation comparison is
+    /// defence in depth for the shapes this arm drives.
     @Test(arguments: ["restart", "fresh", "restartWithoutThreadEvidence"])
     func ch9ANewGenerationIsNotHeld(route: String) async throws {
         let fixture = try await F.make()
@@ -878,11 +891,16 @@ struct CodexPeerPickupHoldTests {
     ///
     /// Production edits that make this fail: never start the timed touch
     /// (`held`, all three); touch state `railModel` does not read, or assign
-    /// a value equal to the current one, which Observation does not report
+    /// the whole `codexQueuedNudges` dictionary a value equal to the current
+    /// one, which the macro's `set` skips for an equal Equatable value
     /// (`held`, the observation); read the rail's notice at `Date()` rather
     /// than `attention.now` (`held`, the D8 text); or put the captured record
     /// back when the timer fires without checking that the same record is
     /// still there (`lifted`, the record and the notice come back).
+    /// Re-assigning an equal record through the subscript,
+    /// `codexQueuedNudges[paneID] = record` (FB), is equivalent and
+    /// survives: a subscript write goes through the macro's `_modify`
+    /// accessor, which always notifies.
     @Test(arguments: ["held", "lifted"])
     func ch23TheRailRedrawsWhenTheHoldBecomesOverdue(arm: String) async throws {
         let fixture = try await F.make()
