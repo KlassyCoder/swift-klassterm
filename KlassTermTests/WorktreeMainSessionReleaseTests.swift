@@ -2,8 +2,8 @@ import Foundation
 import Testing
 @testable import KlassTerm
 
-/// Worktree Main Session Delivery, Batch C (rows W19-W28, W30, W33, W34;
-/// races X1-X4): the workspace's release and auto-deliver side effects when
+/// Worktree Main Session Delivery, Batch C (rows W19-W28, W30, W33, W34,
+/// W36; races X1-X4): the workspace's release and auto-deliver side effects when
 /// the pane's own main session works from a `cwd` under
 /// `<folder>/.claude/worktrees`.
 ///
@@ -158,6 +158,23 @@ struct WorktreeMainSessionReleaseTests {
             return (id, stamp)
         }
 
+        /// W23c's real path to an unsent mark: a human release of one
+        /// queued message at `clock.now` whose CR is withheld (the turn
+        /// starts on the attention route first, so the CR continuation finds
+        /// `.working`), then the turn ends. Premises: no CR was written, the
+        /// stamp was cleared, and the unsent mark is still set after the
+        /// `/hook` `Stop`. Returns the unsent mark as written.
+        func withheldReturn() throws -> PeerGenerationStamp {
+            _ = try queue()
+            try #require(workspace.releasePeerMessages(to: bert.id, inWindow: fixture.window, at: clock.now) == .released, "premise: the release wrote the nudge")
+            hook("UserPromptSubmit", "p2")
+            workspace.performPendingReleaseReturnForTesting(paneID: bert.id)
+            try #require(try bytes() == P.nudgeBytes, "premise: the CR was withheld")
+            try #require(workspace.nudgePendingSince[bert.id] == nil, "premise: the withheld CR cleared the stamp")
+            hook("Stop", "p2")
+            return try #require(workspace.unsentNudgeSetAt[bert.id], "premise: the withheld CR set the unsent mark and the /hook Stop left it")
+        }
+
         /// The automatic path: toggle on, one queued message (S0 from the
         /// send, 2 s), S0 released at `clock.now` writes `nb`, then the CR
         /// runs synchronously. Returns the stamp and the message.
@@ -189,6 +206,29 @@ struct WorktreeMainSessionReleaseTests {
 
     private static func scheduledPromptText(_ uuidText: String) -> String {
         "KlassTerm has a user-scheduled prompt waiting (message \(uuidText)). Read the attached scheduled request."
+    }
+
+    /// The four W24 request shapes, each with its classification premise:
+    /// a human prompt, a task notification and a body with no prompt, each
+    /// off-main by a fresh id from the worktree cwd; and the nudge text
+    /// carrying `agent_id` "a1" (known id, worktree cwd).
+    private static func deliverW24Shape(_ arm: String, _ h: Harness, cwd wt: String) throws {
+        switch arm {
+        case "human":
+            try requireKind("hello", .human)
+            try h.deliver("UserPromptSubmit", prompt: "hello", cwd: wt, sessionID: UUID())
+        case "taskNotification":
+            let prompt = "<task-notification>x</task-notification>"
+            try requireKind(prompt, .taskNotification)
+            try h.deliver("UserPromptSubmit", prompt: prompt, cwd: wt, sessionID: UUID())
+        case "noPrompt":
+            let raw = try body(["hook_event_name": "UserPromptSubmit"])
+            try #require(DeliveryPromptClassifier.kind(ofUserPromptSubmitBody: raw) == .unknown, "fixture premise: a body with no prompt classifies unknown")
+            try h.deliver("UserPromptSubmit", cwd: wt, sessionID: UUID(), rawBody: raw)
+        default:
+            try requireKind(P.nudgeLine, .klasstermNudge)
+            try h.deliver("UserPromptSubmit", prompt: P.nudgeLine, cwd: wt, agentID: "a1")
+        }
     }
 
     // MARK: - W19 (X3): nudge acknowledged from a worktree, then a full chain
@@ -340,10 +380,12 @@ struct WorktreeMainSessionReleaseTests {
     /// **Row W23 arm (a) (M18, WSP7).** Bert holds hop 3; an automatic
     /// nudge (no hop reset) and its CR are written; then he types `a`
     /// (draft evidence). The nudge's `UserPromptSubmit` arrives off-main
-    /// (fresh id, worktree cwd). It clears the stamp and nothing else: the
-    /// unsent mark stays nil, nothing is offered, m stays queued, the gate
-    /// still reads `possibleDraft` (so `lastHumanPromptAt` did not move),
-    /// and Bert's next send is hop 3 + 1 = 4 (no reset, which would give 1).
+    /// (fresh id, worktree cwd). It clears the stamp and nothing else: no
+    /// unsent mark appears (there was none before, since the CR was
+    /// written; clearing a set mark is W23c's and the W24/W33 "unsent
+    /// armed" rows'), nothing is offered, m stays queued, the gate still
+    /// reads `possibleDraft` (so `lastHumanPromptAt` did not move), and
+    /// Bert's next send is hop 3 + 1 = 4 (no reset, which would give 1).
     ///
     /// Production edit that makes this fail: remove the off-main clearer
     /// (P2: the stamp is kept); let it also advance `lastHumanPromptAt`
@@ -357,10 +399,11 @@ struct WorktreeMainSessionReleaseTests {
         let (m, _) = try await h.autoNudgeAndReturn()
         try h.press([0x61])
         try #require(h.workspace.peerReleaseGate(paneID: h.bert.id) == .closed(.possibleDraft), "premise: the typed `a` is draft evidence")
+        try #require(h.workspace.unsentNudgeSetAt[h.bert.id] == nil, "premise: the CR was written, so no unsent mark exists before the event")
 
         let answer = try h.deliver("UserPromptSubmit", prompt: P.nudgeLine, cwd: wt, sessionID: UUID())
         #expect(h.workspace.nudgePendingSince[h.bert.id] == nil, "W23a: the off-main nudge submit clears the stamp")
-        #expect(h.workspace.unsentNudgeSetAt[h.bert.id] == nil)
+        #expect(h.workspace.unsentNudgeSetAt[h.bert.id] == nil, "W23a: the off-main nudge submit writes no unsent mark")
         #expect(answer.offered.isEmpty, "W23a: off-main offers nothing")
         #expect(h.state(m) == .queued)
         #expect(h.workspace.peerReleaseGate(paneID: h.bert.id) == .closed(.possibleDraft), "W23a: the off-main submit did not lift the draft")
@@ -371,8 +414,9 @@ struct WorktreeMainSessionReleaseTests {
 
     /// **Row W23 arm (b) (M18).** A human release and its CR; the nudge's
     /// `UserPromptSubmit` arrives with no `session_id` from the worktree
-    /// cwd (placement decides, so it is off-main). The stamp clears; the
-    /// unsent mark stays nil; nothing is offered; m stays queued.
+    /// cwd (placement decides, so it is off-main). The stamp clears; no
+    /// unsent mark appears (none existed, since the CR was written);
+    /// nothing is offered; m stays queued.
     ///
     /// Production edit that makes this fail: remove the off-main clearer
     /// (P2); require a `session_id` for the clearer.
@@ -382,9 +426,10 @@ struct WorktreeMainSessionReleaseTests {
         let wt = try h.worktree()
         try Self.requireKind(P.nudgeLine, .klasstermNudge)
         let (m, _) = try h.releaseAndReturn()
+        try #require(h.workspace.unsentNudgeSetAt[h.bert.id] == nil, "premise: the CR was written, so no unsent mark exists before the event")
         let answer = try h.deliver("UserPromptSubmit", prompt: P.nudgeLine, cwd: wt, omitSessionID: true)
         #expect(h.workspace.nudgePendingSince[h.bert.id] == nil, "W23b: the no-id worktree nudge submit clears the stamp")
-        #expect(h.workspace.unsentNudgeSetAt[h.bert.id] == nil)
+        #expect(h.workspace.unsentNudgeSetAt[h.bert.id] == nil, "W23b: the off-main nudge submit writes no unsent mark")
         #expect(answer.offered.isEmpty)
         #expect(h.state(m) == .queued)
     }
@@ -458,23 +503,32 @@ struct WorktreeMainSessionReleaseTests {
         defer { h.stop() }
         let wt = try h.worktree()
         let (_, stamp) = try h.releaseAndReturn()
-        switch arm {
-        case "human":
-            try Self.requireKind("hello", .human)
-            try h.deliver("UserPromptSubmit", prompt: "hello", cwd: wt, sessionID: UUID())
-        case "taskNotification":
-            let prompt = "<task-notification>x</task-notification>"
-            try Self.requireKind(prompt, .taskNotification)
-            try h.deliver("UserPromptSubmit", prompt: prompt, cwd: wt, sessionID: UUID())
-        case "noPrompt":
-            let raw = try Self.body(["hook_event_name": "UserPromptSubmit"])
-            try #require(DeliveryPromptClassifier.kind(ofUserPromptSubmitBody: raw) == .unknown, "fixture premise: a body with no prompt classifies unknown")
-            try h.deliver("UserPromptSubmit", cwd: wt, sessionID: UUID(), rawBody: raw)
-        default:
-            try Self.requireKind(P.nudgeLine, .klasstermNudge)
-            try h.deliver("UserPromptSubmit", prompt: P.nudgeLine, cwd: wt, agentID: "a1")
-        }
+        try Self.deliverW24Shape(arm, h, cwd: wt)
         #expect(h.workspace.nudgePendingSince[h.bert.id] == stamp, "W24 \(arm): the stamp is unchanged")
+    }
+
+    /// **Row W24, unsent armed (M19, WSP6; review finding 1).** The same
+    /// four request shapes, after W23c's withheld CR has set the unsent mark
+    /// (and cleared the stamp): each leaves the unsent mark exactly as
+    /// written and writes no stamp. The stamp-armed W24 above cannot see the
+    /// unsent half of the off-main clearer, because there the unsent mark is
+    /// already nil. Paired positive: W23c, a scheduled-prompt submit off-main
+    /// after the same setup, clears the mark.
+    ///
+    /// Green on base by design. Production edit that makes this fail: move
+    /// the off-main clearer's `unsentNudgeSetAt` clear out of its
+    /// classification check, so any off-main Claude `UserPromptSubmit`
+    /// clears it (all four arms read nil); keep it inside the check but
+    /// drop `agent_id` from the condition (arm `agentNudge` only).
+    @Test(arguments: ["human", "taskNotification", "noPrompt", "agentNudge"])
+    func w24UnsentArmedOffMainSubmitsThatAreNotNudgesKeepTheUnsentMark(_ arm: String) async throws {
+        let h = try await Harness.make()
+        defer { h.stop() }
+        let wt = try h.worktree()
+        let unsent = try h.withheldReturn()
+        try Self.deliverW24Shape(arm, h, cwd: wt)
+        #expect(h.workspace.unsentNudgeSetAt[h.bert.id] == unsent, "W24 unsent armed \(arm): the unsent mark is unchanged")
+        #expect(h.workspace.nudgePendingSince[h.bert.id] == nil, "W24 unsent armed \(arm): no stamp was written")
     }
 
     // MARK: - W25: a send after the off-main clear is retried (M35)
@@ -552,7 +606,11 @@ struct WorktreeMainSessionReleaseTests {
     /// Red on base only at the premise (no S1, because the `Stop` is
     /// non-main); after I1 it holds for the SP10 reason. Production edit
     /// that makes it fail after I1: `isRetryable(.nudgePending)` true AND
-    /// the SP10 stamp clause removed (a retry schedules).
+    /// the SP10 stamp clause removed (a retry schedules). Not caught here:
+    /// SP10 expiring with the 30 s window (the stamp clause replaced by
+    /// `isNudgePending`, mutation P24), since this stamp is only 5 s old;
+    /// R96, `AutoDeliverRetryTests.anOutstandingNudgeSuppressesRetryUnderAMaskingBlock`,
+    /// owns that edit with a stamp older than the window.
     @Test func w27ALostSubmitInAWorktreeDoesNotRetryIntoASecondNudge() async throws {
         let h = try await Harness.make()
         defer { h.stop() }
@@ -689,6 +747,39 @@ struct WorktreeMainSessionReleaseTests {
         }
     }
 
+    /// **Row W33, unsent armed (M22, M23, WSP6; review finding 1).** After
+    /// W23c's withheld CR has set the unsent mark (and cleared the stamp):
+    /// (arm `junk`) the nudge JSON with trailing junk, classified
+    /// `.unknown`, and (arm `mixedOffMain`) the nudge text followed by human
+    /// text, classified `.human`, each off-main by a fresh id from the
+    /// worktree cwd, leave the unsent mark exactly as written and write no
+    /// stamp. Paired positive: W23c clears the same mark off-main with a
+    /// scheduled-prompt submit.
+    ///
+    /// Green on base by design. Production edit that makes this fail: move
+    /// the off-main clearer's `unsentNudgeSetAt` clear out of its
+    /// classification check (both arms read nil); let the off-main clearer
+    /// accept `.unknown` (arm `junk`) or `.human` (arm `mixedOffMain`).
+    @Test(arguments: ["junk", "mixedOffMain"])
+    func w33UnsentArmedParserRowsKeepTheUnsentMark(_ arm: String) async throws {
+        let h = try await Harness.make()
+        defer { h.stop() }
+        let wt = try h.worktree()
+        let unsent = try h.withheldReturn()
+        if arm == "junk" {
+            try Self.requireKind(P.nudgeLine, .klasstermNudge)
+            let raw = try Self.body(["prompt": P.nudgeLine]) + Data(" junk".utf8)
+            try #require(DeliveryPromptClassifier.kind(ofUserPromptSubmitBody: raw) == .unknown, "fixture premise: trailing junk classifies unknown")
+            try h.deliver("UserPromptSubmit", cwd: wt, sessionID: UUID(), rawBody: raw)
+        } else {
+            let mixed = P.nudgeLine + " and also this"
+            try Self.requireKind(mixed, .human)
+            try h.deliver("UserPromptSubmit", prompt: mixed, cwd: wt, sessionID: UUID())
+        }
+        #expect(h.workspace.unsentNudgeSetAt[h.bert.id] == unsent, "W33 unsent armed \(arm): the unsent mark is unchanged")
+        #expect(h.workspace.nudgePendingSince[h.bert.id] == nil, "W33 unsent armed \(arm): no stamp was written")
+    }
+
     // MARK: - W34: the 30 s window, both sides (M25)
 
     /// **Row W34 (M25), range rule.** An automatic nudge and its CR are
@@ -734,5 +825,44 @@ struct WorktreeMainSessionReleaseTests {
             #expect(try h.bytes() == P.nudgeBytes + [Self.carriageReturn], "W34 arm 27: 29 s < 30 s, no second nudge")
             #expect(h.live() == nil, "W34 arm 27: nudgePending is not retried")
         }
+    }
+
+    // MARK: - W36: an existing offer stays offered off-main (WSP7)
+
+    /// **Row W36 (WSP7; review finding 2).** m is offered by a main
+    /// `UserPromptSubmit` (known id, pane folder), so it is `.offered` under
+    /// Bert's token. A human release of a second message m2 and its CR then
+    /// set the stamp, and m is still `.offered` (premise). The nudge's
+    /// `UserPromptSubmit` arrives off-main (fresh id, worktree cwd): it
+    /// clears the stamp, offers nothing, leaves m `.offered` (neither
+    /// confirmed `.delivered` nor re-queued) and m2 `.queued`. Positive
+    /// control: a main `Stop` from the same token then confirms m, so the
+    /// off-main request carried a token that could have confirmed it.
+    ///
+    /// Production edit that makes this fail: let the off-main clearer also
+    /// confirm this token's offers (m reads `.delivered`) or hand them back
+    /// to the queue (m reads `.queued`); remove the off-main clearer (P2:
+    /// the stamp is kept).
+    @Test func w36AnOffMainNudgeSubmitLeavesAnExistingOfferOffered() async throws {
+        let h = try await Harness.make()
+        defer { h.stop() }
+        let wt = try h.worktree()
+        try Self.requireKind(P.nudgeLine, .klasstermNudge)
+        let m = try h.queue("offered first")
+        let offer = try h.deliver("UserPromptSubmit")
+        try #require(offer.offered == [m], "premise: the main submit offered m")
+        try #require(h.state(m) == .offered, "premise: m is offered under Bert's token")
+
+        let (m2, _) = try h.releaseAndReturn()
+        try #require(h.state(m) == .offered, "premise: m was still offered before the off-main event")
+
+        let answer = try h.deliver("UserPromptSubmit", prompt: P.nudgeLine, cwd: wt, sessionID: UUID())
+        #expect(h.workspace.nudgePendingSince[h.bert.id] == nil, "W36: the off-main nudge submit clears the stamp")
+        #expect(answer.offered.isEmpty, "W36: off-main offers nothing")
+        #expect(h.state(m) == .offered, "W36: the existing offer is neither confirmed nor re-queued off-main")
+        #expect(h.state(m2) == .queued, "W36: the waiting message stays queued")
+
+        try h.deliver("Stop")
+        #expect(h.state(m) == .delivered, "W36 positive control: a main Stop from the same token confirms m")
     }
 }

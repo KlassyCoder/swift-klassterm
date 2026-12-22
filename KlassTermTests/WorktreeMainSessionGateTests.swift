@@ -108,8 +108,12 @@ struct WorktreeMainSessionGateTests {
     /// id P (accepted {K, P}) on a `Stop`: main.
     ///
     /// Production edit that makes this fail: restore placement ahead of the
-    /// id check (P1); accept only the known id, not every member of the
-    /// accepted set.
+    /// id check (P1). Not caught here: dropping the pending `/clear` id from
+    /// the accepted set, because this gate receives the set already built.
+    /// That edit lives in `MessageCenter.isMainDelivery` and is caught by
+    /// `Amendment3ReleaseTests.isMainDeliveryIsTheUnionOfTheThreeSources`
+    /// and the held arm of RD5,
+    /// `Amendment2DeliveryTests.aClearedConversationStillGetsInstructionsAndDelivery`.
     @Test func w2AcceptedPendingClearIDInAWorktreeCWDIsMain() throws {
         try requirePathPremises()
         let ids = try makeIDs()
@@ -258,8 +262,13 @@ struct WorktreeMainSessionGateTests {
     /// the fix.
     ///
     /// Green on base by design (plan section 9). Production edit that makes
-    /// this fail: read a `nil` containment answer as inside; skip the id
-    /// check when containment cannot be resolved.
+    /// this fail: skip the id check when containment cannot be resolved
+    /// (answer main on a `nil` containment result before the accepted-id
+    /// test). Not caught here: reading a `nil` containment answer as inside
+    /// in `MainSessionPredicate.isMainSession`, because the id check still
+    /// refuses F; row N41,
+    /// `SessionTitleReadersTests.anEventWithNoCWDIsNeverTheMainSession`,
+    /// catches that edit.
     @Test func w11AFreshIDWithAnUnresolvableCWDIsNotMain() throws {
         try requirePathPremises()
         let ids = try makeIDs()
