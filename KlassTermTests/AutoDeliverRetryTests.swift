@@ -309,16 +309,25 @@ struct AutoDeliverRetryTests {
 
     // MARK: - R55
 
-    /// **Row R55, SP8, by actual sleeps.** Held working, the chain makes six
+    /// **Row R55, SP8, by actual sleeps; rewritten as row IR26 (Idle
+    /// Reconcile Delivery).** Held working, the chain makes six
     /// evaluations: sleeps exactly 2, 5, 15, 30, 60, 120 s, each entry's
     /// `timerID` equal to its schedule's id, six distinct ids. After the
     /// sixth evaluation no schedule remains and the sleeper holds exactly 6
-    /// entries; zero bytes. The attention `Stop` alone does not restart it;
-    /// a new send starts a fresh chain at attempt 0 (2 s) that delivers.
+    /// entries; zero bytes. Then the `/hook` `Stop` p (on the gate's clock)
+    /// is a busy-to-open transition: a fresh schedule at attempt 0 with a
+    /// 2 s sleep, which writes nb. The wake sleeps are then exactly seven,
+    /// and nothing else but the nudge's own CR sleep entered the sleeper (no
+    /// timer aimed at the 900 s staleness read, SP6). A later send still
+    /// starts a fresh chain at attempt 0 (2 s), not released here.
+    /// (Before this run the `Stop` line asserted "an attention Stop is not a
+    /// trigger" and the delivery came from the send.)
     ///
     /// Production edit that makes this fail: `attempt <= count` off by one
-    /// (a seventh sleep); store the right attempt but sleep 2 s; restart the
-    /// chain from a refusal.
+    /// (a seventh refusal sleep); store the right attempt but sleep 2 s;
+    /// restart the chain from a refusal; wire no busy-to-open reconcile, or
+    /// reconcile with a retry attempt (the `Stop` half); arm a deadline wake
+    /// at `activePromptSetAt + 900` (an eighth non-CR sleep, SP6).
     @Test func theChainStopsAfterFiveReEvaluations() async throws {
         let h = try await Harness.make()
         defer { h.stop() }
@@ -346,17 +355,21 @@ struct AutoDeliverRetryTests {
         #expect(h.sleeper.entries.count == 6)
         #expect(try h.bytes().isEmpty)
 
-        h.hook("Stop")
-        #expect(h.live() == nil, "an attention Stop is not a trigger")
-        #expect(try h.bytes().isEmpty)
+        h.bert.applyHookEvent(HookEvent(hookEventName: "Stop", promptID: "p"), at: h.clock.now)
+        let reArmed = try #require(h.live(), "the /hook Stop after an exhausted ladder did not re-arm the wake")
+        #expect(reArmed.retryAttempt == 0, "the transition's wake is not a fresh chain")
+        let reEntry = try await h.wakeEntry(reArmed)
+        #expect(reEntry.request.duration == .seconds(2), "the transition's wake does not sleep 2 s")
+        await h.release(reEntry, of: reArmed)
+        #expect(try h.bytes() == P.nudgeBytes, "the re-armed wake did not write the nudge")
+        #expect(h.wakeSleeps == [.seconds(2), .seconds(5), .seconds(15), .seconds(30), .seconds(60), .seconds(120), .seconds(2)])
+        #expect(h.sleeper.entries.filter { $0.request.purpose != .returnKey }.count == 7, "a sleep other than the seven wakes and the CR was started")
 
         _ = try h.queue(from: h.fixture.cleo, "a fresh trigger")
         let fresh = try #require(h.live(), "a send starts a fresh chain")
         #expect(fresh.retryAttempt == 0)
         let freshEntry = try await h.wakeEntry(fresh)
         #expect(freshEntry.request.duration == .seconds(2))
-        await h.release(freshEntry, of: fresh)
-        #expect(try h.bytes() == P.nudgeBytes)
     }
 
     // MARK: - R56
