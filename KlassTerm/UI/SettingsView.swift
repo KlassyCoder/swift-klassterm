@@ -45,6 +45,10 @@ struct SettingsView: View {
     /// Usage Threshold Preferences: the footer threshold store, passed as a
     /// value per the rule above.
     let usageThresholds: UsageThresholdSettings
+    /// The Codex network access default and the live count of running Codex
+    /// panes still on the previous value, as values (same rule as above).
+    let codexNetworkAccess: CodexNetworkAccessSettings
+    let codexPanesUsingPreviousNetworkDefault: () -> Int
 
     /// The selected tab, shared with the Project Settings modal's "Open MCP
     /// Servers Settings\u{2026}" button through `UserDefaults`.
@@ -90,6 +94,10 @@ struct SettingsView: View {
             UsageSettingsView(settings: usageThresholds)
                 .tabItem { Label("Usage", systemImage: "chart.bar") }
                 .tag(SettingsTab.usage)
+
+            CodexSettingsView(settings: codexNetworkAccess, affectedRunningPaneCount: codexPanesUsingPreviousNetworkDefault)
+                .tabItem { Label("Codex", systemImage: "hexagon") }
+                .tag(SettingsTab.codex)
         }
         .frame(minWidth: 560, minHeight: 420)
         .padding()

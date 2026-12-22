@@ -86,7 +86,9 @@ struct KlassTermApp: App {
                 },
                 messages: appDelegate.workspace.messages,
                 setAutoDeliverDefault: { appDelegate.workspace.setAutoDeliverPeerMessagesDefault($0) },
-                usageThresholds: appDelegate.workspace.usageThresholds
+                usageThresholds: appDelegate.workspace.usageThresholds,
+                codexNetworkAccess: appDelegate.workspace.codexNetworkAccessSettings,
+                codexPanesUsingPreviousNetworkDefault: { appDelegate.workspace.codexPanesUsingPreviousNetworkDefault() }
             )
         }
 

@@ -52,6 +52,7 @@ struct ConsoleRootView: View {
     @State private var isAttentionPopoverPresented = false
     @State private var codexAutoCompactionEditor: CodexAutoCompactionEditorModel?
     @State private var claudeAutoCompactionEditor: ClaudeAutoCompactionEditorModel?
+    @State private var codexNetworkAccessEditor: CodexNetworkAccessEditorModel?
     @State private var sessionMCPEditor: SessionMCPEditorRoute?
     @State private var promptEditor: PromptEditorRoute?
 
@@ -132,6 +133,17 @@ struct ConsoleRootView: View {
                         }
                     case .failure(let error):
                         workspace.setClaudeAutoCompactionEditorNotice(inWindow: windowID, to: error.editorMessage)
+                    }
+                },
+                onSetCodexNetworkAccess: { paneID in
+                    switch workspace.beginCodexNetworkAccessEdit(paneID: paneID, inWindow: windowID) {
+                    case .success(let target):
+                        codexNetworkAccessEditor = CodexNetworkAccessEditorModel(target: target) { [weak workspace] setting in
+                            guard let workspace else { return .failure(.paneGone) }
+                            return workspace.applyCodexNetworkAccess(target, setting: setting)
+                        }
+                    case .failure(let error):
+                        workspace.setCodexNetworkAccessEditorNotice(inWindow: windowID, to: error.editorMessage)
                     }
                 },
                 onEditSessionMCPServers: { paneID in
@@ -435,6 +447,11 @@ struct ConsoleRootView: View {
             focusToken += 1
         }) { model in
             ClaudeAutoCompactionEditorSheet(model: model)
+        }
+        .sheet(item: $codexNetworkAccessEditor, onDismiss: {
+            focusToken += 1
+        }) { model in
+            CodexNetworkAccessEditorSheet(model: model)
         }
         .sheet(item: $sessionMCPEditor, onDismiss: {
             focusToken += 1

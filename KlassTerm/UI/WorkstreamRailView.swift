@@ -52,6 +52,7 @@ struct WorkstreamRailView: View {
     /// Opens the editor in this row's originating window.
     let onSetCodexAutoCompaction: (PaneID) -> Void
     let onSetClaudeAutoCompaction: (PaneID) -> Void
+    let onSetCodexNetworkAccess: (PaneID) -> Void
     let onEditSessionMCPServers: (PaneID) -> Void
     let onEditPromptSchedule: (PaneID) -> Void
     let onEditWeeklyUsagePrompt: (PaneID) -> Void
@@ -108,6 +109,7 @@ struct WorkstreamRailView: View {
                                             PaneActionMenuItems(workspace: workspace, paneID: row.id, windowID: windowID)
                                             CodexAutoCompactionMenuItem(workspace: workspace, paneID: row.id, onOpen: onSetCodexAutoCompaction)
                                             ClaudeAutoCompactionMenuItem(workspace: workspace, paneID: row.id, onOpen: onSetClaudeAutoCompaction)
+                                            CodexNetworkAccessMenuItem(workspace: workspace, paneID: row.id, onOpen: onSetCodexNetworkAccess)
                                             SessionMCPServersMenuItem(workspace: workspace, paneID: row.id,
                                                                       windowID: windowID, onOpen: onEditSessionMCPServers)
                                             PromptScheduleMenuItem(workspace: workspace, paneID: row.id, onOpen: onEditPromptSchedule)
