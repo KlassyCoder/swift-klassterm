@@ -269,9 +269,13 @@ struct CodexConversationAdoptionDecisionTests {
     /// id is B, because the missing id is checked first. Paired positive:
     /// the bare id adopts B.
     ///
-    /// Production edit that makes this fail: check `isMainSession`, the
-    /// pending id or the source before the event's id; use a different
-    /// reason string; or salvage a UUID prefix from the junk.
+    /// Production edits that make this fail: use a different reason string
+    /// for a missing id; or salvage a UUID from the junk in `HookEvent`'s
+    /// decoder (the decoded-id expectation fails and B is adopted). Checking
+    /// `isMainSession` before the event's id (p17) is equivalent for this
+    /// body and survives: the event is the main session, so either order
+    /// returns `no session id`. Only a non-main event with a missing id
+    /// would tell the two orders apart, and none is driven here.
     @Test(arguments: CodexConversationAdoptionDecisionTests.sessionIDJunkSuffixes)
     func aSessionIDWithTrailingJunkIsIgnoredAsMissing(suffix: String) throws {
         let stored = try Self.uuid(Self.a)

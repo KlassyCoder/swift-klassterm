@@ -430,10 +430,17 @@ struct CodexPeerConversationChangeTests {
     /// CD10. Adoption creates a recheck; a restart before it runs drops it
     /// through the existing generation guard, so no request carries the old
     /// generation. The new generation resumes B and its own turn
-    /// dispatches to B (the permit). Production edits that make this fail:
-    /// drop the generation comparison from `runScheduledAutoDeliver`'s
-    /// guard (an old-generation request follows); or skip adoption (the
-    /// restart resumes A and the request names A).
+    /// dispatches to B (the permit). Production edit that makes this fail:
+    /// skip adoption (the restart resumes A, so the launch argument and the
+    /// request's thread name A). Dropping the generation comparison from
+    /// `runScheduledAutoDeliver`'s guard (p59) is masked here and survives:
+    /// when the old recheck runs, generation 2 has no readiness of its own
+    /// (no `Stop` or matching `resume` has reached `/deliver` for it), so
+    /// `autoDeliverPromptReady` closes the gate anyway; and a dispatch
+    /// builds its request from the live session (`codexPeerQueueRequest()`),
+    /// so no request could carry the old generation in any case. The first
+    /// half is therefore a characterisation that the old recheck stays
+    /// dropped, not a test of that guard.
     @Test func cd10ARestartBeforeTheRecheckDropsIt() async throws {
         let fixture = try await F.make()
         defer { finish(fixture) }

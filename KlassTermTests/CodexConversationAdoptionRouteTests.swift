@@ -5,7 +5,8 @@ import Testing
 
 /// Codex New Thread Adoption, batch B: the session and route half of
 /// adoption (plan rows CA1r-CA23, CU3, CU5, CT1-CT3, CP1-CP4; decisions D1,
-/// D2; safety properties SP1-SP4, SP8, SP9).
+/// D2; safety properties SP1-SP4, SP8, SP9), plus CA24 from the review
+/// (finding 8).
 ///
 /// **Driven through `AttentionCenter.route`** with a registered token, never
 /// by calling `CodexConversationAdoption.decide`: the route is where the
@@ -726,6 +727,65 @@ struct CodexConversationAdoptionRouteTests {
 
         rig.route(rig.start(b, source: "clear"))
         #expect(rig.pane.claudeSessionID == b, "control: clear adopts")
+    }
+
+    // MARK: - CA24: non-main new-thread SessionStart (review finding 8)
+
+    /// **Row CA24 (SP1, review finding 8).** On a confirmed pane holding A,
+    /// a `SessionStart startup` naming a new id B in a non-main shape is
+    /// not adopted: `agent_id` set (pane `cwd`), `cwd` outside the pane
+    /// folder, or `cwd` inside `<folder>/.claude/worktrees/<name>` (created
+    /// on disk, so containment resolves). The pane keeps A, no persist is
+    /// attempted, no callback fires and nothing is left pending. Premise per
+    /// arm: the production `MainSessionPredicate`, over the same
+    /// `CanonicalPathGuard.contains` that `route` uses, answers false for
+    /// the shaped event and true for the main-shaped `startup` B. Paired
+    /// positive: that main-shaped event on the same pane then adopts B.
+    ///
+    /// Production edit that makes this fail: pass anything but the
+    /// predicate's answer as `isMainSession` from `route` to
+    /// `applyCodexConversationAdoption`, for example `true` (b19): every arm
+    /// then adopts B. `CodexConversationAdoption.decide` refuses `agent_id`
+    /// only through `isMainSession` (`startup` adopts on a stored id
+    /// otherwise), so the `agent_id` arm reddens as well; CA23's
+    /// `UserPromptSubmit` shape does not, because `decide` refuses any
+    /// non-`SessionStart` event by name.
+    @Test(arguments: ["agentID", "outsideCwd", "worktreeCwd"])
+    func aNonMainNewThreadSessionStartIsNotAdopted(shape: String) throws {
+        let a = try Self.uuid(Self.a)
+        let b = try Self.uuid(Self.b)
+        let rig = try makeConfirmedRig()
+        let shaped: HookEvent
+        switch shape {
+        case "agentID":
+            shaped = HookEvent(hookEventName: "SessionStart", sessionID: b, agentID: "a0000000000000001", cwd: rig.folder.cwd, source: "startup")
+        case "outsideCwd":
+            let outside = try makeFolder()
+            shaped = HookEvent(hookEventName: "SessionStart", sessionID: b, cwd: outside.cwd, source: "startup")
+        default:
+            let worktree = URL(fileURLWithPath: rig.folder.paneFolder, isDirectory: true)
+                .appendingPathComponent(".claude/worktrees/feature", isDirectory: true)
+            try FileManager.default.createDirectory(at: worktree, withIntermediateDirectories: true)
+            let worktreeCwd = try CanonicalPathGuard.canonical(worktree.path)
+            shaped = HookEvent(hookEventName: "SessionStart", sessionID: b, cwd: worktreeCwd, source: "startup")
+        }
+        let isContained: (String, String) -> Bool? = { candidate, ancestor in CanonicalPathGuard.contains(ancestor, candidate) }
+        let mainShaped = rig.start(b, source: "startup")
+        try #require(!MainSessionPredicate.isMainSession(shaped, paneFolder: rig.pane.identity.folderPath, isContained: isContained),
+                     "premise: the \(shape) event is not the main session")
+        try #require(MainSessionPredicate.isMainSession(mainShaped, paneFolder: rig.pane.identity.folderPath, isContained: isContained),
+                     "premise: the same startup B without the shape is the main session")
+
+        rig.route(shaped)
+        #expect(rig.pane.claudeSessionID == a, "a non-main SessionStart must not move the pane off A")
+        #expect(rig.log.attempts.isEmpty, "a non-main SessionStart must not persist anything")
+        #expect(rig.callbacks.previousIDs.isEmpty, "a non-main SessionStart must not report an adoption")
+        #expect(rig.pane.pendingCodexAdoptionID == nil)
+
+        rig.route(mainShaped)
+        #expect(rig.pane.claudeSessionID == b, "control: the main-shaped startup adopts")
+        #expect(rig.log.persisted == [b])
+        #expect(rig.callbacks.previousIDs == [a])
     }
 
     // MARK: - CP1: restart after adoption

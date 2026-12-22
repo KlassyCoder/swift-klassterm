@@ -1,9 +1,12 @@
 import Foundation
+import Observation
 import Testing
 @testable import KlassTerm
 
 /// Codex New Thread Adoption, Amendment 1, batch D: the native pickup hold
-/// (D7) and its rail notice (D8), rows CH1-CH22 and CH14b.
+/// (D7) and its rail notice (D8), rows CH1-CH22 and CH14b, plus the review
+/// additions: CH23 (finding 1), CH9's `restartWithoutThreadEvidence` arm and
+/// CH16's restart (finding 9), and CH15's nothing-waiting test (finding 10).
 ///
 /// Harness: `CodexPeerAutoDeliverFixture` (real workspace sends,
 /// token-authenticated `/hook` and `/deliver`; only the child port and the
@@ -38,9 +41,21 @@ import Testing
 /// `attention.now`; the scheduler's wake-reason check reads
 /// `promptScheduleNowForTesting`. `installClock` points both at one clock
 /// whose start is a whole second, so `t0 + 30` minus `t0` is exactly 30 in
-/// `Double`. Every `/deliver` passes `acceptedAt: clock.now`. The rail
-/// reads real `Date()` (Step 8 and `peerReleaseGate`), so CH15's rail arms
-/// place the stamp either at the current second or 60 s before it.
+/// `Double`. Every `/deliver` passes `acceptedAt: clock.now`. The rail's
+/// gate reason reads real `Date()` (`peerReleaseGate`), so CH15's rail arms
+/// place the stamp either at the current second or 60 s before it; the
+/// aged arm also moves the clock to the current second, so its D8 reason
+/// holds whether the rail reads the notice at `Date()` or at
+/// `attention.now`. CH23 (review finding 1) requires `attention.now`: it
+/// moves the clock past the window without real waiting.
+///
+/// Sleep seam (CH23 only): `promptScheduleSleepForTesting` is a
+/// `HeldPromptScheduleSleeper`, installed before the settle so a task the
+/// settle starts captures it. Entries are found by pane and a duration of
+/// at least the nudge window minus 1 s, which no wake (2 s) or return key
+/// (150 ms) matches. A wrapper records each request the sleeper lets go
+/// of, after which the production continuation has run (same actor, no
+/// suspension in between).
 ///
 /// Log lines are not observable in tests; the one-time refusal `.notice`
 /// is pinned through the record's `refusalLogged` flag (CH1, CH2, CH20).
@@ -163,6 +178,65 @@ struct CodexPeerPickupHoldTests {
         return old
     }
 
+    /// `restart()`, the simulated exit and the respawn, then generation 2's
+    /// `/hook` `SessionStart resume` A and a main-placement `/deliver`
+    /// `Stop` with no `session_id`. That `Stop` makes generation 2 ready
+    /// (`DeliveryGate.isMain` accepts a main-placement event with no id) but
+    /// names no thread, so the D7 lift cannot remove the hold for A; only
+    /// the record's generation tells it apart from a live hold. Premises,
+    /// read on the dictionary (a `codexPickupHold` read would heal it): the
+    /// old generation's record for A survives and the pane is still on A.
+    /// Returns the old generation.
+    private func restartWithoutThreadEvidence(_ fixture: F, clock: Clock) async throws -> Int {
+        let old = fixture.codex.generation
+        let port = try fixture.base.port(fixture.codex)
+        fixture.codex.restart()
+        port.simulateTermination(generation: port.currentGeneration, rawWaitStatus: 0)
+        let restarted = await StatusLineScriptTests.awaitCondition { port.startedRequests.count == 2 }
+        try #require(restarted, "premise: production restart completed its respawn hop")
+        try #require(fixture.codex.state == .running && fixture.codex.generation != old)
+        try routeStart(fixture, thread: fixture.threadID, source: "resume", attempt: 2)
+        try deliverRaw(fixture, clock: clock, fields(fixture, "Stop", sessionID: nil), attempt: 2)
+        try #require(fixture.codex.claudeSessionID == fixture.threadID, "premise: the restart resumed A")
+        let record = try #require(fixture.workspace.codexQueuedNudges[fixture.codex.id],
+                                  "premise: no event since the restart named A, so nothing lifted the record")
+        try #require(record.threadID == fixture.threadID && record.stamp.generation == old,
+                     "premise: the surviving record is the old generation's hold for A")
+        return old
+    }
+
+    /// Records whether an observation registered on the rail fired.
+    @MainActor
+    private final class ObservationFlag {
+        var fired = false
+    }
+
+    /// Every sleep request the held sleeper has let go of, in order.
+    @MainActor
+    private final class ReleasedSleeps {
+        var requests: [PromptScheduleSleepRequest] = []
+    }
+
+    /// Installs a `HeldPromptScheduleSleeper` as the workspace's sleep seam,
+    /// wrapped so each released request is recorded once the sleeper
+    /// returns it to the production task.
+    private func installHeldSleep(_ fixture: F) -> (HeldPromptScheduleSleeper, ReleasedSleeps) {
+        let sleeper = HeldPromptScheduleSleeper()
+        let released = ReleasedSleeps()
+        fixture.workspace.promptScheduleSleepForTesting = { request in
+            try await sleeper.sleep(request)
+            released.requests.append(request)
+        }
+        return (sleeper, released)
+    }
+
+    /// The held sleep for `paneID` that is at least the nudge window minus
+    /// 1 s long, if one has started.
+    private func noticeSleep(_ sleeper: HeldPromptScheduleSleeper, paneID: PaneID) -> HeldPromptScheduleSleeper.Entry? {
+        let floor = Duration.seconds(PeerMessageLimits.nudgePendingWindow - 1)
+        return sleeper.entries.first { $0.request.paneID == paneID && $0.request.duration >= floor }
+    }
+
     private func begin(_ fixture: F, held: HeldCodexPeerQueueRunner) async throws -> PeerMessageID {
         fixture.recorder.handler = { await held.run($0) }
         fixture.workspace.setAutoDeliverPeerMessagesDefault(true)
@@ -190,7 +264,11 @@ struct CodexPeerPickupHoldTests {
     /// CH1. Hold for A, no hook from A, a trigger at t0 + 31 (outside the
     /// 30 s window): the runner is not called, the record is kept and marks
     /// its refusal logged. Production edit that makes this fail: remove the
-    /// hold check from `runScheduledAutoDeliver`'s `.codex` case (count 2).
+    /// hold check from `runScheduledAutoDeliver`'s `.codex` case (p63):
+    /// `refusalLogged` stays false. The count stays 1 under that edit,
+    /// because `runCodexPeerQueue`'s post-hop hold guard still cancels the
+    /// flight (review finding 4); it reaches 2 only if both hold checks are
+    /// removed.
     @Test func ch1AHeldWakeIsRefusedAfterTheNudgeWindow() async throws {
         let fixture = try await F.make()
         defer { finish(fixture) }
@@ -427,8 +505,17 @@ struct CodexPeerPickupHoldTests {
     /// CH9. Restart or Start Fresh while held: the new generation reads the
     /// record as absent and its first wake after readiness queues.
     /// Production edit that makes this fail: drop the generation comparison
-    /// from `codexPickupHold` (generation 2 stays held, count 1).
-    @Test(arguments: ["restart", "fresh"])
+    /// from `liveCodexQueuedNudge`, which `codexPickupHold` reads (R13,
+    /// b28). Only the `restartWithoutThreadEvidence` arm catches it
+    /// (finding 9): generation 2 becomes ready through a main-placement
+    /// `Stop` with no `session_id`, so the old record still names the
+    /// pane's thread A, the hold reads present and the count stays 1. In
+    /// the `restart` arm the `Stop` naming A lifts the record first, and in
+    /// the `fresh` arm the thread differs, so both stay green under that
+    /// edit; they redden only if the generation comparison is dropped
+    /// together with the lift (`restart`) or the thread comparison
+    /// (`fresh`).
+    @Test(arguments: ["restart", "fresh", "restartWithoutThreadEvidence"])
     func ch9ANewGenerationIsNotHeld(route: String) async throws {
         let fixture = try await F.make()
         defer { finish(fixture) }
@@ -438,6 +525,8 @@ struct CodexPeerPickupHoldTests {
         let old = fixture.codex.generation
         if route == "restart" {
             _ = try await restartAndDiscover(fixture, clock: clock)
+        } else if route == "restartWithoutThreadEvidence" {
+            _ = try await restartWithoutThreadEvidence(fixture, clock: clock)
         } else {
             let port = try fixture.base.port(fixture.codex)
             fixture.codex.stop()
@@ -458,16 +547,21 @@ struct CodexPeerPickupHoldTests {
 
     /// CH16. A record from an older generation shows no notice and blocks
     /// nothing. Paired positive: the same record shows the D8 notice at
-    /// t0 + 30 before the restart. Production edit that makes this fail:
-    /// build `codexPickupNotice` from the raw record without the
-    /// generation check.
+    /// t0 + 30 before the restart. The restart delivers no event naming A
+    /// (`restartWithoutThreadEvidence`, finding 9): with
+    /// `restartAndDiscover`'s `Stop` naming A, the D7 lift would remove the
+    /// record first and mask the generation check. Production edits that
+    /// make this fail: build `codexPickupNotice` from the raw record, or
+    /// drop the generation comparison from `liveCodexQueuedNudge` (R13,
+    /// b28); the old record still names A, so the D8 notice shows after
+    /// the restart and the wake stays held.
     @Test func ch16AnOlderGenerationsRecordShowsNoNotice() async throws {
         let fixture = try await F.make()
         defer { finish(fixture) }
         let clock = installClock(fixture)
         let (t0, _) = try await settleToA(fixture, clock: clock)
         #expect(fixture.workspace.codexPickupNotice(paneID: fixture.codex.id, at: t0.addingTimeInterval(30)) == Self.d8)
-        _ = try await restartAndDiscover(fixture, clock: clock)
+        _ = try await restartWithoutThreadEvidence(fixture, clock: clock)
         #expect(fixture.workspace.codexPickupNotice(paneID: fixture.codex.id, at: t0.addingTimeInterval(31)) == nil)
         _ = try await fixture.dispatch(expectedCount: 2)
     }
@@ -614,8 +708,13 @@ struct CodexPeerPickupHoldTests {
     /// CH13. A `.queued` settle for a flight whose thread is no longer
     /// current records nothing (checked on the dictionary before any read
     /// that could heal it); the recheck dispatches to B. Production edit
-    /// that makes this fail: drop `threadIsCurrent` from the settle's
-    /// record condition.
+    /// that makes this fail: drop `threadIsCurrent` from both the stamp
+    /// clear and the record condition in `finishCodexPeerQueue` (p79: a
+    /// record for A is written and the flight's stamp survives). Dropping
+    /// it from the record condition alone (p78, b32) is equivalent here and
+    /// survives: in the same generation the stamp clear just above already
+    /// removed the flight's stamp for an abandoned thread, so the record
+    /// condition's `nudgePendingSince[paneID] == stamp` is false either way.
     @Test func ch13ASettleForAnAbandonedThreadRecordsNoHold() async throws {
         let fixture = try await F.make()
         let held = HeldCodexPeerQueueRunner()
@@ -634,8 +733,14 @@ struct CodexPeerPickupHoldTests {
     /// `.cancelled` record none, and a later real send queues again (count
     /// 2). The `queued` arm is the paired positive and is red before the
     /// implementation; the other two arms are green by design (no path
-    /// records a hold today). Production edit that makes this fail: record
-    /// on every settle (the failure arms stay held).
+    /// records a hold today). Production edits that make this fail: never
+    /// record a hold (the `queued` arm); or record on a failed or cancelled
+    /// settle by dropping both `queued` and the stamp equality from the
+    /// record condition (p81: the failure arms keep a record and the later
+    /// send stays held). Dropping `queued` alone (p80) is equivalent and
+    /// survives: the stamp clear just above runs for every non-`.queued`
+    /// settle in the same generation, so `nudgePendingSince[paneID] ==
+    /// stamp` is already false when the record condition is read.
     @Test(arguments: ["queued", "failed", "cancelled"])
     func ch14OnlyAQueuedSettleRecordsAHold(outcome: String) async throws {
         let fixture = try await F.make()
@@ -698,15 +803,22 @@ struct CodexPeerPickupHoldTests {
     /// CH15 (rail). The rail's waiting-badge reason, read at real time:
     /// with the hold fresh (stamped this second) it is the gate's
     /// `nudgePending` text; with the hold 60 s old it is the D8 text; with
-    /// nothing waiting there is no reason at all. Production edit that
-    /// makes this fail: leave `railModel` on the gate's reason only (the
-    /// aged arm reads the gate text or none).
+    /// nothing waiting there is no reason at all. The aged arm moves the
+    /// clock to t0 + 60 (the current second) after the settle, so the
+    /// notice is overdue on both real time and the fixture clock. Production
+    /// edit that makes this fail: leave `railModel` on the gate's reason
+    /// only (the aged arm reads the gate text or none). The nothing-waiting
+    /// half cannot catch a notice that ignores the waiting count (b30):
+    /// `waitingCounts` omits a pane with nothing waiting and `railModel`
+    /// asks for a notice only for its keys; the test below calls
+    /// `codexPickupNotice` directly for that.
     @Test(arguments: ["fresh", "aged"])
     func ch15TheRailShowsTheNoticeOnlyWhileTheHoldIsOverdue(age: String) async throws {
         let fixture = try await F.make()
         defer { finish(fixture) }
         let clock = installClock(fixture, back: age == "aged" ? 60 : 0)
-        let (_, id) = try await settleToA(fixture, clock: clock)
+        let (t0, id) = try await settleToA(fixture, clock: clock)
+        if age == "aged" { clock.now = t0.addingTimeInterval(60) }
         let before = fixture.workspace.railModel(inWindow: fixture.base.window)
         try #require(before.waitingMessages[fixture.codex.id] == 1, "premise: one message waits for the pane")
         let expected = age == "aged" ? Self.d8 : Self.nudgePendingReason
@@ -715,5 +827,107 @@ struct CodexPeerPickupHoldTests {
         let after = fixture.workspace.railModel(inWindow: fixture.base.window)
         try #require((after.waitingMessages[fixture.codex.id] ?? 0) == 0, "premise: nothing waits after the dismissal")
         #expect(after.waitingBlockedReasons[fixture.codex.id] == nil)
+    }
+
+    /// CH15 (nothing waiting, review finding 10). An overdue hold for A with
+    /// nothing waiting shows no notice: the only message is dismissed and
+    /// the hold stays. Paired positive: the same hold at the same instant
+    /// shows the D8 text while the message waits. Read through
+    /// `codexPickupNotice` directly, because the rail never asks for a pane
+    /// with nothing waiting (see the rail test above). Production edit that
+    /// makes this fail: let the notice ignore the waiting count, for
+    /// example compare it with `>= 0` instead of `> 0` (b30).
+    @Test func ch15NoNoticeWhileNothingWaits() async throws {
+        let fixture = try await F.make()
+        defer { finish(fixture) }
+        let clock = installClock(fixture)
+        let (t0, id) = try await settleToA(fixture, clock: clock)
+        let overdue = t0.addingTimeInterval(PeerMessageLimits.nudgePendingWindow + 30)
+        #expect(fixture.workspace.codexPickupNotice(paneID: fixture.codex.id, at: overdue) == Self.d8,
+                "control: an overdue hold with a message waiting shows the notice")
+        fixture.workspace.dismissPeerMessage(id)
+        try #require((fixture.workspace.messages.waitingCounts(for: [fixture.codex.id])[fixture.codex.id] ?? 0) == 0,
+                     "premise: nothing waits after the dismissal")
+        try #require(fixture.workspace.codexQueuedNudges[fixture.codex.id]?.threadID == fixture.threadID,
+                     "premise: the dismissal left the hold for A in place")
+        #expect(fixture.workspace.codexPickupNotice(paneID: fixture.codex.id, at: overdue) == nil,
+                "with nothing waiting there is nothing for the notice to explain")
+    }
+
+    // MARK: - CH23: the notice reaches the rail at the window (review finding 1)
+
+    /// CH23 (review finding 1). Settling a hold must make the rail redraw
+    /// when the hold becomes overdue, with no other event. Hold for A at
+    /// t0 with one message waiting; the rail is read under
+    /// `withObservationTracking` (premise: its reason is the gate's
+    /// `nudgePending` text, not D8). The settle must have started a sleep
+    /// for the pane through `promptScheduleSleepForTesting`, at least the
+    /// window minus 1 s long, and nothing else may fire the observation
+    /// while it sleeps. The clock then moves to t0 + window and that sleep
+    /// is released.
+    ///
+    /// `held` arm: the observation fires, and a fresh `railModel` read
+    /// shows the D8 text. Red before the fix on three values: no such sleep
+    /// starts, nothing fires, and the fresh read still shows the gate's
+    /// text because the rail reads its notice at real `Date()`.
+    ///
+    /// `lifted` arm (green before the fix by design; it guards the fix):
+    /// the answering prompt from A lifts the hold before the window. After
+    /// the timed continuation has run there is still no record, no notice,
+    /// and no D8 reason on the rail.
+    ///
+    /// Production edits that make this fail: never start the timed touch
+    /// (`held`, all three); touch state `railModel` does not read, or assign
+    /// a value equal to the current one, which Observation does not report
+    /// (`held`, the observation); read the rail's notice at `Date()` rather
+    /// than `attention.now` (`held`, the D8 text); or put the captured record
+    /// back when the timer fires without checking that the same record is
+    /// still there (`lifted`, the record and the notice come back).
+    @Test(arguments: ["held", "lifted"])
+    func ch23TheRailRedrawsWhenTheHoldBecomesOverdue(arm: String) async throws {
+        let fixture = try await F.make()
+        let (sleeper, released) = installHeldSleep(fixture)
+        defer { sleeper.finish(); finish(fixture) }
+        let clock = installClock(fixture)
+        let paneID = fixture.codex.id
+        let (t0, _) = try await settleToA(fixture, clock: clock)
+        expectHeldForA(fixture)
+        let observed = ObservationFlag()
+        let before = withObservationTracking {
+            fixture.workspace.railModel(inWindow: fixture.base.window)
+        } onChange: {
+            MainActor.assumeIsolated { observed.fired = true }
+        }
+        try #require(before.waitingMessages[paneID] == 1, "premise: one message waits for the pane")
+        try #require(before.waitingBlockedReasons[paneID] == Self.nudgePendingReason,
+                     "premise: a fresh hold shows the gate's reason, not the D8 text")
+        if arm == "lifted" {
+            try fixture.base.deliver("UserPromptSubmit", from: fixture.codex, prompt: P.nudgeLine, acceptedAt: clock.now)
+            try #require(fixture.workspace.codexQueuedNudges[paneID] == nil,
+                         "premise: the answering prompt from A lifted the hold before the window")
+        }
+        let started = await StatusLineScriptTests.awaitCondition { noticeSleep(sleeper, paneID: paneID) != nil }
+        if arm == "held" {
+            #expect(started, "settling a hold must start a sleep through promptScheduleSleepForTesting that ends at the nudge window")
+            try #require(!observed.fired, "premise: nothing else changed rail state while the timer slept")
+        }
+        clock.now = t0.addingTimeInterval(PeerMessageLimits.nudgePendingWindow)
+        if let entry = noticeSleep(sleeper, paneID: paneID) {
+            sleeper.release(entry)
+            let resumed = await StatusLineScriptTests.awaitCondition {
+                released.requests.contains { $0.timerID == entry.request.timerID }
+            }
+            try #require(resumed, "premise: the released sleep returned to its production task")
+        }
+        if arm == "held" {
+            let fired = await StatusLineScriptTests.awaitCondition { observed.fired }
+            #expect(fired, "the hold becoming overdue must change state the rail reads, so the rail redraws")
+            let after = fixture.workspace.railModel(inWindow: fixture.base.window)
+            #expect(after.waitingBlockedReasons[paneID] == Self.d8, "after the redraw the rail must show the D8 notice")
+        } else {
+            #expect(fixture.workspace.codexQueuedNudges[paneID] == nil, "the timed touch must not bring back a lifted hold")
+            #expect(fixture.workspace.codexPickupNotice(paneID: paneID, at: clock.now) == nil)
+            #expect(fixture.workspace.railModel(inWindow: fixture.base.window).waitingBlockedReasons[paneID] != Self.d8)
+        }
     }
 }
