@@ -1177,10 +1177,16 @@ final class PaneWorkspace {
     }
 
     /// Running Codex panes that followed the global default at launch and
-    /// whose launched value differs from the current default. STUB (I1):
-    /// returns `Int.max`, a count no workspace can hold.
+    /// whose launched value differs from the current default (D4, D11). Reads
+    /// only in-memory session fields; an invalid current default counts every
+    /// such pane.
     func codexPanesUsingPreviousNetworkDefault() -> Int {
-        Int.max
+        let current = codexNetworkAccessSettings.currentDefault
+        return panes.filter { session in
+            guard session.cli == .codex, session.state == .running,
+                  let launched = session.launchedCodexNetworkAccess else { return false }
+            return launched.followedDefault && launched.mode != current
+        }.count
     }
 
     // MARK: - Bootstrap

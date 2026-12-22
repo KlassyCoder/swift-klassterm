@@ -7,11 +7,6 @@ import Observation
 /// Read-only is evaluated live at every call (row N34a): the workstream
 /// registry can fail closed after this model is built, and Settings must
 /// then refuse exactly as the per-pane editors do.
-///
-/// STUB (I1): `currentDefault` is `.off` and `storedDefaultIsInvalid` is
-/// `true` (a pair no correct reload produces together), `reload()` reads
-/// nothing, and `setDefault` returns `true` without writing or consulting
-/// `isReadOnly`. I4 replaces them.
 @MainActor
 @Observable
 final class CodexNetworkAccessSettings {
@@ -26,17 +21,52 @@ final class CodexNetworkAccessSettings {
     init(store: any CodexNetworkAccessStore, isReadOnly: @escaping @MainActor () -> Bool) {
         self.store = store
         self.readOnlyNow = isReadOnly
-        self.currentDefault = .off
-        self.storedDefaultIsInvalid = true
+        self.currentDefault = nil
+        self.storedDefaultIsInvalid = false
         self.lastError = nil
+        reload()
     }
 
-    /// STUB: reads nothing.
+    /// Re-reads the stored global. An invalid value shows as no selection
+    /// with `storedDefaultIsInvalid`; an unreadable one keeps the cache and
+    /// records `persistenceFailed`.
     func reload() {
+        do {
+            switch try store.readDefault() {
+            case .valid(let mode):
+                currentDefault = mode
+                storedDefaultIsInvalid = false
+            case .invalid:
+                currentDefault = nil
+                storedDefaultIsInvalid = true
+            }
+        } catch let error as CodexNetworkAccessError {
+            lastError = error
+        } catch {
+            lastError = .persistenceFailed
+        }
     }
 
-    /// STUB: returns `true` without writing.
+    /// Writes through the store only; it never touches panes (SP8). The cache
+    /// changes only after the write commits, and an invalid stored value is
+    /// overwritten without being read first.
     func setDefault(_ mode: CodexNetworkAccessMode) -> Bool {
-        true
+        guard !isReadOnly else {
+            lastError = .readOnly
+            return false
+        }
+        do {
+            try store.setDefault(mode)
+        } catch let error as CodexNetworkAccessError {
+            lastError = error
+            return false
+        } catch {
+            lastError = .persistenceFailed
+            return false
+        }
+        currentDefault = mode
+        storedDefaultIsInvalid = false
+        lastError = nil
+        return true
     }
 }
