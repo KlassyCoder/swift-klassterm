@@ -7,8 +7,12 @@ import Testing
 /// background agent alone no longer closes it), a main `/deliver` `Stop`
 /// whose `prompt_id` matches the active turn ends it for the gate, every
 /// busy-to-open change of that read re-arms through one entry point, and
-/// `StopFailure` reaches `/deliver`. Group E (the withheld-Return resume,
-/// IR45-IR58) lives in this file too, in a later batch.
+/// `StopFailure` reaches `/deliver`. Group E (batch B3b, IR45-IR58): a
+/// Claude nudge whose CR the continuation withheld is kept as a record and
+/// resumed (CR only, 2 s after a main `Stop`/`StopFailure` or a
+/// busy-to-open transition) when the keystroke count, the unsent stamp,
+/// the generation, the authority and the full gate all still allow it.
+/// IR59 is the manual check M6 and has no test.
 ///
 /// **Harness** (the `AutoDeliverRetryTests` shape): a `PeerReleaseFixture`,
 /// a `HeldPromptScheduleSleeper` installed as
@@ -38,8 +42,36 @@ struct IdleReconcileDeliveryTests {
     private typealias Fx = BackgroundAgentFixture
     private typealias Schedule = PaneWorkspace.PeerAutoDeliverSchedule
     private typealias Entry = HeldPromptScheduleSleeper.Entry
+    private typealias Resume = PaneWorkspace.PeerWithheldReturnResume
 
     private static let a1 = Fx.a
+
+    /// Shift-Tab: a non-draft key (it moves `keystrokeCount` but neither
+    /// `draftKeystrokeAt` nor the gate's possible-draft read), so a row that
+    /// types it is decided by the count rule alone.
+    private static let shiftTab: [UInt8] = [0x1b, 0x5b, 0x5a]
+
+    /// IR52's arms: the control (authority intact, so the resume writes the
+    /// CR), the toggle turned off, and the waiting message dismissed.
+    nonisolated enum AuthorityArm: Sendable, CaseIterable {
+        case control, toggleOff, dismissed
+    }
+
+    /// The pane's pending resume slot and its real Task's held 2 s sleep.
+    /// Purpose-filtered, not timer-filtered, so an implementation that keys
+    /// the sleep by another id still matches instead of hanging the await.
+    private static func resumeEntry(_ workspace: PaneWorkspace, _ sleeper: HeldPromptScheduleSleeper, _ session: PaneSession) async throws -> (slot: Resume, entry: Entry) {
+        let slot = try #require(workspace.withheldReturnResumes[session.id], "no withheld-Return resume is pending")
+        let entered = await sleeper.entered(after: 0, task: slot.task, purpose: .resumeReturn)
+        let entry = try #require(entered, "the resume's real Task did not enter the held sleeper")
+        return (slot, entry)
+    }
+
+    /// Cancels the resume Tasks of a fixture whose own `stop()` predates
+    /// them (the scheduled and Codex fixtures).
+    private static func cancelResumes(_ workspace: PaneWorkspace) {
+        for resume in workspace.withheldReturnResumes.values { resume.task.cancel() }
+    }
 
     @MainActor
     final class Counter {
@@ -181,6 +213,68 @@ struct IdleReconcileDeliveryTests {
             await release(last, of: schedule)
             try #require(live() == nil, "premise: the ladder is exhausted")
             try #require(try bytes().isEmpty, "premise: six refusals wrote nothing")
+        }
+
+        // MARK: Group E helpers
+
+        /// A message queued and its nudge written (human "Deliver now" with
+        /// the toggle off, or the send's own auto-deliver wake with it on),
+        /// then main turn `g` started on `/hook` inside the 150 ms gap, so
+        /// the CR continuation withholds (`.working`). This shape withholds
+        /// on today's code too, so a row built on it fails on the record,
+        /// not on the setup. Returns the message id.
+        func withholdByATurnInTheGap(automatic: Bool) async throws -> PeerMessageID {
+            if automatic {
+                workspace.setAutoDeliverPeerMessages(paneID: bert.id, enabled: true)
+            }
+            let id = try queue()
+            if automatic {
+                let wake = try #require(live(), "premise: the send scheduled a wake")
+                let entry = try await wakeEntry(wake)
+                await release(entry, of: wake)
+            } else {
+                try #require(live() == nil, "premise: toggle off, no wake")
+                try #require(workspace.releasePeerMessages(to: bert.id, inWindow: fixture.window, at: clock.now) == .released, "premise: Deliver now released")
+            }
+            try #require(try bytes() == P.nudgeBytes, "premise: the nudge was written")
+            try #require(workspace.pendingReleaseReturns[bert.id] != nil, "premise: the CR is pending")
+            hook("UserPromptSubmit", "g")
+            workspace.performPendingReleaseReturnForTesting(paneID: bert.id)
+            try #require(try bytes() == P.nudgeBytes, "premise: the CR was withheld")
+            try #require(workspace.unsentNudgeSetAt[bert.id] != nil, "premise: the withheld nudge is marked unsent")
+            return id
+        }
+
+        /// The withheld-Return record, with every field checked against an
+        /// independent read: the origin given, bert's generation, bert's
+        /// keystroke count now (nothing typed since the write), and the
+        /// unsent stamp the withhold just wrote.
+        @discardableResult
+        func requireRecord(origin: PaneWorkspace.PeerReleasePendingReturn.Origin) throws -> PaneWorkspace.PeerWithheldReturn {
+            let record = try #require(workspace.withheldReturns[bert.id], "the withheld CR left no record")
+            try #require(record.origin == origin, "the record carries the wrong origin")
+            try #require(record.generation == bert.generation, "the record is not for the current generation")
+            try #require(record.wakeReason == .peerMessages, "the record carries the wrong wake reason")
+            try #require(record.keystrokeCountAtWrite == bert.keystrokeCount, "the record's keystroke count is not the count at the write")
+            try #require(record.unsentStamp == workspace.unsentNudgeSetAt[bert.id], "the record's unsent stamp is not the one the withhold wrote")
+            return record
+        }
+
+        /// Turn `g` ends 1 s later on both routes (`/deliver` carrying its
+        /// `prompt_id`): the triggers that schedule the resume.
+        func endGapTurn() throws {
+            clock.now = clock.now.addingTimeInterval(1)
+            hook("Stop", "g")
+            try deliver("Stop", promptID: "g")
+        }
+
+        func resumeEntry() async throws -> (slot: Resume, entry: Entry) {
+            try await IdleReconcileDeliveryTests.resumeEntry(workspace, sleeper, bert)
+        }
+
+        func release(_ resume: (slot: Resume, entry: Entry)) async {
+            sleeper.release(resume.entry)
+            await resume.slot.task.value
         }
     }
 
@@ -915,5 +1009,574 @@ struct IdleReconcileDeliveryTests {
         #expect(h.waiting() == 0, "a StopFailure re-queued the offered message")
         #expect(h.workspace.messages.record(id)?.state == .offered)
         #expect(try h.bytes() == P.nudgeBytes + [0x0d], "a second StopFailure typed another nudge")
+    }
+
+    // MARK: - E. Withheld Return resume
+
+    /// **Row IR45, race X1 (task notification inside the CR gap).** Main
+    /// turn p ended on both routes at c while a1 runs; the Stop wake at c+2
+    /// writes nb; a1's `SubagentStop` at c+2.05 falls inside the 150 ms gap
+    /// by construction, so the CR continuation withholds (the hold reads
+    /// `.working`) and records the write's keystroke count. The
+    /// `<task-notification>` turn tn starts at c+3 (its `/deliver` prompt
+    /// is classified `.taskNotification`, which clears nothing) and ends at
+    /// c+5 on both routes: a held `.resumeReturn` sleep of 2 s, released at
+    /// c+7, writes the CR alone. Bytes nb + CR, unsent cleared, the
+    /// pending stamp at c+7, the record gone.
+    ///
+    /// Production edit that makes this fail: store no record at the
+    /// gate-closed withhold site of `runPendingReleaseReturn`; or never call
+    /// `scheduleWithheldReturnResume` from the main `/deliver` Stop or the
+    /// transition; or omit the stamp or the unsent clear in
+    /// `runWithheldReturnResume`; or delete the hold clause from
+    /// `releaseAttention(at:)` (the CR is written inside the gap, SP3b).
+    @Test func aTaskNotificationInsideTheReturnGapResumesTheReturn() async throws {
+        let h = try await Harness.make()
+        defer { h.stop() }
+        let setup = try h.endTurnWithA1RunningAndAMessageQueued()
+        let c = setup.c
+        let e0 = try await h.wakeEntry(setup.wake)
+        h.clock.now = c.addingTimeInterval(2)
+        await h.release(e0, of: setup.wake)
+        try #require(try h.bytes() == P.nudgeBytes, "premise: the Stop wake at c+2 wrote the nudge while a1 runs")
+        try #require(h.workspace.pendingReleaseReturns[h.bert.id] != nil, "premise: the CR is pending")
+
+        h.clock.now = c.addingTimeInterval(2.05)
+        h.hook(Fx.agentStop(Self.a1, [Fx.run(Self.a1)]))
+        try #require(h.bert.attentionSignal.agents[Self.a1]?.isRunning == false, "premise: a1 stopped inside the gap")
+        h.workspace.performPendingReleaseReturnForTesting(paneID: h.bert.id)
+        try #require(try h.bytes() == P.nudgeBytes, "premise: the hold withheld the CR")
+        try h.requireRecord(origin: .autoDeliver)
+
+        h.clock.now = c.addingTimeInterval(3)
+        h.hook("UserPromptSubmit", "tn")
+        try h.deliver("UserPromptSubmit", prompt: "<task-notification>x</task-notification>", promptID: "tn")
+        try #require(h.workspace.unsentNudgeSetAt[h.bert.id] != nil, "premise: the task-notification prompt cleared the unsent mark")
+        h.clock.now = c.addingTimeInterval(5)
+        h.hook(Fx.stop("tn", []))
+        try h.deliver("Stop", promptID: "tn")
+        let resume = try await h.resumeEntry()
+        #expect(resume.entry.request.duration == .seconds(2), "the resume does not sleep 2 s")
+
+        h.clock.now = c.addingTimeInterval(7)
+        await h.release(resume)
+        #expect(try h.bytes() == P.nudgeBytes + [0x0d], "the resume did not write the withheld CR alone")
+        #expect(h.workspace.unsentNudgeSetAt[h.bert.id] == nil, "the resume left the unsent mark")
+        #expect(h.workspace.nudgePendingSince[h.bert.id]?.at == c.addingTimeInterval(7), "the resume did not stamp the nudge pending at c+7")
+        #expect(h.workspace.withheldReturns[h.bert.id] == nil, "the resume kept its record after writing")
+    }
+
+    /// **Row IR46, SP1 (keystroke inside the resume sleep).** A record
+    /// exists (human origin) and the resume is held; the human types a lone
+    /// Return, Shift-Tab or `a` before it runs: bytes are nb plus that
+    /// slice only (no 0x0d of KlassTerm's own) and the record is gone. The
+    /// control arm (nothing typed) is the paired positive: the same resume
+    /// writes the CR.
+    ///
+    /// Production edit that makes this fail: delete the keystroke-count
+    /// comparison in `runWithheldReturnResume` (SP1's named falsifier: an
+    /// extra 0x0d on the Return and Shift-Tab arms; the record survives on
+    /// the `a` arm, whose draft key closes the gate); or (control) never
+    /// resume.
+    @Test(arguments: [[], [0x0d], [0x1b, 0x5b, 0x5a], [0x61]] as [[UInt8]])
+    func aKeystrokeDuringTheResumeSleepDropsTheRecord(slice: [UInt8]) async throws {
+        let h = try await Harness.make()
+        defer { h.stop() }
+        _ = try await h.withholdByATurnInTheGap(automatic: false)
+        try h.requireRecord(origin: .human)
+        try h.endGapTurn()
+        let resume = try await h.resumeEntry()
+        if !slice.isEmpty {
+            h.bert.sendFromKeyboard(slice[...])
+        }
+        await h.release(resume)
+        if slice.isEmpty {
+            #expect(try h.bytes() == P.nudgeBytes + [0x0d], "control: the resume with nothing typed did not write the CR")
+        } else {
+            #expect(try h.bytes() == P.nudgeBytes + slice, "KlassTerm added its own CR after a human keystroke")
+        }
+        #expect(h.workspace.withheldReturns[h.bert.id] == nil, "the record survived the resume")
+    }
+
+    /// **Row IR47.** After the withhold, the nudge's own `UserPromptSubmit`
+    /// clears the unsent mark, on the main session or (the attribution-free
+    /// clearer) with an unintroduced session id: the record is stale, the
+    /// resume writes nothing and the record is gone.
+    ///
+    /// Production edit that makes this fail: drop the
+    /// `unsentNudgeSetAt[paneID] != record.unsentStamp` check from
+    /// `runWithheldReturnResume` (the gate is open, so a CR follows the
+    /// already-submitted nudge); or keep a stale record.
+    @Test(arguments: [false, true])
+    func aSubmittedNudgeMakesTheRecordStale(offMain: Bool) async throws {
+        let h = try await Harness.make()
+        defer { h.stop() }
+        _ = try await h.withholdByATurnInTheGap(automatic: false)
+        try h.requireRecord(origin: .human)
+        if offMain {
+            try h.deliver("UserPromptSubmit", prompt: P.nudgeLine, sessionID: UUID())
+        } else {
+            try h.deliver("UserPromptSubmit", prompt: P.nudgeLine)
+        }
+        try #require(h.workspace.unsentNudgeSetAt[h.bert.id] == nil, "premise: the nudge's own prompt cleared the unsent mark")
+        try h.endGapTurn()
+        if h.workspace.withheldReturnResumes[h.bert.id] != nil {
+            let resume = try await h.resumeEntry()
+            await h.release(resume)
+        }
+        #expect(try h.bytes() == P.nudgeBytes, "a resume wrote a CR after the nudge was already submitted")
+        #expect(h.workspace.withheldReturns[h.bert.id] == nil, "a stale record was kept")
+    }
+
+    /// **Row IR48.** The resume finds a new main turn q running: no CR, the
+    /// record kept and the slot released. q's `Stop` on both routes
+    /// schedules a second resume, which writes the CR (the paired positive).
+    ///
+    /// Production edit that makes this fail: resume without the full gate
+    /// (a CR into turn q); or drop the record on a closed gate (the second
+    /// resume never comes).
+    @Test func aResumeThatFindsANewTurnKeepsTheRecordForTheNextStop() async throws {
+        let h = try await Harness.make()
+        defer { h.stop() }
+        _ = try await h.withholdByATurnInTheGap(automatic: false)
+        try h.requireRecord(origin: .human)
+        try h.endGapTurn()
+        let first = try await h.resumeEntry()
+        h.clock.now = h.clock.now.addingTimeInterval(1)
+        h.hook("UserPromptSubmit", "q")
+        try #require(h.bert.releaseAttention(at: h.clock.now) == .working, "premise: turn q is running at the resume")
+        await h.release(first)
+        #expect(try h.bytes() == P.nudgeBytes, "the resume wrote its CR into a running turn")
+        #expect(h.workspace.withheldReturns[h.bert.id] != nil, "a refused resume dropped the record")
+        #expect(h.workspace.withheldReturnResumes[h.bert.id] == nil, "the refused resume did not release its slot")
+
+        h.clock.now = h.clock.now.addingTimeInterval(1)
+        h.hook("Stop", "q")
+        try h.deliver("Stop", promptID: "q")
+        let second = try await h.resumeEntry()
+        await h.release(second)
+        #expect(try h.bytes() == P.nudgeBytes + [0x0d], "the next Stop did not resume the kept record")
+    }
+
+    /// **Row IR49, race X6, SP4.** An automatic-origin record, then one
+    /// `/deliver` `Stop` with the turn's id schedules both the replacing
+    /// wake and the resume. Wake first: refused `.nudgeUnsent` (not
+    /// retried), then the resume writes the CR. Resume first: CR and stamp,
+    /// then the wake is refused `.nudgePending`. Either order: bytes nb +
+    /// CR, never a second nb.
+    ///
+    /// Production edit that makes this fail: have the resume write nb + CR,
+    /// or omit its pending stamp (SP4's named falsifier: the wake then finds
+    /// the gate open and types a second nb in the resume-first arm); or
+    /// schedule no resume from the `/deliver` Stop.
+    @Test(arguments: [true, false])
+    func aResumeAndAWakeFromOneStopTypeOneNudge(wakeFirst: Bool) async throws {
+        let h = try await Harness.make()
+        defer { h.stop() }
+        _ = try await h.withholdByATurnInTheGap(automatic: true)
+        try h.requireRecord(origin: .autoDeliver)
+        try #require(h.live() == nil, "premise: the wake that wrote the nudge is spent")
+        h.clock.now = h.clock.now.addingTimeInterval(1)
+        try h.deliver("Stop", promptID: "g")
+        let wake = try #require(h.live(), "premise: the /deliver Stop scheduled the replacing wake")
+        let wakeEntry = try await h.wakeEntry(wake)
+        let resume = try await h.resumeEntry()
+        h.clock.now = h.clock.now.addingTimeInterval(2)
+        if wakeFirst {
+            await h.release(wakeEntry, of: wake)
+            #expect(try h.bytes() == P.nudgeBytes, "the wake typed over the unsent nudge")
+            await h.release(resume)
+        } else {
+            await h.release(resume)
+            #expect(try h.bytes() == P.nudgeBytes + [0x0d], "the resume did not write the CR first")
+            await h.release(wakeEntry, of: wake)
+        }
+        #expect(try h.bytes() == P.nudgeBytes + [0x0d], "one Stop produced other than one nudge and one CR")
+    }
+
+    /// **Row IR50.** A respawn while the resume sleeps: when the held sleep
+    /// is released after the new generation runs, nothing is written.
+    ///
+    /// Production edit that makes this fail: drop the generation check from
+    /// `runWithheldReturnResume` and leave the record and slot to survive the
+    /// token retire (a CR into the new generation's composer).
+    @Test func aRespawnDuringTheResumeSleepWritesNothing() async throws {
+        let h = try await Harness.make()
+        defer { h.stop() }
+        _ = try await h.withholdByATurnInTheGap(automatic: false)
+        try h.requireRecord(origin: .human)
+        try h.endGapTurn()
+        let resume = try await h.resumeEntry()
+        let g = h.bert.generation
+        let port = try h.fixture.port(h.bert)
+        h.bert.restart()
+        port.simulateTermination(generation: port.currentGeneration, rawWaitStatus: 0)
+        let restart = try #require(h.bert.restartTaskForTesting, "premise: the restart exposes its Task")
+        await restart.value
+        try #require(h.bert.generation == g + 1, "premise: a new generation spawned")
+        try #require(h.bert.state == .running, "premise: the new generation is running")
+        let before = try h.bytes()
+        await h.release(resume)
+        #expect(try h.bytes() == before, "a resume from the previous generation wrote into the new one")
+    }
+
+    /// **Row IR51.** Quit while the resume sleeps: the slot is emptied by
+    /// the quit, and releasing the held sleep writes nothing.
+    ///
+    /// Production edit that makes this fail: leave `withheldReturnResumes`
+    /// out of `terminateAllForApplicationQuit`'s invalidation union (the
+    /// slot survives); or skip the quitting check in the resume.
+    @Test func aQuitDuringTheResumeSleepWritesNothing() async throws {
+        let h = try await Harness.make()
+        defer { h.stop() }
+        _ = try await h.withholdByATurnInTheGap(automatic: false)
+        try h.requireRecord(origin: .human)
+        try h.endGapTurn()
+        let resume = try await h.resumeEntry()
+        let port = try h.fixture.port(h.bert)
+        let before = port.sentData.flatMap { $0 }
+        h.workspace.terminateAllForApplicationQuit()
+        #expect(h.workspace.withheldReturnResumes[h.bert.id] == nil, "quit left the resume slot")
+        await h.release(resume)
+        #expect(port.sentData.flatMap { $0 } == before, "a resume wrote after quit")
+    }
+
+    /// **Row IR51b.** Closing the pane, or retiring its token (the respawn's
+    /// first half), with a record and a pending resume removes both.
+    ///
+    /// Production edit that makes this fail: leave the record or the slot
+    /// out of the full branch of `invalidatePromptScheduleDelivery`.
+    @Test(arguments: [true, false])
+    func aCloseOrTokenRetireRemovesTheRecordAndTheSlot(close: Bool) async throws {
+        let h = try await Harness.make()
+        defer { h.stop() }
+        _ = try await h.withholdByATurnInTheGap(automatic: false)
+        try h.requireRecord(origin: .human)
+        try h.endGapTurn()
+        _ = try await h.resumeEntry()
+        if close {
+            h.workspace.closePane(id: h.bert.id)
+        } else {
+            let port = try h.fixture.port(h.bert)
+            h.bert.restart()
+            port.simulateTermination(generation: port.currentGeneration, rawWaitStatus: 0)
+        }
+        #expect(h.workspace.withheldReturns[h.bert.id] == nil, "the record survived")
+        #expect(h.workspace.withheldReturnResumes[h.bert.id] == nil, "the resume slot survived")
+        if !close, let restart = h.bert.restartTaskForTesting {
+            await restart.value
+        }
+    }
+
+    /// **Row IR52.** Automatic origin: with the toggle turned off, or the
+    /// waiting message dismissed, before the resume runs, no CR is written,
+    /// the record is kept and the slot released. The control arm (authority
+    /// intact) is the paired positive: the same resume writes the CR.
+    ///
+    /// Production edit that makes this fail: skip the automatic origin's
+    /// `wakeIsAuthorized` check in `runWithheldReturnResume` (a CR on the
+    /// toggle-off and dismissed arms); or (control) never resume.
+    @Test(arguments: AuthorityArm.allCases)
+    func anAutomaticResumeNeedsItsAuthority(arm: AuthorityArm) async throws {
+        let h = try await Harness.make()
+        defer { h.stop() }
+        let id = try await h.withholdByATurnInTheGap(automatic: true)
+        try h.requireRecord(origin: .autoDeliver)
+        try h.endGapTurn()
+        let resume = try await h.resumeEntry()
+        switch arm {
+        case .control:
+            break
+        case .toggleOff:
+            h.workspace.setAutoDeliverPeerMessages(paneID: h.bert.id, enabled: false)
+            try #require(!h.workspace.autoDeliverPeerMessages(paneID: h.bert.id), "premise: the toggle is off")
+        case .dismissed:
+            h.workspace.dismissPeerMessage(id)
+            try #require(h.workspace.messages.record(id)?.state == .dismissed, "premise: the message is dismissed")
+        }
+        h.clock.now = h.clock.now.addingTimeInterval(2)
+        await h.release(resume)
+        if arm == .control {
+            #expect(try h.bytes() == P.nudgeBytes + [0x0d], "control: the authorized resume did not write the CR")
+        } else {
+            #expect(try h.bytes() == P.nudgeBytes, "an unauthorized automatic resume wrote the CR")
+            #expect(h.workspace.withheldReturns[h.bert.id] != nil, "an unauthorized resume dropped the record")
+            #expect(h.workspace.withheldReturnResumes[h.bert.id] == nil, "the refused resume did not release its slot")
+        }
+    }
+
+    /// **Row IR52b.** Scheduled origin: the scheduled Claude nudge's CR is
+    /// withheld by needs-you raised in the gap (a record with the scheduled
+    /// wake reason); the visit schedules the resume; the schedule is then
+    /// cancelled (consent revoked) before the resume runs: no CR.
+    ///
+    /// Production edit that makes this fail: skip the authority check for a
+    /// scheduled record and leave the record outside the scoped
+    /// invalidation (a CR after the revoke); or (premise) store no record at
+    /// the gate-closed withhold site for a scheduled wake.
+    @Test func aRevokedScheduleIsNeverResumed() async throws {
+        let f = try await PromptScheduleFixture.make()
+        defer { Self.cancelResumes(f.workspace); f.stop() }
+        let session = f.session
+        let schedule = try f.arm()
+        let id = try await f.due()
+        f.workspace.performScheduledAutoDeliverForTesting(paneID: session.id)
+        let nudge = Array(PromptScheduleDeliveryFixture.nudge(id).utf8)
+        try #require(try f.base.bytes(session) == nudge, "premise: the scheduled wake wrote its nudge")
+        try f.base.raiseIdleNeedsYou(session)
+        f.workspace.performPendingReleaseReturnForTesting(paneID: session.id)
+        try #require(try f.base.bytes(session) == nudge, "premise: needs-you withheld the CR")
+        let record = try #require(f.workspace.withheldReturns[session.id], "the withheld scheduled CR left no record")
+        let reason = PeerWakeReason.scheduledPrompt(messageID: id, scheduleID: schedule.id, revision: schedule.revision)
+        try #require(record.wakeReason == reason && record.origin == .autoDeliver, "the record does not carry the scheduled wake")
+
+        f.workspace.selectPane(id: session.id)
+        try #require(session.attentionSignal.needsYouSince == nil, "premise: the visit discharged needs-you")
+        let resume = try await Self.resumeEntry(f.workspace, f.sleeper, session)
+        try f.cancel(schedule)
+        f.sleeper.release(resume.entry)
+        await resume.slot.task.value
+        #expect(try f.base.bytes(session) == nudge, "a resume typed a CR for a revoked schedule")
+    }
+
+    /// **Row IR53.** Scheduled origin with the quiet period active at the
+    /// resume: no CR, the record kept. Construction: Shift-Tab is typed at
+    /// k (before the nudge, so the count at the write includes it); the
+    /// wake and the CR continuation run at k+20 (quiet over); needs-you in
+    /// the gap withholds; the visit schedules the resume, which runs at k+5
+    /// (5 s after the keystroke, inside the 10 s quiet period, and after the
+    /// schedule's start, so its authority holds). Reaching that needs the
+    /// clock to step back (in production, only a wall-clock step back can
+    /// put the quiet period after an unchanged count). Paired positive: a
+    /// main `/deliver` `Stop` at k+20 schedules a second resume, which
+    /// writes the CR.
+    ///
+    /// Production edit that makes this fail: skip the scheduled quiet-period
+    /// check in `runWithheldReturnResume` (a CR at k+5); or drop the record
+    /// on it (the positive writes nothing).
+    @Test func aScheduledResumeWaitsOutTheQuietPeriod() async throws {
+        let f = try await PromptScheduleFixture.make()
+        defer { Self.cancelResumes(f.workspace); f.stop() }
+        let session = f.session
+        f.clock.now = Date().addingTimeInterval(-120)
+        let schedule = try f.arm()
+        let id = try await f.due()
+        try #require(schedule.definition.startAt < Date(), "premise: the schedule started before the keystroke")
+        session.sendFromKeyboard(Self.shiftTab[...])
+        let k = try #require(session.lastKeystrokeAt, "premise: the keystroke was stamped")
+        try #require(session.draftKeystrokeAt == nil, "premise: Shift-Tab is not a draft key")
+        f.clock.now = k.addingTimeInterval(20)
+        f.workspace.performScheduledAutoDeliverForTesting(paneID: session.id)
+        let written = Self.shiftTab + Array(PromptScheduleDeliveryFixture.nudge(id).utf8)
+        try #require(try f.base.bytes(session) == written, "premise: the scheduled wake at k+20 wrote its nudge")
+        try f.base.raiseIdleNeedsYou(session)
+        f.workspace.performPendingReleaseReturnForTesting(paneID: session.id)
+        try #require(try f.base.bytes(session) == written, "premise: needs-you withheld the CR")
+        let record = try #require(f.workspace.withheldReturns[session.id], "the withheld scheduled CR left no record")
+        try #require(record.keystrokeCountAtWrite == session.keystrokeCount, "premise: nothing was typed after the write")
+
+        f.workspace.selectPane(id: session.id)
+        let first = try await Self.resumeEntry(f.workspace, f.sleeper, session)
+        f.clock.now = k.addingTimeInterval(5)
+        f.sleeper.release(first.entry)
+        await first.slot.task.value
+        #expect(try f.base.bytes(session) == written, "a scheduled resume wrote inside the quiet period")
+        #expect(f.workspace.withheldReturns[session.id] != nil, "the quiet period dropped the record")
+
+        f.clock.now = k.addingTimeInterval(20)
+        try f.base.deliver("Stop", from: session, acceptedAt: f.clock.now)
+        let second = try await Self.resumeEntry(f.workspace, f.sleeper, session)
+        f.sleeper.release(second.entry)
+        await second.slot.task.value
+        #expect(try f.base.bytes(session) == written + [0x0d], "positive: the resume after the quiet period did not write the CR")
+    }
+
+    /// **Row IR54 (the scoped revoke is a characterisation of today's
+    /// PSch.swift:148-152; the positive arm is new).** Cancelling the
+    /// schedule inside the 150 ms gap removes the pending CR and marks the
+    /// nudge unsent, but stores no record, and a later main `Stop` resumes
+    /// nothing. Paired positive (a second fixture): needs-you in the gap
+    /// does store a record for the same scheduled wake.
+    ///
+    /// Production edit that makes this fail: store a withheld record from
+    /// `invalidatePromptScheduleDelivery`'s pending-return branch (a resume
+    /// after the revoke); or (positive) store no record at the gate-closed
+    /// withhold site.
+    @Test func aRevokeInsideTheGapLeavesNoRecord() async throws {
+        let f = try await PromptScheduleFixture.make()
+        defer { Self.cancelResumes(f.workspace); f.stop() }
+        let session = f.session
+        let schedule = try f.arm()
+        let id = try await f.due()
+        f.workspace.performScheduledAutoDeliverForTesting(paneID: session.id)
+        let nudge = Array(PromptScheduleDeliveryFixture.nudge(id).utf8)
+        try #require(try f.base.bytes(session) == nudge, "premise: the scheduled wake wrote its nudge")
+        try #require(f.workspace.pendingReleaseReturns[session.id] != nil, "premise: the CR is pending")
+        try f.cancel(schedule)
+        #expect(f.workspace.pendingReleaseReturns[session.id] == nil, "the revoke left the pending CR")
+        #expect(f.workspace.unsentNudgeSetAt[session.id] != nil, "the revoke did not mark the nudge unsent")
+        #expect(f.workspace.withheldReturns[session.id] == nil, "the revoke stored a withheld record")
+        try f.base.deliver("Stop", from: session, acceptedAt: f.clock.now)
+        #expect(f.workspace.withheldReturnResumes[session.id] == nil, "a Stop after the revoke scheduled a resume")
+        #expect(try f.base.bytes(session) == nudge)
+
+        let p = try await PromptScheduleFixture.make()
+        defer { Self.cancelResumes(p.workspace); p.stop() }
+        let positiveSchedule = try p.arm()
+        let positiveID = try await p.due()
+        p.workspace.performScheduledAutoDeliverForTesting(paneID: p.session.id)
+        try #require(try p.base.bytes(p.session) == Array(PromptScheduleDeliveryFixture.nudge(positiveID).utf8), "premise: the positive wake wrote its nudge")
+        try p.base.raiseIdleNeedsYou(p.session)
+        p.workspace.performPendingReleaseReturnForTesting(paneID: p.session.id)
+        let reason = PeerWakeReason.scheduledPrompt(messageID: positiveID, scheduleID: positiveSchedule.id, revision: positiveSchedule.revision)
+        #expect(p.workspace.withheldReturns[p.session.id]?.wakeReason == reason, "positive: a gate-closed scheduled withhold stored no record")
+    }
+
+    /// **Row IR55.** The human types `a` inside the 150 ms gap: the CR
+    /// continuation cancels (the moved-count site) and stores no record,
+    /// though it marks the nudge unsent. Paired positive (a second
+    /// workspace): a turn starting in the gap does store one.
+    ///
+    /// Production edit that makes this fail: store a record at the
+    /// moved-count site of `runPendingReleaseReturn`; or (positive) store
+    /// none at the gate-closed site.
+    @Test func aKeystrokeInsideTheGapLeavesNoRecord() async throws {
+        let h = try await Harness.make()
+        defer { h.stop() }
+        _ = try h.queue()
+        try #require(h.workspace.releasePeerMessages(to: h.bert.id, inWindow: h.fixture.window, at: h.clock.now) == .released, "premise: Deliver now released")
+        h.bert.sendFromKeyboard([0x61])
+        h.workspace.performPendingReleaseReturnForTesting(paneID: h.bert.id)
+        try #require(try h.bytes() == P.nudgeBytes + [0x61], "premise: no CR after the keystroke")
+        #expect(h.workspace.unsentNudgeSetAt[h.bert.id] != nil, "the moved count did not mark the nudge unsent")
+        #expect(h.workspace.withheldReturns[h.bert.id] == nil, "the moved-count site stored a record")
+
+        let p = try await Harness.make()
+        defer { p.stop() }
+        _ = try await p.withholdByATurnInTheGap(automatic: false)
+        #expect(p.workspace.withheldReturns[p.bert.id] != nil, "positive: a turn in the gap stored no record")
+    }
+
+    /// **Row IR56.** A Codex pane's human release, withheld by a turn in the
+    /// gap, stores no record (the resume is Claude only). Paired positive
+    /// (bert, a Claude pane in the same workspace): the same sequence stores
+    /// one.
+    ///
+    /// Production edit that makes this fail: store the record for any CLI;
+    /// or (positive) store none.
+    @Test func aCodexWithheldReleaseLeavesNoRecord() async throws {
+        let f = try await CodexPeerAutoDeliverFixture.make()
+        defer { Self.cancelResumes(f.workspace); f.stop() }
+        let codex = f.codex
+        _ = try f.queue()
+        try #require(f.workspace.releasePeerMessages(to: codex.id, inWindow: f.base.window) == .released, "premise: Deliver now released on the Codex pane")
+        try #require(try f.base.bytes(codex) == P.nudgeBytes, "premise: the nudge was written")
+        codex.applyHookEvent(HookEvent(hookEventName: "UserPromptSubmit", promptID: "t1"))
+        try #require(codex.attention == .working, "premise: a Codex turn started in the gap")
+        f.workspace.performPendingReleaseReturnForTesting(paneID: codex.id)
+        try #require(try f.base.bytes(codex) == P.nudgeBytes, "premise: the CR was withheld")
+        #expect(f.workspace.withheldReturns[codex.id] == nil, "a Codex withhold stored a record")
+
+        let bert = f.base.bert
+        _ = try f.base.queue(from: f.base.alice, to: bert, body: "claude control")
+        try #require(f.workspace.releasePeerMessages(to: bert.id, inWindow: f.base.window) == .released, "premise: Deliver now released on bert")
+        bert.applyHookEvent(HookEvent(hookEventName: "UserPromptSubmit", promptID: "g"))
+        f.workspace.performPendingReleaseReturnForTesting(paneID: bert.id)
+        try #require(try f.base.bytes(bert) == P.nudgeBytes, "premise: bert's CR was withheld")
+        #expect(f.workspace.withheldReturns[bert.id] != nil, "positive: a Claude withhold stored no record")
+    }
+
+    /// **Row IR56b.** bert adopts a new conversation id between the withhold
+    /// and the resume (generation unchanged): the count rule still governs.
+    /// Nothing typed: the resume writes the CR. Shift-Tab typed (a
+    /// non-draft key, so the gate stays open): no CR of KlassTerm's own.
+    ///
+    /// Production edit that makes this fail: key the record or the resume to
+    /// the conversation id (the untyped arm writes nothing); or drop the
+    /// count comparison (the typed arm gets an extra 0x0d).
+    @Test(arguments: [false, true])
+    func anAdoptedConversationLeavesTheCountRuleInCharge(typed: Bool) async throws {
+        let h = try await Harness.make()
+        defer { h.stop() }
+        _ = try await h.withholdByATurnInTheGap(automatic: false)
+        try h.requireRecord(origin: .human)
+        let g = h.bert.generation
+        let newID = UUID()
+        try #require(h.bert.adoptLiveConversationID(newID), "premise: the adoption persisted")
+        try #require(h.bert.claudeSessionID == newID && h.bert.generation == g, "premise: a new conversation id in the same generation")
+        if typed {
+            h.bert.sendFromKeyboard(Self.shiftTab[...])
+        }
+        try h.endGapTurn()
+        let resume = try await h.resumeEntry()
+        await h.release(resume)
+        if typed {
+            #expect(try h.bytes() == P.nudgeBytes + Self.shiftTab, "KlassTerm added its own CR after a keystroke across an adoption")
+        } else {
+            #expect(try h.bytes() == P.nudgeBytes + [0x0d], "an adoption stopped an untouched resume")
+        }
+    }
+
+    /// **Row IR57.** A second trigger (another main `/deliver` `Stop`) while
+    /// a resume is pending leaves the slot's id unchanged; exactly one
+    /// resume sleep exists, and releasing it writes the CR once.
+    ///
+    /// Production edit that makes this fail: replace a pending resume in
+    /// `scheduleWithheldReturnResume` (a new id); or return a different id
+    /// from `withheldReturnResumeIDForTesting`.
+    @Test func aSecondTriggerKeepsThePendingResume() async throws {
+        let h = try await Harness.make()
+        defer { h.stop() }
+        _ = try await h.withholdByATurnInTheGap(automatic: false)
+        try h.requireRecord(origin: .human)
+        try h.endGapTurn()
+        let resume = try await h.resumeEntry()
+        #expect(h.workspace.withheldReturnResumeIDForTesting(paneID: h.bert.id) == resume.slot.id, "the testing accessor does not report the pending resume")
+        try h.deliver("Stop", promptID: "g")
+        #expect(h.workspace.withheldReturnResumes[h.bert.id]?.id == resume.slot.id, "a second trigger replaced the pending resume")
+        #expect(h.workspace.withheldReturnResumeIDForTesting(paneID: h.bert.id) == resume.slot.id)
+        h.clock.now = h.clock.now.addingTimeInterval(2)
+        await h.release(resume)
+        #expect(h.sleeper.entries.filter { $0.request.purpose == .resumeReturn }.count == 1, "more than one resume sleep was started")
+        #expect(try h.bytes() == P.nudgeBytes + [0x0d], "the pending resume did not write the CR once")
+    }
+
+    /// **Row IR58, SP2.** Main idle, a1 running: "Deliver now" writes nb; a1's
+    /// own `PermissionRequest` inside the gap withholds the CR
+    /// (`.needsYou`). A visit discharges needs-you but the pending
+    /// background prompt keeps the release read `.working`, so a resume
+    /// (triggered by a main `/deliver` `Stop`) is refused: no CR, the record
+    /// kept, the slot released.
+    ///
+    /// Production edit that makes this fail: resume through `attention(at:)`
+    /// rather than `releaseAttention(at:)` while dropping the pending-prompt
+    /// clause from the latter (SP2: the CR answers the agent's dialog); or
+    /// drop the record on a closed gate.
+    @Test func aVisitAloneNeverResumesOverABackgroundAgentsPrompt() async throws {
+        let h = try await Harness.make()
+        defer { h.stop() }
+        try h.deliver("UserPromptSubmit")
+        h.hook("UserPromptSubmit")
+        h.hook(Fx.start(Self.a1))
+        h.hook(Fx.stop("p", [Fx.run(Self.a1)]))
+        try h.deliver("Stop", promptID: "p")
+        _ = try h.queue()
+        try #require(h.live() == nil, "premise: toggle off, no wake")
+        try #require(h.workspace.releasePeerMessages(to: h.bert.id, inWindow: h.fixture.window, at: h.clock.now) == .released, "premise: Deliver now released with a1 running")
+        h.hook(HookEvent(hookEventName: "PermissionRequest", promptID: "p", agentID: Self.a1, toolName: "Bash"))
+        h.workspace.performPendingReleaseReturnForTesting(paneID: h.bert.id)
+        try #require(try h.bytes() == P.nudgeBytes, "premise: needs-you withheld the CR")
+        try h.requireRecord(origin: .human)
+
+        h.workspace.selectPane(id: h.bert.id)
+        try #require(h.bert.attentionSignal.needsYouSince == nil, "premise: the visit discharged needs-you")
+        try #require(h.bert.releaseAttention(at: h.clock.now) == .working, "premise: the pending agent prompt keeps the release read working")
+        try h.deliver("Stop", promptID: "p")
+        let resume = try await h.resumeEntry()
+        h.clock.now = h.clock.now.addingTimeInterval(2)
+        await h.release(resume)
+        #expect(try h.bytes() == P.nudgeBytes, "a resume typed into a background agent's permission prompt")
+        #expect(h.workspace.withheldReturns[h.bert.id] != nil, "the refused resume dropped the record")
+        #expect(h.workspace.withheldReturnResumes[h.bert.id] == nil, "the refused resume did not release its slot")
     }
 }
