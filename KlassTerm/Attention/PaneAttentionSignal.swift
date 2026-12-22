@@ -139,6 +139,32 @@ nonisolated struct PaneAttentionSignal: Equatable, Sendable {
     /// noticed well inside a working session.
     static let workingStaleInterval: TimeInterval = 900
 
+    // MARK: - Idle Reconcile Delivery (2026-12-22): release-gate inputs
+
+    /// How long a started background agent's stop holds the release gate
+    /// closed, waiting for its `<task-notification>` turn (plan D3, S2).
+    static let taskNotificationHold: TimeInterval = 10
+
+    /// How old a pending background prompt must be before a later
+    /// non-raising event from the same agent may clear it (plan SP2b). Same
+    /// value as `agentStopGrace`, separate name.
+    static let backgroundPromptClearSkew: TimeInterval = 10
+
+    /// The bound on `pendingBackgroundPrompts` (plan S1).
+    static let pendingBackgroundPromptCapacity = 32
+
+    /// The `pendingBackgroundPrompts` key for a raise with no agent id.
+    static let unattributedBackgroundPromptKey = ""
+
+    /// Plan S1: background prompts possibly still on screen, keyed by agent
+    /// id (`unattributedBackgroundPromptKey` for an unattributed raise).
+    /// STUB (Idle Reconcile Delivery I1): declared, never written.
+    private(set) var pendingBackgroundPrompts: [String: Date] = [:]
+
+    /// Plan S2: when a started, running background agent last stopped.
+    /// STUB (Idle Reconcile Delivery I1): declared, never written.
+    private(set) var lastBackgroundAgentStopAt: Date?
+
     /// `notification_type` values (measured fact D) that RAISE needs-you.
     /// Matches plan section 1.2's raising set exactly, MINUS `idle_prompt`
     /// (Background Agent Attention, N1, decision 1): 14 of the last 3 days'
@@ -503,6 +529,26 @@ nonisolated struct PaneAttentionSignal: Equatable, Sendable {
             return true
         }
         return hasFreshRunningAgent(at: now)
+    }
+
+    /// Idle Reconcile Delivery: whether the MAIN turn alone is open and
+    /// fresh (the first clause of `isWorking(at:)`). STUB (I1): returns
+    /// `isWorking(at:)`, today's combined read.
+    func isMainTurnWorking(at now: Date) -> Bool {
+        isWorking(at: now)
+    }
+
+    /// Idle Reconcile Delivery: whether a background prompt may still be on
+    /// screen (plan S1). STUB (I1): always `false`.
+    var hasPendingBackgroundPrompt: Bool {
+        false
+    }
+
+    /// Idle Reconcile Delivery: whether a started background agent stopped
+    /// within `taskNotificationHold` of `now` with no main prompt since
+    /// (plan S2). STUB (I1): always `false`.
+    func isAwaitingTaskNotification(at now: Date) -> Bool {
+        false
     }
 
     /// The ids of tracked agents running AND fresh at `now` (A26/A27): an
