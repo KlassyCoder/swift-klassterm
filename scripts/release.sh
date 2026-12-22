@@ -20,6 +20,9 @@ Usage:
   scripts/release.sh --build             Build an ad-hoc signed app and package a local DMG.
   scripts/release.sh --skip-notarize     Export a Developer ID-signed app for inspection.
   scripts/release.sh --local             Install and launch a Developer ID-signed Release build.
+
+--release, --build, and --skip-notarize increment CURRENT_PROJECT_VERSION in the
+Xcode project first and leave the change uncommitted. --tag and --local keep it.
   scripts/release.sh --package-only APP  Make a local preview DMG from an existing Release app.
 
 Developer ID modes read local signing defaults from ~/.config/klassterm/release.zsh.
@@ -243,6 +246,22 @@ PY
   rm -rf "$stage"
 )
 
+# CURRENT_PROJECT_VERSION becomes CFBundleVersion through GENERATE_INFOPLIST_FILE.
+# Every target and configuration carries the same value, so rewrite them all.
+# The project doesn't use VERSIONING_SYSTEM = apple-generic, so agvtool has
+# nothing to track. The bump is left uncommitted, as in Flightdeck.
+bump_build_number() {
+  local pbxproj="$PROJECT/project.pbxproj" current next
+  current="$(sed -nE 's/^[[:space:]]*CURRENT_PROJECT_VERSION = ([0-9]+);$/\1/p' "$pbxproj" | sort -u)"
+  [[ "$current" =~ '^[0-9]+$' ]] ||
+    fail "Expected one CURRENT_PROJECT_VERSION value in $pbxproj, found: ${current//$'\n'/ }"
+  next=$(( current + 1 ))
+  sed -i '' -E "s/^([[:space:]]*CURRENT_PROJECT_VERSION = )$current;$/\1$next;/" "$pbxproj"
+  [[ "$(sed -nE 's/^[[:space:]]*CURRENT_PROJECT_VERSION = ([0-9]+);$/\1/p' "$pbxproj" | sort -u)" == "$next" ]] ||
+    fail "Could not bump CURRENT_PROJECT_VERSION in $pbxproj."
+  print -r -- "Build number: $current -> $next"
+}
+
 publish_dmg() {
   local destination="$RELEASE_DIR/${DMG_PATH:t}"
   [[ ! -d "$destination" ]] || fail "Expected a DMG file path at $destination."
@@ -329,6 +348,12 @@ fi
 if (( PACKAGE_DMG )); then
   mkdir -p "$RELEASE_DIR"
 fi
+
+# Give every archive a unique build number. --local builds for this Mac only
+# and leaves the tree clean. --tag builds the number committed at the tag.
+case "$MODE" in
+  --release|--build|--skip-notarize) bump_build_number ;;
+esac
 
 if [[ "$MODE" == --build ]]; then
   derived_data="$REPO_ROOT/build/ReleaseDerivedData"

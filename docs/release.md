@@ -27,11 +27,13 @@ Enter the app-specific password at the secure prompt. The script checks the file
 
 Run `scripts/release.sh` to archive the Release scheme using the pinned packages and export a Developer ID-signed app. The script verifies the Release bundle identifier, Hardened Runtime, entitlements, icon, and dependency notices. It notarizes and staples the app, checks Gatekeeper acceptance, then builds, signs, notarizes, and staples the DMG.
 
+Before archiving, the script increments `CURRENT_PROJECT_VERSION` in the Xcode project, so every archive gets a new build number. It leaves that change uncommitted; commit it with the release. `--build` and `--skip-notarize` increment it too. `--tag` and `--local` keep the current number.
+
 The finished DMG goes to `build/Release/KlassTerm-<version>-<build>.dmg`. The version and build number come from the exported app. The run directory under `build/ReleaseRecords/` holds the SHA-256 checksum and notarization responses. If a notarization request is interrupted, check the saved response and `notarytool history` before resubmitting.
 
 ## Build the beta
 
-Set the version and build number in the Xcode project and commit them before tagging. Check out the reviewed tag in a clean checkout, then run:
+A tagged build uses the build number committed at the tag and does not increment it. Set the version, increment the build number past the last release, and commit both before tagging. Check out the reviewed tag in a clean checkout, then run:
 
 ```sh
 scripts/release.sh --tag v1.0.0-beta.1
