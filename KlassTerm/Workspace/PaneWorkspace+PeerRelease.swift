@@ -509,10 +509,19 @@ extension PaneWorkspace {
             Log.attention.notice("peer release: resume dropped: pane=\(paneUUID, privacy: .public) reason=humanInput")
             return
         }
-        guard !codexPeerQueueIsQuitting else { return }
+        guard !codexPeerQueueIsQuitting else {
+            Log.attention.notice("peer release: resume kept: pane=\(paneUUID, privacy: .public) reason=quitting")
+            return
+        }
         let now = automaticWakeNow(record.wakeReason)
-        if record.origin == .autoDeliver, !withheldResumeIsAuthorized(record, paneID: paneID, at: now) { return }
-        if case .scheduledPrompt = record.wakeReason, autoDeliverQuietTimeRemaining(for: session, at: now) != nil { return }
+        if record.origin == .autoDeliver, !withheldResumeIsAuthorized(record, paneID: paneID, at: now) {
+            Log.attention.notice("peer release: resume kept: pane=\(paneUUID, privacy: .public) reason=authority")
+            return
+        }
+        if case .scheduledPrompt = record.wakeReason, autoDeliverQuietTimeRemaining(for: session, at: now) != nil {
+            Log.attention.notice("peer release: resume kept: pane=\(paneUUID, privacy: .public) reason=quietPeriod")
+            return
+        }
         let gate = PeerReleaseGate.evaluate(
             state: session.state,
             attention: session.releaseAttention(at: now),
@@ -523,7 +532,12 @@ extension PaneWorkspace {
             nudgePending: false,
             unsentNudge: false
         )
-        guard case .open = gate else { return }
+        guard case .open = gate else {
+            if case .closed(let block) = gate {
+                Log.attention.notice("peer release: resume kept: pane=\(paneUUID, privacy: .public) gate=\(String(describing: block), privacy: .public)")
+            }
+            return
+        }
         session.sendProgrammatically([0x0d][...])
         unsentNudgeSetAt[paneID] = nil
         nudgePendingSince[paneID] = PeerGenerationStamp(generation: session.generation, at: now)
@@ -531,17 +545,25 @@ extension PaneWorkspace {
         Log.attention.notice("peer release: withheld return resumed: pane=\(paneUUID, privacy: .public)")
     }
 
-    /// The automatic-origin authority for a resume. `wakeIsAuthorized` needs
+    /// The automatic-origin authority for a resume. The nudge is already in
+    /// the composer, written under an authorized wake, so the resume only
+    /// asks whether the human has since revoked it. `wakeIsAuthorized` needs
     /// a still-`queued` message, but a task-notification turn's own
-    /// `UserPromptSubmit` answer can offer that message before the resume
-    /// runs, so for a peer wake an `offered` message with the toggle still on
-    /// also counts. A dismissed or expired message, or the toggle off, does
-    /// not.
+    /// `UserPromptSubmit` answer offers that message and its `Stop` confirms
+    /// it `delivered` before the resume runs. So for a peer wake the toggle
+    /// must still be on and a recent peer message for the pane must still
+    /// exist in a live or delivered state. A dismissed or expired message,
+    /// or the toggle off, refuses.
     private func withheldResumeIsAuthorized(_ record: PeerWithheldReturn, paneID: PaneID, at now: Date) -> Bool {
         if messages.wakeIsAuthorized(record.wakeReason, paneID: paneID, at: now) { return true }
         guard case .peerMessages = record.wakeReason, messages.autoDeliverMayNudge(paneID: paneID) else { return false }
         return messages.records.values.contains {
-            $0.origin == .peer && $0.recipientPaneID == paneID && $0.state == .offered
+            guard $0.origin == .peer, $0.recipientPaneID == paneID,
+                  now.timeIntervalSince($0.createdAt) <= PeerMessageLimits.queuedExpiry else { return false }
+            switch $0.state {
+            case .queued, .offered, .delivered, .deliveredToSubagent: return true
+            default: return false
+            }
         }
     }
 
