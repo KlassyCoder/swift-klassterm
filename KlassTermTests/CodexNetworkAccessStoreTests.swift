@@ -255,8 +255,10 @@ struct CodexNetworkAccessStoreTests {
     /// `followedDefault` for an explicit pane (or omits it for a Default
     /// one), or reads the pane cell from another pane. Each arm also proves
     /// both raw cells through the plain reads. The resolveLaunch assertion
-    /// alone is green against the I1 stub on the three pane-Off arms (the
-    /// stub returns `(.off, false)`); the read assertions keep each arm red.
+    /// is red against the I1 stub in every arm: the stub returns
+    /// `(.codexSettings, followedDefault: false)`, which no explicit pane
+    /// produces and no Default pane produces either (a Default pane always
+    /// reports `followedDefault == true`). The read assertions are red too.
     @Test(arguments: CodexNetworkAccessStoreTests.launchPairs)
     func resolveLaunchFollowsTheGlobalOnlyForDefaultPanes(pair: LaunchPair) async throws {
         let f = try await F.makeDatabase()
