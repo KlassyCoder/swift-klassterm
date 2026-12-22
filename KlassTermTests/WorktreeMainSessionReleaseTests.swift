@@ -517,9 +517,12 @@ struct WorktreeMainSessionReleaseTests {
     ///
     /// Green on base by design. Production edit that makes this fail: move
     /// the off-main clearer's `unsentNudgeSetAt` clear out of its
-    /// classification check, so any off-main Claude `UserPromptSubmit`
-    /// clears it (all four arms read nil); keep it inside the check but
-    /// drop `agent_id` from the condition (arm `agentNudge` only).
+    /// classification check but keep the `agent_id` guard (arms `human`,
+    /// `taskNotification` and `noPrompt` read nil; `agentNudge` stays
+    /// green); move it outside the `agent_id` guard as well, so any
+    /// off-main Claude `UserPromptSubmit` clears it (all four arms read
+    /// nil); keep it inside the check but drop `agent_id` from the
+    /// condition (arm `agentNudge` only).
     @Test(arguments: ["human", "taskNotification", "noPrompt", "agentNudge"])
     func w24UnsentArmedOffMainSubmitsThatAreNotNudgesKeepTheUnsentMark(_ arm: String) async throws {
         let h = try await Harness.make()
