@@ -49,12 +49,14 @@ struct SettingsTabTests {
     /// P27, round-trip half, over every case the enum declares: catches a
     /// case added to `SettingsTab` that the parser does not recognise (the
     /// literal table above would not know about it). Usage Threshold
-    /// Preferences (R45) adds the sixth tab, Usage. Production edit that
-    /// makes this fail: a hand-written `switch` over strings that omits a
-    /// case, or any constant result; drop or add a tab without updating
-    /// this count.
+    /// Preferences (R45) adds the sixth tab, Usage; Codex Network Access
+    /// (N65, D10) adds the seventh, Codex, so this count is red until
+    /// `SettingsTab.codex` exists (I5). Production edit that makes this
+    /// fail: a hand-written `switch` over strings that omits a case, or any
+    /// constant result; drop or add a tab without updating this count
+    /// (including leaving `codex` out).
     @Test func everyDeclaredCaseRoundTrips() {
-        #expect(SettingsTab.allCases.count == 6, "premise: five Project Settings Modal tabs plus Usage")
+        #expect(SettingsTab.allCases.count == 7, "premise: five Project Settings Modal tabs plus Usage and Codex")
         for tab in SettingsTab.allCases {
             #expect(SettingsTab(storedValue: tab.rawValue) == tab, "round trip for \(tab.rawValue)")
         }
@@ -101,19 +103,20 @@ struct SettingsTabTests {
         #expect(SettingsTab(storedValue: stored) == .environment)
     }
 
-    /// Declared characterization (green before implementation by design):
-    /// the persisted format. The raw values and the key are what a user's
+    /// The persisted format. The raw values and the key are what a user's
     /// `UserDefaults` already holds after one launch; renaming a case or
     /// the key silently drops every user back to the fallback tab. This
     /// pins the declaration, not the parser. Usage Threshold Preferences
-    /// (R45) appends "usage" after "messaging", so no existing raw value or
-    /// position changes. Production edit that makes this fail: rename or
-    /// reorder a case (inserting `usage` anywhere but last), or change
+    /// (R45) appended "usage" after "messaging"; Codex Network Access (N65,
+    /// D10) appends "codex" after "usage", so no existing raw value or
+    /// position changes. Red by design until `SettingsTab.codex` exists
+    /// (I5). Production edit that makes this fail: rename or reorder a case
+    /// (inserting `codex` anywhere but last), leave `codex` out, or change
     /// `storageKey`.
     @Test func thePersistedFormatIsTheDeclaredRawValuesAndKey() {
         #expect(
             SettingsTab.allCases.map(\.rawValue)
-                == ["environment", "displayProfiles", "aiProviders", "mcpServers", "messaging", "usage"]
+                == ["environment", "displayProfiles", "aiProviders", "mcpServers", "messaging", "usage", "codex"]
         )
         #expect(SettingsTab.storageKey == "settings.selectedTab")
     }

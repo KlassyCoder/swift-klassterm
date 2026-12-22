@@ -478,6 +478,15 @@ final class PaneSession: ChildProcessPortDelegate, Identifiable {
     /// an unwired directly constructed session uses Claude's default.
     var onNeedsClaudeAutoCompactionWindowTokens: (() throws -> Int64?)?
 
+    /// Read live before each Codex launch. A failed read refuses the spawn;
+    /// an unwired directly constructed session uses Codex's own settings and
+    /// records no launch.
+    var onNeedsCodexNetworkAccess: (() throws -> CodexNetworkAccessLaunch)?
+
+    /// The network access the current Codex child started with, recorded
+    /// when a spawn starts, at the same point as `codexSessionIndexPath`.
+    private(set) var launchedCodexNetworkAccess: CodexNetworkAccessLaunch?
+
     /// The wall-clock time of this session's most recent SUCCESSFUL spawn
     /// (`.started` from the port) - `handleTermination`'s anchor for the
     /// resume-failure classification window. `nil` before the first spawn
@@ -1694,6 +1703,27 @@ final class PaneSession: ChildProcessPortDelegate, Identifiable {
             }
         }
 
+        // Network access is read after compaction (so a compaction refusal
+        // keeps its own text) and before the fresh clear and the mint. A
+        // throw refuses the launch; an unwired callback records no launch.
+        // The pair shares the compaction segment's single `--no-daemon`.
+        var codexNetworkAccessArguments: [String] = []
+        var attemptedCodexNetworkAccess: CodexNetworkAccessLaunch?
+        if cli == .codex, let readNetworkAccess = onNeedsCodexNetworkAccess {
+            do {
+                let launch = try readNetworkAccess()
+                attemptedCodexNetworkAccess = launch
+                codexNetworkAccessArguments = CodexNetworkAccessPolicy.arguments(
+                    mode: launch.mode,
+                    isolationAlreadyPresent: codexAutoCompactionArguments.contains("--no-daemon")
+                )
+            } catch {
+                wantsFreshSession = false
+                state = .preflightFailed(reason: CodexNetworkAccessPolicy.spawnRefusalReason(for: error))
+                return
+            }
+        }
+
         // Same ordering as Codex: read before the fresh clear and the mint.
         // An unwired callback means no override; a throw refuses the launch.
         var claudeAutoCompactionArguments: [String] = []
@@ -2016,10 +2046,11 @@ final class PaneSession: ChildProcessPortDelegate, Identifiable {
             // config file (M1). `klassterm` is reserved as a user server name
             // (`MCPServerValidation.reservedServerName`), so the two never
             // collide. The optional Codex isolation/compaction segment follows
-            // messaging, so every `-c` pair still precedes `resume` (F12). The Claude
+            // messaging and the Codex network access pair follows that, sharing its
+            // single `--no-daemon`, so every `-c` pair still precedes `resume` (F12). The Claude
             // `--autocompact <n>` pair follows the last `--mcp-config <path>` and
             // starts with `--`, so M1 holds.
-            arguments: hookArguments + mcpServerArguments + messagingArguments + codexAutoCompactionArguments + claudeAutoCompactionArguments + plan.arguments,
+            arguments: hookArguments + mcpServerArguments + messagingArguments + codexAutoCompactionArguments + codexNetworkAccessArguments + claudeAutoCompactionArguments + plan.arguments,
             environment: environment,
             workingDirectory: identity.folderPath,
             initialWindowSize: currentWindowSize()
@@ -2045,6 +2076,7 @@ final class PaneSession: ChildProcessPortDelegate, Identifiable {
             state = .running
             if cli == .codex {
                 codexSessionIndexPath = attemptedCodexSessionIndexPath
+                launchedCodexNetworkAccess = attemptedCodexNetworkAccess
                 // ChildEnvironment produces NAME=value entries. Split only
                 // at the first equals; later equals and trailing data are
                 // part of the value, including credentials. Queue does not

@@ -53,6 +53,10 @@ final class PaneWorkspace {
     let codexAutoCompactionStore: any CodexAutoCompactionStore
     /// Per-pane settings, read live for each Claude spawn.
     let claudeAutoCompactionStore: any ClaudeAutoCompactionStore
+    /// Per-pane Codex network access, read live for each Codex spawn.
+    let codexNetworkAccessStore: any CodexNetworkAccessStore
+    /// The app-wide default Codex panes set to Default follow.
+    let codexNetworkAccessSettings: CodexNetworkAccessSettings
     @ObservationIgnored let sessionMCPRestartPreference: SessionMCPRestartPreference?
 
     /// P4: the worktree lifecycle's teardown-record store - `WorktreesSheet`'s
@@ -744,6 +748,7 @@ final class PaneWorkspace {
         codexPeerQueueTerminationScope: ProcessRunner.TerminationScope = ProcessRunner.TerminationScope(),
         codexAutoCompactionStore: (any CodexAutoCompactionStore)? = nil,
         claudeAutoCompactionStore: (any ClaudeAutoCompactionStore)? = nil,
+        codexNetworkAccessStore: (any CodexNetworkAccessStore)? = nil,
         sessionMCPRestartPreference: SessionMCPRestartPreference? = nil,
         // Usage Threshold Preferences: `nil` means a store over
         // `UserDefaults.standard` outside the test host and a memory-only
@@ -844,6 +849,29 @@ final class PaneWorkspace {
                 isReadOnly: database.isReadOnly
             )
         }
+        // Same three-way selection as the compaction stores above.
+        let resolvedCodexNetworkAccessStore: any CodexNetworkAccessStore
+        if let codexNetworkAccessStore {
+            resolvedCodexNetworkAccessStore = codexNetworkAccessStore
+        } else if workstreamStore != nil {
+            resolvedCodexNetworkAccessStore = InMemoryCodexNetworkAccessStore()
+        } else {
+            resolvedCodexNetworkAccessStore = GRDBCodexNetworkAccessStore(
+                queue: database.queue,
+                isReadOnly: database.isReadOnly
+            )
+        }
+        self.codexNetworkAccessStore = resolvedCodexNetworkAccessStore
+        // Row N34a: read-only is evaluated live, because the registry can
+        // fail closed after construction (`loadPersistedState`). `self`
+        // cannot be captured before every stored property is set, so the
+        // closure captures the database local and the already-assigned
+        // registry reference instead.
+        let settingsWorkstreams = self.workstreams
+        self.codexNetworkAccessSettings = CodexNetworkAccessSettings(
+            store: resolvedCodexNetworkAccessStore,
+            isReadOnly: { database.isReadOnly || settingsWorkstreams.isReadOnly }
+        )
         // Pane Actions slice 4, row V26: `nil` means the real Keychain
         // outside the test host, so no test - which never passes a
         // `secureValueStore` override on this path - ever touches it.
@@ -1160,6 +1188,20 @@ final class PaneWorkspace {
 
     private var spawnPermitted: Bool {
         spawnPermittedOverride ?? !AppRuntimeConfig.isRunningUnderTestHost
+    }
+
+    /// Running Codex panes that followed the global default at launch and
+    /// whose launched value differs from the current default (D4, D11). Reads
+    /// only in-memory session fields; an invalid current default counts every
+    /// such pane. An unreadable default counts none.
+    func codexPanesUsingPreviousNetworkDefault() -> Int {
+        guard !codexNetworkAccessSettings.storedDefaultIsUnreadable else { return 0 }
+        let current = codexNetworkAccessSettings.currentDefault
+        return panes.filter { session in
+            guard session.cli == .codex, session.state == .running,
+                  let launched = session.launchedCodexNetworkAccess else { return false }
+            return launched.followedDefault && launched.mode != current
+        }.count
     }
 
     // MARK: - Bootstrap
@@ -1578,6 +1620,22 @@ final class PaneWorkspace {
         session.onNeedsCodexAutoCompactionTokenLimit = { [weak self, paneID = session.id] in
             guard let self else { throw CodexAutoCompactionError.persistenceFailed }
             return try self.codexAutoCompactionStore.readOverride(paneID: paneID)
+        }
+        // An invalid cell on a superseded (read-only) database cannot be
+        // repaired by any editor, so each cell maps to its own read-only
+        // refusal naming the newer build: the pane cell to `.readOnly`, the
+        // global to `.readOnlyInvalidDefault` (D8).
+        session.onNeedsCodexNetworkAccess = { [weak self, paneID = session.id] in
+            guard let self else { throw CodexNetworkAccessError.persistenceFailed }
+            do {
+                return try self.codexNetworkAccessStore.resolveLaunch(paneID: paneID)
+            } catch let error as CodexNetworkAccessError
+                where self.database.isReadOnly && error == .invalidStoredValue {
+                throw CodexNetworkAccessError.readOnly
+            } catch let error as CodexNetworkAccessError
+                where self.database.isReadOnly && error == .invalidDefaultValue {
+                throw CodexNetworkAccessError.readOnlyInvalidDefault
+            }
         }
         session.onNeedsClaudeAutoCompactionWindowTokens = { [weak self, paneID = session.id] in
             guard let self else { throw ClaudeAutoCompactionError.persistenceFailed }
