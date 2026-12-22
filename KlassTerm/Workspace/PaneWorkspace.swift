@@ -1597,6 +1597,19 @@ final class PaneWorkspace {
             guard let self else { throw CodexAutoCompactionError.persistenceFailed }
             return try self.codexAutoCompactionStore.readOverride(paneID: paneID)
         }
+        // An invalid cell on a superseded (read-only) database cannot be
+        // repaired by any editor, so it maps to the refusal naming the newer
+        // build (D8).
+        session.onNeedsCodexNetworkAccess = { [weak self, paneID = session.id] in
+            guard let self else { throw CodexNetworkAccessError.persistenceFailed }
+            do {
+                return try self.codexNetworkAccessStore.resolveLaunch(paneID: paneID)
+            } catch let error as CodexNetworkAccessError
+                where self.database.isReadOnly
+                    && (error == .invalidStoredValue || error == .invalidDefaultValue) {
+                throw CodexNetworkAccessError.readOnly
+            }
+        }
         session.onNeedsClaudeAutoCompactionWindowTokens = { [weak self, paneID = session.id] in
             guard let self else { throw ClaudeAutoCompactionError.persistenceFailed }
             return try self.claudeAutoCompactionStore.readOverride(paneID: paneID)
