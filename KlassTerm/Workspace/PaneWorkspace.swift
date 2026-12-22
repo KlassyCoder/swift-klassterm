@@ -480,9 +480,8 @@ final class PaneWorkspace {
     }
     var codexPeerQueueFlights: [PaneID: CodexPeerQueueFlight] = [:]
 
-    /// Codex New Thread Adoption, test-first stub (increment I0): the stamp
-    /// and thread of the last native nudge that settled `.queued` while its
-    /// own stamp was still the pane's. Declared only; nothing records one yet.
+    /// Codex New Thread Adoption: the stamp and thread of the last native
+    /// nudge that settled `.queued` while its own stamp was still the pane's.
     struct CodexQueuedNudge: Equatable {
         let stamp: PeerGenerationStamp
         let threadID: UUID

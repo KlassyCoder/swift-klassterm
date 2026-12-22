@@ -742,13 +742,21 @@ extension PaneWorkspace {
         }
     }
 
-    /// Codex New Thread Adoption, test-first stub (increment I0): called by
-    /// the session after a Codex conversation adoption persisted. The stub
-    /// only drops the pane's queued-nudge record; it clears no stamp and
-    /// schedules nothing, so every `CodexPeerConversationChangeTests` row
-    /// that needs the workspace's reaction stays red.
+    /// Called by the session after a Codex conversation adoption persisted.
+    /// A native nudge that settled `.queued` to the abandoned thread leaves a
+    /// pending stamp nothing will ever answer; it is cleared here, and only
+    /// when the stamp is the one recorded for that thread, so a human
+    /// "Deliver now" stamp survives. Waiting work is then re-checked, which
+    /// records a recheck instead if a queue child is still running.
     func codexConversationDidChange(paneID: PaneID, from previousThreadID: UUID) {
+        if let record = self.codexQueuedNudges[paneID],
+           record.threadID == previousThreadID,
+           nudgePendingSince[paneID] == record.stamp {
+            nudgePendingSince[paneID] = nil
+        }
         self.codexQueuedNudges[paneID] = nil
+        Log.attention.notice("peer auto-deliver: codex conversation changed pane=\(paneID, privacy: .public); rechecking waiting work")
+        scheduleAutoDeliverIfNeeded(paneID: paneID)
     }
 
     /// Codex New Thread Adoption, Amendment 1 D7, test-first stub (increment
@@ -822,20 +830,32 @@ extension PaneWorkspace {
         if case .queued = outcome { queued = true }
         else { queued = false }
 
-        if !queued, let stamp = flight.pendingStamp,
-           case .terminal(let session)? = runtime(id: paneID),
+        // A flight whose thread is no longer the pane's conversation (an
+        // adoption landed while the child ran) can never be answered, so its
+        // stamp is cleared even on `.queued`.
+        let liveSession: PaneSession?
+        if case .terminal(let session)? = runtime(id: paneID) { liveSession = session } else { liveSession = nil }
+        let threadIsCurrent = liveSession?.claudeSessionID == flight.request.threadID
+
+        if (!queued || !threadIsCurrent), let stamp = flight.pendingStamp,
+           let session = liveSession,
            session.generation == flight.request.generation,
            nudgePendingSince[paneID] == stamp {
             nudgePendingSince[paneID] = nil
+        }
+        if queued, threadIsCurrent, let stamp = flight.pendingStamp,
+           nudgePendingSince[paneID] == stamp {
+            self.codexQueuedNudges[paneID] = CodexQueuedNudge(stamp: stamp, threadID: flight.request.threadID)
         }
 
         // Only a real trigger received during the owned span can request a
         // recheck. Same-generation failure/cancellation is uncertain and
         // must wait for a later external event, rather than retrying here.
-        // A different generation can proceed once the old child settles.
-        guard flight.recheckRequested, !codexPeerQueueIsQuitting,
-              case .terminal(let session)? = runtime(id: paneID),
-              queued || session.generation != flight.request.generation else { return }
+        // A different generation can proceed once the old child settles, and
+        // so can a changed thread: the change itself is the trigger.
+        guard !codexPeerQueueIsQuitting, let session = liveSession,
+              (flight.recheckRequested && (queued || session.generation != flight.request.generation))
+                || !threadIsCurrent else { return }
         // Re-enter the ordinary scheduler with no captured request or gate
         // values. It checks fresh waiting work and durable conditions; its
         // continuation checks the full gate, including any pending stamp.
