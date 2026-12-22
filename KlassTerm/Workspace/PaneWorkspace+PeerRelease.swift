@@ -307,6 +307,11 @@ extension PaneWorkspace {
             return
         }
         guard case .terminal(let session)? = runtime(id: paneID) else { return }
+        // D7: a main-session hook from the held thread is the structured
+        // evidence the nudge reached the TUI, so it lifts the hold.
+        if let hold = self.codexQueuedNudges[paneID], hold.threadID == event.sessionID {
+            self.codexQueuedNudges[paneID] = nil
+        }
         let generation = session.generation
         var state = self.peerTurnState[paneID]
         if state?.generation != generation {
@@ -693,6 +698,15 @@ extension PaneWorkspace {
         case .codex:
             guard !codexPeerQueueIsQuitting, codexPeerQueueFlights[paneID] == nil,
                   let liveRequest = session.codexPeerQueueRequest() else { return }
+            // D7: one unconsumed nudge per thread between pieces of hook
+            // evidence from it. Logged once per hold, ids only.
+            if let hold = codexPickupHold(paneID: paneID) {
+                if !hold.refusalLogged {
+                    self.codexQueuedNudges[paneID]?.refusalLogged = true
+                    Log.attention.notice("peer auto-deliver: held pane=\(paneID.rawValue.uuidString, privacy: .public) generation=\(hold.stamp.generation, privacy: .public) thread=\(hold.threadID, privacy: .public); waiting for a hook from that conversation")
+                }
+                return
+            }
             let request = CodexPeerQueueRequest(paneID: liveRequest.paneID, generation: liveRequest.generation,
                 threadID: liveRequest.threadID, context: liveRequest.context, wakeReason: scheduled.wakeReason)
             let flightID = UUID()
@@ -760,6 +774,73 @@ extension PaneWorkspace {
         }
     }
 
+    /// Called by the session after a Codex conversation adoption persisted.
+    /// A native nudge that settled `.queued` to the abandoned thread leaves a
+    /// pending stamp nothing will ever answer; it is cleared here, and only
+    /// when the stamp is the one recorded for that thread, so a human
+    /// "Deliver now" stamp survives. Waiting work is then re-checked, which
+    /// records a recheck instead if a queue child is still running.
+    func codexConversationDidChange(paneID: PaneID, from previousThreadID: UUID) {
+        if let record = self.codexQueuedNudges[paneID],
+           record.threadID == previousThreadID,
+           nudgePendingSince[paneID] == record.stamp {
+            nudgePendingSince[paneID] = nil
+        }
+        self.codexQueuedNudges[paneID] = nil
+        Log.attention.notice("peer auto-deliver: codex conversation changed pane=\(paneID.rawValue.uuidString, privacy: .public); rechecking waiting work")
+        scheduleAutoDeliverIfNeeded(paneID: paneID)
+    }
+
+    /// The record for `paneID` when it still describes a live hold: the
+    /// session is Codex, in the record's generation, on the record's thread.
+    /// Read-only; `codexPickupHold` is the variant that drops a stale record.
+    private func liveCodexQueuedNudge(paneID: PaneID) -> CodexQueuedNudge? {
+        guard let record = self.codexQueuedNudges[paneID],
+              case .terminal(let session)? = runtime(id: paneID),
+              session.cli == .codex,
+              record.stamp.generation == session.generation,
+              record.threadID == session.claudeSessionID else { return nil }
+        return record
+    }
+
+    /// Amendment 1 D7: the pane's pickup hold. Time never lifts it; a
+    /// main-session hook from its thread, an adoption, or a new generation
+    /// does. A record that no longer matches is removed and reads as absent.
+    func codexPickupHold(paneID: PaneID) -> CodexQueuedNudge? {
+        if let record = liveCodexQueuedNudge(paneID: paneID) { return record }
+        self.codexQueuedNudges[paneID] = nil
+        return nil
+    }
+
+    /// The rail reads the D8 notice from the clock, which Observation cannot
+    /// see, so a hold becoming overdue would never redraw it. One sleep to the
+    /// end of the nudge window, then a write to the record, which makes
+    /// Observation notify the rail's read of `codexQueuedNudges`. The write is
+    /// a notification poke; the rail does not read `noticeDue`. Only the same,
+    /// still live record is touched: a lifted, replaced or stale one is left
+    /// alone.
+    private func scheduleCodexPickupNoticeRedraw(paneID: PaneID, stamp: PeerGenerationStamp, threadID: UUID, now: Date) {
+        let remaining = max(0, PeerMessageLimits.nudgePendingWindow - now.timeIntervalSince(stamp.at))
+        let sleep = promptScheduleSleepForTesting
+        Task { [weak self] in
+            do { try await sleep(PromptScheduleSleepRequest(paneID: paneID, timerID: UUID(), purpose: .wake, duration: .seconds(remaining))) }
+            catch { return }
+            guard let self,
+                  let record = self.liveCodexQueuedNudge(paneID: paneID),
+                  record.stamp == stamp, record.threadID == threadID else { return }
+            self.codexQueuedNudges[paneID]?.noticeDue = true
+        }
+    }
+
+    /// Amendment 1 D8: the rail's reason while a hold has stood for at least
+    /// the nudge-pending window and the pane has waiting messages.
+    func codexPickupNotice(paneID: PaneID, at now: Date) -> String? {
+        guard let record = liveCodexQueuedNudge(paneID: paneID),
+              now.timeIntervalSince(record.stamp.at) >= PeerMessageLimits.nudgePendingWindow,
+              (messages.waitingCounts(for: [paneID])[paneID] ?? 0) > 0 else { return nil }
+        return PeerMessageText.codexPickupUnconfirmed
+    }
+
     /// Retirement cancels the leaf Task but retains ownership until it settles.
     func cancelCodexPeerQueue(paneID: PaneID) {
         codexPeerQueueFlights[paneID]?.task.cancel()
@@ -775,6 +856,11 @@ extension PaneWorkspace {
               let current = session.codexPeerQueueRequest(),
               current.paneID == request.paneID, current.generation == request.generation,
               current.threadID == request.threadID, current.context == request.context else {
+            finishCodexPeerQueue(paneID: paneID, flightID: flightID, outcome: .cancelled)
+            return
+        }
+        // A hold that appeared during the hop refuses the dispatch too.
+        guard codexPickupHold(paneID: paneID) == nil else {
             finishCodexPeerQueue(paneID: paneID, flightID: flightID, outcome: .cancelled)
             return
         }
@@ -817,20 +903,34 @@ extension PaneWorkspace {
         if case .queued = outcome { queued = true }
         else { queued = false }
 
-        if !queued, let stamp = flight.pendingStamp,
-           case .terminal(let session)? = runtime(id: paneID),
+        // A flight whose thread is no longer the pane's conversation (an
+        // adoption landed while the child ran) can never be answered, so its
+        // stamp is cleared even on `.queued`.
+        let liveSession: PaneSession?
+        if case .terminal(let session)? = runtime(id: paneID) { liveSession = session } else { liveSession = nil }
+        let threadIsCurrent = liveSession?.claudeSessionID == flight.request.threadID
+
+        if (!queued || !threadIsCurrent), let stamp = flight.pendingStamp,
+           let session = liveSession,
            session.generation == flight.request.generation,
            nudgePendingSince[paneID] == stamp {
             nudgePendingSince[paneID] = nil
+        }
+        if queued, threadIsCurrent, let stamp = flight.pendingStamp,
+           nudgePendingSince[paneID] == stamp {
+            self.codexQueuedNudges[paneID] = CodexQueuedNudge(stamp: stamp, threadID: flight.request.threadID)
+            scheduleCodexPickupNoticeRedraw(paneID: paneID, stamp: stamp, threadID: flight.request.threadID,
+                                            now: automaticWakeNow(flight.request.wakeReason))
         }
 
         // Only a real trigger received during the owned span can request a
         // recheck. Same-generation failure/cancellation is uncertain and
         // must wait for a later external event, rather than retrying here.
-        // A different generation can proceed once the old child settles.
-        guard flight.recheckRequested, !codexPeerQueueIsQuitting,
-              case .terminal(let session)? = runtime(id: paneID),
-              queued || session.generation != flight.request.generation else { return }
+        // A different generation can proceed once the old child settles, and
+        // so can a changed thread: the change itself is the trigger.
+        guard !codexPeerQueueIsQuitting, let session = liveSession,
+              (flight.recheckRequested && (queued || session.generation != flight.request.generation))
+                || !threadIsCurrent else { return }
         // Re-enter the ordinary scheduler with no captured request or gate
         // values. It checks fresh waiting work and durable conditions; its
         // continuation checks the full gate, including any pending stamp.

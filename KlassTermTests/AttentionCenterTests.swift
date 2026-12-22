@@ -645,40 +645,86 @@ struct AttentionCenterTests {
         #expect(persisted == [discovered])
     }
 
-    /// **Row AT10.** A second `SessionStart` carrying a DIFFERENT id is a
-    /// real fault for Codex, not the tolerated Claude Code
-    /// worktree-sub-session case that `noteUnfamiliarSessionID` logs at
-    /// `.notice` and applies: F10 measured that a Codex resume PRESERVES
-    /// the id and appends to the same transcript, so a disagreement means
-    /// Codex resumed something else. Overwriting would repoint the pane's
-    /// stored id at a conversation the user never asked for, and the
-    /// original would be unreachable.
+    /// A running Codex pane launched to RESUME `stored` (the plan is
+    /// `codex resume <stored>`), on `folderPath`. Premises halt.
+    private func makeResumeLaunchedCodexSession(stored: UUID, folderPath: String) throws -> PaneSession {
+        let fake = FakeChildProcessPort()
+        fake.startOutcomes = [.started(generation: 1, pid: 1, childFileDescriptor: 5)]
+        let session = PaneSession(
+            identity: PaneIdentity(folderPath: folderPath),
+            port: fake,
+            spawnPermitted: true,
+            claudeSessionID: stored,
+            cli: .codex,
+            locator: Self.succeedingLocator()
+        )
+        let container = NSView(frame: NSRect(x: 0, y: 0, width: 400, height: 300))
+        session.attach(to: container)
+        session.containerDidLayout(size: container.bounds.size)
+        try #require(session.state == .running, "premise: the pane spawned; got \(session.state)")
+        try #require(session.claudeSessionID == stored, "premise: the pane holds its launch id")
+        let launch = try #require(fake.startedRequests.last, "premise: one spawn request")
+        try #require(Array(launch.arguments.suffix(2)) == ["resume", stored.uuidString], "premise: the launch resumes the stored id")
+        return session
+    }
+
+    /// **Row AT10, corrected 2026-12-21 (Codex New Thread Adoption row
+    /// CA5r, safety property SP3).** F10 still holds for a resume KlassTerm
+    /// launches: `codex resume A` keeps A. So when a resume-launched pane's
+    /// FIRST routed hook is a main-session `SessionStart source:resume`
+    /// naming B, Codex reported a conversation KlassTerm did not ask for,
+    /// and the stored id must not be overwritten or persisted.
     ///
-    /// The `source: "resume"` on the second payload is the measured value
-    /// for exactly this path, so the fixture is the real scenario rather
-    /// than a synthetic second startup.
+    /// **Why the events now carry a real `cwd`.** The previous version
+    /// routed events with no `cwd`, which are never the main session, so it
+    /// stayed green with every adoption rule deleted. Every event here
+    /// carries the pane folder's canonical path, with a premise that the
+    /// production main-session predicate accepts it.
     ///
-    /// Production edit that makes this fail: assign `claudeSessionID`
-    /// unconditionally in `noteDiscoveredSessionID` rather than only on
-    /// first sight.
+    /// Paired positive (row CA12r): an identical pane whose first hook
+    /// names its own stored id A (confirming the generation) then adopts the
+    /// same `resume` B. Only the confirmation differs.
+    ///
+    /// Production edit that makes this fail: drop the
+    /// `storedIDConfirmedThisGeneration` check from the `resume` branch of
+    /// `CodexConversationAdoption.decide`, or set the flag without seeing
+    /// the stored id; assign `claudeSessionID` unconditionally in
+    /// `noteDiscoveredSessionID`. The control fails if `route` never calls
+    /// `applyCodexConversationAdoption`.
     @Test func aDisagreeingSessionIDOnResumeIsIgnoredRatherThanWrittenOverTheStoredOne() throws {
-        let session = try makeRunningCodexSession()
+        let stored = try #require(UUID(uuidString: Self.codexSessionA))
+        let other = try #require(UUID(uuidString: Self.codexSessionB))
+        let folder = TestScratch.root.path
+        let cwd = try CanonicalPathGuard.canonical(folder)
+        let resumeOther = HookEvent(hookEventName: "SessionStart", sessionID: other, cwd: cwd, source: "resume")
+        try #require(
+            MainSessionPredicate.isMainSession(resumeOther, paneFolder: folder, isContained: { candidate, ancestor in CanonicalPathGuard.contains(ancestor, candidate) }),
+            "premise: the resume event is the main session, so only the adoption rule can refuse it"
+        )
+
+        let session = try makeResumeLaunchedCodexSession(stored: stored, folderPath: folder)
         var persisted: [UUID] = []
         session.onSessionIDMinted = { _, sessionID in persisted.append(sessionID) }
         let center = makeCenter(resolving: session)
         let token = SpawnToken.mint()
         _ = center.register(token: token, paneID: session.id)
-        let first = try #require(UUID(uuidString: Self.codexSessionA))
-        let other = try #require(UUID(uuidString: Self.codexSessionB))
 
-        center.route(token: token, event: HookEvent(hookEventName: "SessionStart", sessionID: first, source: "startup"))
-        try #require(session.claudeSessionID == first, "premise: the first id was learned, so what follows is about the SECOND one")
-        try #require(persisted == [first], "premise: the first id was persisted once")
+        center.route(token: token, event: resumeOther)
 
-        center.route(token: token, event: HookEvent(hookEventName: "SessionStart", sessionID: other, source: "resume"))
+        #expect(session.claudeSessionID == stored, "a disagreeing session id overwrote the stored one")
+        #expect(persisted.isEmpty, "a disagreeing session id was persisted, repointing the pane at another conversation")
 
-        #expect(session.claudeSessionID == first, "a disagreeing session id overwrote the stored one")
-        #expect(persisted == [first], "a disagreeing session id was persisted, repointing the pane at another conversation")
+        let control = try makeResumeLaunchedCodexSession(stored: stored, folderPath: folder)
+        var controlPersisted: [UUID] = []
+        control.onSessionIDMinted = { _, sessionID in controlPersisted.append(sessionID) }
+        let controlCenter = makeCenter(resolving: control)
+        let controlToken = SpawnToken.mint()
+        _ = controlCenter.register(token: controlToken, paneID: control.id)
+        controlCenter.route(token: controlToken, event: HookEvent(hookEventName: "SessionStart", sessionID: stored, cwd: cwd, source: "resume"))
+        try #require(control.claudeSessionID == stored && controlPersisted.isEmpty, "premise: the confirming hook changed nothing")
+        controlCenter.route(token: controlToken, event: resumeOther)
+        #expect(control.claudeSessionID == other, "control: a confirmed generation adopts the same resume")
+        #expect(controlPersisted == [other], "control: the adopted id is persisted exactly once")
     }
 
     /// **Row RC5, and the shape is "never believe an id the store

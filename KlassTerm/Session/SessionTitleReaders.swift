@@ -234,3 +234,51 @@ nonisolated enum ClaudeConversationAdoption {
         }
     }
 }
+
+nonisolated enum CodexConversationAdoption {
+    nonisolated enum Decision: Equatable, Sendable {
+        case adopt(UUID)
+        case ignore(String)
+    }
+
+    /// The Codex adoption decision, in this evaluation order:
+    /// 1. No `session_id`: `.ignore("no session id")`.
+    /// 2. Not the main session: `.ignore("not the main session")`.
+    /// 3. An id equal to the pending (refused-persist) id: `.adopt`, a retry,
+    ///    on any event name.
+    /// 4. No stored id: `.ignore("no stored id")`; first sight stays with
+    ///    `PaneSession.noteDiscoveredSessionID`.
+    /// 5. An id equal to the stored one: `.ignore("same id")`; the caller
+    ///    marks the generation confirmed.
+    /// 6. Anything but `SessionStart`: `.ignore("not SessionStart")`.
+    /// 7. `source`, matched exactly and case-sensitively: `startup`, `clear`
+    ///    and `fork` adopt (Codex created a thread and the TUI is in it);
+    ///    `resume` adopts only once this generation has seen its own stored
+    ///    id, because a resume that reports another id before that is
+    ///    Codex answering a resume KlassTerm launched with a different
+    ///    conversation, not an in-TUI switch; `compact`, absent or any other
+    ///    value never adopts.
+    static func decide(
+        event: HookEvent,
+        storedID: UUID?,
+        pendingID: UUID?,
+        storedIDConfirmedThisGeneration: Bool,
+        isMainSession: Bool
+    ) -> Decision {
+        guard let eventID = event.sessionID else { return .ignore("no session id") }
+        guard isMainSession else { return .ignore("not the main session") }
+        if let pendingID, eventID == pendingID { return .adopt(eventID) }
+        guard let storedID else { return .ignore("no stored id") }
+        if eventID == storedID { return .ignore("same id") }
+        guard event.hookEventName == "SessionStart" else { return .ignore("not SessionStart") }
+
+        switch event.source {
+        case "startup", "clear", "fork":
+            return .adopt(eventID)
+        case "resume":
+            return storedIDConfirmedThisGeneration ? .adopt(eventID) : .ignore("resume before the stored id was confirmed")
+        default:
+            return .ignore("source \(event.source ?? "none")")
+        }
+    }
+}

@@ -324,14 +324,16 @@ final class AttentionCenter {
         // Pane Actions slice 5 (Amendment 1, section 3.2): adoption runs
         // after the token and pane guards and before the unfamiliar-id
         // notice.
-        pane.applyConversationAdoption(
-            for: event,
-            isMainSession: MainSessionPredicate.isMainSession(
-                event,
-                paneFolder: pane.identity.folderPath,
-                isContained: { candidate, ancestor in CanonicalPathGuard.contains(ancestor, candidate) }
-            )
+        let isMainSession = MainSessionPredicate.isMainSession(
+            event,
+            paneFolder: pane.identity.folderPath,
+            isContained: { candidate, ancestor in CanonicalPathGuard.contains(ancestor, candidate) }
         )
+        pane.applyConversationAdoption(for: event, isMainSession: isMainSession)
+        // Codex New Thread Adoption: the Codex counterpart, `.codex`-gated
+        // inside, placed before the notice and `noteDiscoveredSessionID`
+        // below so an adopted id is already the stored one when they run.
+        pane.applyCodexConversationAdoption(for: event, isMainSession: isMainSession)
 
         // Matrix row 6: attribution is by TOKEN, always - this is a
         // CORROBORATING cross-check, not a second key, and as of 2026-09-06
@@ -378,7 +380,10 @@ final class AttentionCenter {
         //    pane's `--settings` - is specific to that CLI. A Codex pane
         //    genuinely resuming a different conversation (row AT10) is a
         //    real fault, not this one, and is reported honestly below by
-        //    `noteDiscoveredSessionID`'s own `.error` log.
+        //    `noteDiscoveredSessionID`'s own `.error` log. (Corrected
+        //    2026-12-21: a Codex TUI that switches conversations in process
+        //    is adopted by `applyCodexConversationAdoption` above; only a
+        //    disagreement that rule refused still reaches that `.error`.)
         //
         // **This gate's `event.agentID == nil` stays exactly as narrow as it
         // has always been - deliberately NOT widened to also swallow the
@@ -401,6 +406,8 @@ final class AttentionCenter {
             noteUnfamiliarSessionID(sessionID, for: token, paneID: paneID)
         }
 
+        // Corrected 2026-12-21: a Codex disagreement is a fault only when
+        // `applyCodexConversationAdoption` above refused to adopt it.
         // Rows AT8/AT10, and BEFORE `applyHookEvent` deliberately: a Codex
         // pane's session id arrives on the same payload as the event that
         // carries it, and the id has to be recorded before any state the

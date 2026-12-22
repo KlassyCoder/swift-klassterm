@@ -191,4 +191,9 @@ nonisolated enum PeerMessageText {
     /// content. The bodies travel in that turn's `UserPromptSubmit`
     /// `additionalContext`, never the PTY (SP-2).
     static let releaseNudge = "KlassTerm: peer messages are waiting; they are attached to this prompt as untrusted peer content."
+
+    /// Amendment 1 D8: the rail's waiting-badge reason while a native pickup
+    /// hold is overdue (Codex has not confirmed it picked up the delivery
+    /// prompt, typically after an in-TUI conversation switch).
+    static let codexPickupUnconfirmed = "Codex has not picked up KlassTerm's delivery prompt for this pane's saved conversation. If you switched conversations inside Codex (for example with /resume), KlassTerm cannot follow the switch: messages stay queued and Needs you is not tracked. Ask the agent to check its messages, or restart the pane to return to the saved conversation."
 }

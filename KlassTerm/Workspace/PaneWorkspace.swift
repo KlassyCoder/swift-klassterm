@@ -481,6 +481,20 @@ final class PaneWorkspace {
         var recheckRequested = false
     }
     var codexPeerQueueFlights: [PaneID: CodexPeerQueueFlight] = [:]
+
+    /// Codex New Thread Adoption: the stamp and thread of the last native
+    /// nudge that settled `.queued` while its own stamp was still the pane's.
+    struct CodexQueuedNudge: Equatable {
+        let stamp: PeerGenerationStamp
+        let threadID: UUID
+        var refusalLogged: Bool = false
+        /// Set once when the hold becomes overdue. The write is a
+        /// notification poke: assigning through the dictionary subscript makes
+        /// Observation notify, which is what redraws the rail. Nothing reads
+        /// this value, so it is not itself what drives the redraw.
+        var noticeDue: Bool = false
+    }
+    var codexQueuedNudges: [PaneID: CodexQueuedNudge] = [:]
     let codexPeerQueueRunner: @MainActor @Sendable (CodexPeerQueueRequest) async -> CodexPeerQueueOutcome
     let codexPeerQueueTerminationScope: ProcessRunner.TerminationScope
     var codexPeerQueueIsQuitting = false
@@ -1509,6 +1523,9 @@ final class PaneWorkspace {
         session.onSessionIDMinted = { [weak self] id, sessionID in
             guard let self else { return }
             try self.workstreams.updatePaneSessionID(id: id, to: sessionID)
+        }
+        session.onCodexConversationAdopted = { [weak self] paneID, previous in
+            self?.codexConversationDidChange(paneID: paneID, from: previous)
         }
         // P3: fail-open wiring - see `PaneSession.attemptSpawn()`'s own
         // comment for why none of these three closures returning a
@@ -3456,7 +3473,11 @@ final class PaneWorkspace {
         let waitingMessages = messages.waitingCounts(for: hostedPaneIDs)
         var waitingBlockedReasons: [PaneID: String] = [:]
         for paneID in waitingMessages.keys {
-            if case .closed(let block) = peerReleaseGate(paneID: paneID) {
+            if let notice = codexPickupNotice(paneID: paneID, at: attention.now()) {
+                // Amendment 1 Step 8 (D8): an overdue pickup hold replaces
+                // the gate's reason.
+                waitingBlockedReasons[paneID] = notice
+            } else if case .closed(let block) = peerReleaseGate(paneID: paneID) {
                 waitingBlockedReasons[paneID] = block.userFacingReason
             }
         }
