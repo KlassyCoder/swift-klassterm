@@ -818,6 +818,54 @@ struct ClaudeAutoCompactionWorkspaceTests {
         #expect(f.a.state == .running)
     }
 
+    /// Review finding 7. The editor opened unflagged (a valid stored 300000,
+    /// or no stored value), then an outside writer left the cell invalid
+    /// ("99999") before apply. Fails if PaneWorkspace.applyClaudeAutoCompaction
+    /// passes setOverride's invalidStoredValue through (current code: the
+    /// sheet shows the repair message, yet every retry from it repeats the
+    /// same setOverride and fails again), routes the unflagged target to
+    /// replaceInvalidOverride, writes, or signals. It must return staleTarget,
+    /// whose message says to close and reopen. Mapping every setOverride
+    /// error to staleTarget is also wrong; failedSaveNeverSignals pins
+    /// persistenceFailed and readOnly from setOverride as their own errors.
+    /// The follow-through re-captures (now flagged) and applies, proving
+    /// close and reopen recovers through the repair path. The unflagged
+    /// permit runs first.
+    @Test(arguments: [Int64(300_000), nil] as [Int64?], [Int64(200_000), nil] as [Int64?])
+    func applyToAnUnflaggedTargetWhoseCellTurnedInvalidIsStale(stored: Int64?, value: Int64?) throws {
+        try F.requirePermit()
+        let f = try F.make()
+        defer { f.finish() }
+        let id = try #require(f.a.claudeSessionID)
+        f.settings.values[f.a.id] = stored
+        let target = try f.capture()
+        try #require(target.invalidStoredLiteral == nil, "fixture premise: the captured target is unflagged")
+        try #require(target.originalWindowTokens == stored)
+        f.settings.storedInvalid[f.a.id] = "99999"
+
+        #expect(f.workspace.applyClaudeAutoCompaction(target, windowTokens: value) == .failure(.staleTarget))
+
+        #expect(f.settings.attempts == [f.a.id], "an unflagged target is applied through the compare-and-set only")
+        #expect(f.settings.replaceAttempts.isEmpty)
+        #expect(f.settings.writes.isEmpty && f.settings.replacements.isEmpty)
+        #expect(f.settings.storedInvalid[f.a.id] == "99999" && f.settings.values[f.a.id] == stored)
+        #expect(f.port.signals.isEmpty && f.port.startedRequests.count == 1)
+        #expect(f.a.state == .running)
+
+        let reopened = try f.capture()
+        try #require(reopened.invalidStoredLiteral == "99999" && reopened.originalWindowTokens == nil)
+
+        #expect(f.workspace.applyClaudeAutoCompaction(reopened, windowTokens: value) == .success(.restarted))
+
+        #expect(f.settings.attempts == [f.a.id], "the reopened flagged target must not use the compare-and-set")
+        try #require(f.settings.replacements.count == 1)
+        let replacement = try #require(f.settings.replacements.first)
+        #expect(replacement.paneID == f.a.id && replacement.value == value)
+        #expect(replacement.expectedStoredLiteral == "99999" && replacement.sessionID == id)
+        #expect(f.settings.storedInvalid[f.a.id] == nil && f.settings.values[f.a.id] == value)
+        #expect(f.port.signals.map(\.signal) == [SIGTERM])
+    }
+
     /// A7, SP11 (real database). The record's raw `cli` is `'CODEX'`, which
     /// the decoder loads as Claude. Fails if GRDBClaudeAutoCompactionStore's
     /// owner check keeps the raw `cli == 'claude'` test: begin would fail

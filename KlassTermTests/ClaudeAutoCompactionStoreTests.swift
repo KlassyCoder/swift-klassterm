@@ -662,9 +662,12 @@ struct ClaudeAutoCompactionStoreTests {
     /// Fails if replaceInvalidOverride compares only existence, skips the
     /// literal compare (`"1000001"` against a stored 99999), skips the
     /// invalidity check (a cell repaired to 300000 would be overwritten),
-    /// upserts when the row is gone, or compares `CAST(windowTokens AS TEXT)`
-    /// or a numeric value instead of `quote()` (`"99999.0"` would match the
-    /// integer 99999). Each arm then permits the honest write.
+    /// upserts when the row is gone, or compares a numeric value instead of
+    /// `quote()` (the realSpelling arm: `"99999.0"` would match the integer
+    /// 99999 numerically). That arm does not catch `CAST(windowTokens AS
+    /// TEXT)`, which gives "99999" and refuses "99999.0" as quote() does;
+    /// the text and blob arms of A9 (replaceRepairsEachInvalidCell) catch
+    /// that compare. Each arm then permits the honest write.
     @Test(arguments: StaleCell.allCases)
     func replaceRefusesAChangedCell(stale: StaleCell) async throws {
         let f = try F.makeDatabase()
