@@ -599,12 +599,22 @@ struct CodexConversationAdoptionRouteTests {
     /// **Row CA21.** A pending adoption id does not survive
     /// `startFreshSession()`: after the refused adoption the resume child
     /// exits within the resume-failure window (`.resumeFailed`), Start Fresh
-    /// spawns a fresh generation with no id and no pending id, a `Stop`
-    /// naming the old pending B adopts nothing, and the new thread C is
-    /// learned by first sight.
+    /// spawns a fresh generation with no id and no pending id, the new
+    /// thread C is learned by first sight (CA12b), and a later main-session
+    /// `Stop` naming the old pending B adopts nothing (CA15: only
+    /// `SessionStart` adopts a non-stored id).
+    ///
+    /// Ordering matters: C is learned BEFORE the `Stop` B. While the stored
+    /// id is nil, a surviving pending B is invisible (the adoption path
+    /// needs a previous id, and first sight would mint B regardless), so a
+    /// `Stop` B routed first cannot tell a cleared pending id from a
+    /// surviving one. Once C is stored, a surviving B would be retried on
+    /// that `Stop` (CA13p) and replace C.
     ///
     /// Production edit that makes this fail: skip the reset of
-    /// `pendingCodexAdoptionID` in `attemptSpawn()`.
+    /// `pendingCodexAdoptionID` in `attemptSpawn()` (the `Stop` B then
+    /// adopts B over C: stored id B, attempts `[B, C, B]`, a callback with
+    /// previous C).
     @Test func aPendingAdoptionDoesNotSurviveStartFresh() async throws {
         let b = try Self.uuid(Self.b)
         let c = try Self.uuid(Self.c)
@@ -628,12 +638,16 @@ struct CodexConversationAdoptionRouteTests {
         #expect(rig.pane.pendingCodexAdoptionID == nil)
         #expect(rig.pane.claudeSessionID == nil)
 
-        rig.route(rig.event("Stop", b, promptID: "stale-pending"))
-        #expect(rig.log.attempts == [b], "a pending id from the previous generation was retried")
-
         rig.route(rig.start(c, source: "startup"))
         #expect(rig.pane.claudeSessionID == c, "first sight applies to the new thread")
+        #expect(rig.log.attempts == [b, c], "the refused B, then C's first sight")
         #expect(rig.log.persisted == [c])
+
+        rig.route(rig.event("Stop", b, promptID: "stale-pending"))
+        #expect(rig.pane.claudeSessionID == c, "a pending id from the previous generation replaced the new thread")
+        #expect(rig.log.attempts == [b, c], "a pending id from the previous generation was retried")
+        #expect(rig.log.persisted == [c])
+        #expect(rig.callbacks.previousIDs.isEmpty, "first sight is not an adoption, and the stale B must not be adopted")
     }
 
     /// **Row CA22.** `close()` and `stop()` each drop a pending adoption id.
