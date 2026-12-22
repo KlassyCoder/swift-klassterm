@@ -3,7 +3,10 @@ import Foundation
 /// Typed failures shared by persistence, launch resolution and the editor.
 nonisolated enum CodexNetworkAccessError: Error, Equatable, Sendable {
     case paneGone, unsupportedPane, staleTarget, readOnly
-    case persistenceFailed, invalidStoredValue, invalidDefaultValue
+    case persistenceFailed, invalidStoredValue, invalidDefaultValue, readOnlyInvalidDefault
+    // STUB (B7): `readOnlyInvalidDefault` is declared only. Nothing throws it
+    // yet and `spawnRefusalReason(for:)` does not map it (it falls to
+    // `readFailureRefusal`). I6 wires both.
 }
 
 /// The global default and the effective value of one launch.
@@ -82,6 +85,7 @@ nonisolated enum CodexNetworkAccessPolicy {
     static let invalidPaneSettingRefusal = "This pane's saved Codex network access setting is not valid, so the pane was not started. Choose Codex Network Access… in this pane's sidebar menu and save a setting. A pane with a saved conversation restarts after you save; otherwise choose Restart Pane."
     static let invalidDefaultRefusal = "The saved default for Codex network access is not valid, so this pane was not started. Choose a default in Settings > Codex, then choose Restart Pane."
     static let readOnlyInvalidRefusal = "This pane's Codex network access setting is not valid, and KlassTerm's database is read-only because a newer KlassTerm build last wrote it. Open that build to repair the setting."
+    static let readOnlyInvalidDefaultRefusal = "The saved default for Codex network access is not valid, and KlassTerm's database is read-only because a newer KlassTerm build last wrote it. Open that build and choose a default in Settings > Codex."
     static let readFailureRefusal = "Could not read this pane's Codex network access setting, so the pane was not started. Choose Restart Pane to try again."
 
     /// The refusal names a remedy that works for the error that caused it.

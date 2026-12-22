@@ -490,6 +490,8 @@ struct CodexNetworkAccessStoreTests {
 
     nonisolated enum DurableConversation: String, CaseIterable, Sendable {
         case changed, cleared, malformed
+        /// Amendment 1 row A18: captured with no conversation ID, then assigned one.
+        case assigned
     }
 
     /// N13 (durable conversation), SP7. The owner's conversation ID is
@@ -500,6 +502,14 @@ struct CodexNetworkAccessStoreTests {
     /// decodes a malformed ID as nil or skips it (it must be
     /// `.invalidStoredValue`). Changed and cleared then permit a write that
     /// carries the new durable ID.
+    ///
+    /// Amendment 1 row A18 (finding 7), SP20. `assigned`: the target is
+    /// captured while the owner has no conversation ID (`expectedSessionID`
+    /// nil), then an ID is assigned by SQL. Fails if
+    /// GRDBCodexNetworkAccessStore's `requireSession` accepts any stored ID
+    /// when the expectation is nil (mutation b19), which would write over a
+    /// conversation the caller never saw. Green on the correct code by
+    /// design; its red is observed only with b19 applied.
     @Test(arguments: DurableConversation.allCases)
     func durableConversationChangeRefusesWrite(change: DurableConversation) async throws {
         let f = try await F.makeDatabase()
@@ -514,23 +524,30 @@ struct CodexNetworkAccessStoreTests {
         case .changed: literal = "'\(F.lower(replacement))'"; expectedRaw = F.lower(replacement); error = .staleTarget
         case .cleared: literal = "NULL"; expectedRaw = "NULL"; error = .staleTarget
         case .malformed: literal = "'not-a-uuid'"; expectedRaw = "not-a-uuid"; error = .invalidStoredValue
+        case .assigned: literal = "'\(F.lower(replacement))'"; expectedRaw = F.lower(replacement); error = .staleTarget
         }
         let ownerSQL = "SELECT IFNULL(claudeSessionId,'NULL') FROM pane WHERE id='\(F.lower(f.a.id))';"
+        if change == .assigned {
+            // The captured state: the owner has no conversation ID yet.
+            try await F.execute(f.url, "UPDATE pane SET claudeSessionId=NULL WHERE id='\(F.lower(f.a.id))';")
+            try #require(try await F.query(f.url, ownerSQL) == "NULL", "fixture premise: captured with no conversation ID")
+        }
+        let expectedSession: UUID? = change == .assigned ? nil : captured
         try await F.execute(f.url, "UPDATE pane SET claudeSessionId=\(literal) WHERE id='\(F.lower(f.a.id))';")
         try #require(try await F.query(f.url, ownerSQL) == expectedRaw)
 
         #expect(throws: error) {
-            try f.store.setPaneSetting(paneID: f.a.id, .off, expected: .on, expectedSessionID: captured)
+            try f.store.setPaneSetting(paneID: f.a.id, .off, expected: .on, expectedSessionID: expectedSession)
         }
         #expect(throws: error) {
-            try f.store.setPaneSetting(paneID: f.a.id, .useDefault, expected: .on, expectedSessionID: captured)
+            try f.store.setPaneSetting(paneID: f.a.id, .useDefault, expected: .on, expectedSessionID: expectedSession)
         }
         #expect(try await F.rows(f.url) == pairRows(f))
         #expect(try await F.query(f.url, ownerSQL) == expectedRaw)
 
         switch change {
-        case .changed, .cleared:
-            let current: UUID? = change == .changed ? replacement : nil
+        case .changed, .cleared, .assigned:
+            let current: UUID? = change == .cleared ? nil : replacement
             try F.requireSave(f.store, pane: f.a, .off, expected: .on, sessionID: .some(current))
             #expect(try await F.cell(f.url, pane: f.a.id) == "integer|0")
         case .malformed:

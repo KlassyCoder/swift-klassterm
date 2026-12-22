@@ -151,6 +151,104 @@ struct CodexNetworkAccessWorkspaceTests {
         #expect(settings.currentDefault == .on && !settings.storedDefaultIsInvalid)
     }
 
+    /// Amendment 1 row A7 (finding 2), SP17. A read failure at init. Fails if
+    /// CodexNetworkAccessSettings.reload() reports a failed read through
+    /// `lastError` (the Settings tab would show "The default could not be
+    /// saved" when nothing was saved), does not set
+    /// `storedDefaultIsUnreadable`, reports the unread value as invalid or as
+    /// a mode, or writes. The recovery half fails if a later good read does
+    /// not clear the unread state or does not re-read the store.
+    @Test func settingsReadFailureIsItsOwnStateAndRecovers() throws {
+        let store = F.RecordingStore(owners: FakeWorkstreamStore())
+        store.defaultReadFailure = .persistenceFailed
+
+        let settings = CodexNetworkAccessSettings(store: store, isReadOnly: { false })
+
+        try #require(store.defaultReads == 1, "fixture premise: the model reads once at init")
+        #expect(settings.currentDefault == nil)
+        #expect(settings.storedDefaultIsInvalid == false)
+        #expect(settings.storedDefaultIsUnreadable == true)
+        #expect(settings.lastError == nil, "a failed read is not a failed save")
+        #expect(store.defaultWriteAttempts.isEmpty)
+
+        store.defaultReadFailure = nil
+        store.defaultValue = .valid(.on)
+        settings.reload()
+
+        #expect(store.defaultReads == 2)
+        #expect(settings.currentDefault == .on)
+        #expect(settings.storedDefaultIsUnreadable == false)
+        #expect(settings.storedDefaultIsInvalid == false)
+        #expect(settings.lastError == nil)
+    }
+
+    /// Amendment 1 row A8 (finding 2), SP17. A read failure after a good
+    /// read. Fails if CodexNetworkAccessSettings.reload() keeps the cached
+    /// `.on` when the re-read fails (the picker would show a value the app
+    /// could not confirm), records the failure in `lastError`, or does not
+    /// set `storedDefaultIsUnreadable`.
+    @Test func settingsReadFailureAfterAGoodReadDiscardsTheCache() throws {
+        let store = F.RecordingStore(owners: FakeWorkstreamStore())
+        store.defaultValue = .valid(.on)
+        let settings = CodexNetworkAccessSettings(store: store, isReadOnly: { false })
+        try #require(store.defaultReads == 1 && settings.currentDefault == .on,
+                     "fixture premise: the first read succeeds with On")
+
+        store.defaultReadFailure = .persistenceFailed
+        settings.reload()
+
+        #expect(store.defaultReads == 2)
+        #expect(settings.currentDefault == nil, "a failed re-read discards the cached value")
+        #expect(settings.storedDefaultIsUnreadable == true)
+        #expect(settings.storedDefaultIsInvalid == false)
+        #expect(settings.lastError == nil, "a failed read is not a failed save")
+    }
+
+    /// Amendment 1 row A9 (finding 2, E3), SP18. A save while the default is
+    /// unread. `save` fails if CodexNetworkAccessSettings.setDefault does not
+    /// clear `storedDefaultIsUnreadable` after a committed write, or refuses
+    /// the write while unread (no in-app recovery). `saveFails` fails if the
+    /// flag is cleared, or the cache set, before the write commits.
+    /// `readOnly` fails if being unread bypasses the read-only guard (the
+    /// store would see an attempt) or clears the flag. Every arm first
+    /// expects the unread state the failed init read sets (row A7).
+    @Test(arguments: ["save", "saveFails", "readOnly"])
+    func settingsSaveWhileUnreadReplacesTheValue(arm: String) throws {
+        let store = F.RecordingStore(owners: FakeWorkstreamStore())
+        store.defaultReadFailure = .persistenceFailed
+        let readOnly = arm == "readOnly"
+        let settings = CodexNetworkAccessSettings(store: store, isReadOnly: { readOnly })
+        try #require(store.defaultReads == 1, "fixture premise: the model reads once at init")
+        #expect(settings.storedDefaultIsUnreadable == true, "the failed init read leaves the default unread")
+        #expect(settings.currentDefault == nil)
+
+        switch arm {
+        case "save":
+            let saved = settings.setDefault(.off)
+            #expect(saved)
+            #expect(store.defaultWrites == [.off])
+            #expect(settings.currentDefault == .off)
+            #expect(settings.storedDefaultIsUnreadable == false, "a committed save replaces the unread value")
+            #expect(settings.lastError == nil)
+        case "saveFails":
+            store.defaultWriteFailure = .persistenceFailed
+            let saved = settings.setDefault(.off)
+            #expect(!saved)
+            #expect(settings.lastError == .persistenceFailed)
+            #expect(store.defaultWriteAttempts == [.off] && store.defaultWrites.isEmpty)
+            #expect(settings.storedDefaultIsUnreadable == true, "a failed save leaves the default unread")
+            #expect(settings.currentDefault == nil)
+        default:
+            try #require(arm == "readOnly", "fixture: unknown A9 arm \(arm)")
+            let saved = settings.setDefault(.off)
+            #expect(!saved)
+            #expect(settings.lastError == .readOnly)
+            #expect(store.defaultWriteAttempts.isEmpty)
+            #expect(settings.storedDefaultIsUnreadable == true, "a refused save leaves the default unread")
+            #expect(settings.currentDefault == nil)
+        }
+    }
+
     /// N33, D6 (real database). Fails if PaneWorkspace builds its Settings
     /// model writable over a superseded database, or the model writes the
     /// appState column anyway. The writable arm is the permit: the same
@@ -176,6 +274,60 @@ struct CodexNetworkAccessWorkspaceTests {
             #expect(settings.currentDefault == .on)
             #expect(try await N.globalCell(r.url) == "integer|1")
         }
+    }
+
+    /// Amendment 1 row A12 (finding 2), SP17 (real database). The appState
+    /// table is renamed away under the open workspace, so the production GRDB
+    /// store's read throws (the premise proves it throws rather than
+    /// answering `.codexSettings`). Fails if CodexNetworkAccessSettings.reload()
+    /// records the failure as `lastError`, keeps the cached Use Codex
+    /// Settings, or does not set `storedDefaultIsUnreadable`; or if
+    /// PaneWorkspace.codexPanesUsingPreviousNetworkDefault() counts the
+    /// running Default pane while the default is unread (it launched Use
+    /// Codex Settings, which differs from the nil current default, so without
+    /// the unread guard it counts 1). After the table is restored a reload
+    /// must read Use Codex Settings again and clear the state.
+    @Test func settingsOverARealDatabaseReportsAnUnreadableDefault() async throws {
+        let r = try await N.makeRestoredWorkspace(panes: [N.RestoredPane(cell: .none)])
+        defer { F.finish(r) }
+        let record = try r.record(0)
+        let pane = try r.spawn(record)
+        pane.session.resume()
+        _ = try S.requireRunningRequest(pane)
+        try #require(pane.session.launchedCodexNetworkAccess == Self.launch(.codexSettings, followed: true),
+                     "fixture premise: the Default pane launched under the NULL global")
+        let settings = r.workspace.codexNetworkAccessSettings
+        try #require(settings.currentDefault == .codexSettings && !settings.storedDefaultIsInvalid,
+                     "fixture premise: the NULL global reads as Use Codex Settings")
+        try #require(r.workspace.codexPanesUsingPreviousNetworkDefault() == 0,
+                     "fixture premise: the pane launched the current default")
+
+        try await N.execute(r.url, "ALTER TABLE appState RENAME TO appStateHidden;")
+        try #require(try await N.query(r.url, "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='appState';") == "0",
+                     "fixture premise: the appState table is gone")
+        let directRead = N.result { try r.workspace.codexNetworkAccessStore.readDefault() }
+        let directReadThrew: Bool
+        switch directRead {
+        case .success: directReadThrew = false
+        case .failure: directReadThrew = true
+        }
+        try #require(directReadThrew, "fixture premise: the open GRDB store sees the rename and its read throws; got \(directRead)")
+
+        settings.reload()
+
+        #expect(settings.storedDefaultIsUnreadable == true)
+        #expect(settings.currentDefault == nil, "the cached Use Codex Settings is discarded")
+        #expect(settings.storedDefaultIsInvalid == false)
+        #expect(settings.lastError == nil, "a failed read is not a failed save")
+        #expect(r.workspace.codexPanesUsingPreviousNetworkDefault() == 0, "an unread default counts no running pane")
+
+        try await N.execute(r.url, "ALTER TABLE appStateHidden RENAME TO appState;")
+        try #require(try await N.globalCell(r.url) == "null|NULL", "fixture premise: the restored global is NULL again")
+        settings.reload()
+
+        #expect(settings.currentDefault == .codexSettings)
+        #expect(settings.storedDefaultIsUnreadable == false)
+        #expect(settings.lastError == nil)
     }
 
     // MARK: - N39-N41 begin
@@ -225,6 +377,51 @@ struct CodexNetworkAccessWorkspaceTests {
         #expect(f.settings.attempts.isEmpty && f.settings.writes.isEmpty)
         #expect(f.settings.replaceAttempts.isEmpty && f.settings.defaultWriteAttempts.isEmpty)
         #expect(f.port.signals.isEmpty && f.port.startedRequests.count == 1)
+    }
+
+    /// Amendment 1 rows A13-A15 (finding 3), SP19. The sheet's "This session
+    /// started with..." line describes a live child only. `running` (A13) is
+    /// the permit: begin on a running pane carries its launch record. `stopped`
+    /// (A14) and `exited` (A15) fail if
+    /// PaneWorkspace.beginCodexNetworkAccessEdit passes
+    /// `pane.launchedCodexNetworkAccess` with no state check (the record
+    /// survives stop and exit by design, for the running-pane count and row
+    /// N28), and `exited` also fails if the guard is `!= .dormant` instead of
+    /// `== .running`. Each stopped arm first proves the record is still set,
+    /// so a nil `launched` comes from begin, not from a cleared record.
+    @Test(arguments: ["running", "stopped", "exited"])
+    func launchedLineOnlyForARunningPane(arm: String) async throws {
+        let f = try F.make()
+        defer { f.finish() }
+        f.settings.defaultValue = .valid(.on)
+        // a launched under the fixture's initial Use Codex Settings global.
+        let recorded = Self.launch(.codexSettings, followed: true)
+        try #require(f.a.launchedCodexNetworkAccess == recorded, "fixture premise: a's launch was recorded")
+        switch arm {
+        case "running":
+            try #require(f.a.state == .running)
+        case "stopped":
+            f.a.stop()
+            try #require(f.a.state == .terminating(intent: .stop), "fixture premise: stop signals first")
+            f.port.simulateTermination(generation: f.a.generation, rawWaitStatus: 0)
+            await F.settle { f.a.state == .dormant }
+            try #require(f.a.state == .dormant, "fixture premise: a stopped pane resolves to dormant")
+        default:
+            try #require(arm == "exited", "fixture: unknown A13-A15 arm \(arm)")
+            f.port.simulateTermination(generation: f.a.generation, rawWaitStatus: 0)
+            try #require(f.a.state == .exited(rawWaitStatus: 0), "fixture premise: the child exited")
+        }
+        try #require(f.a.launchedCodexNetworkAccess == recorded, "fixture premise: the record survives stop and exit")
+
+        let target = try f.begin()
+
+        #expect(target.defaultMode == .on)
+        if arm == "running" {
+            #expect(target.launched == recorded)
+            #expect(target.launched == f.a.launchedCodexNetworkAccess)
+        } else {
+            #expect(target.launched == nil, "a pane with no live child shows no launched line")
+        }
     }
 
     /// N40, SP14. Fails if begin or apply drops the runtime CLI check

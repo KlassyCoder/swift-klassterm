@@ -140,6 +140,56 @@ struct CodexNetworkAccessDefaultChangeTests {
         #expect(f.a.state == .terminating(intent: .restart))
     }
 
+    /// Amendment 1 row A10 (finding 2, E5), SP17. Two running Default Codex
+    /// panes launched under Use Codex Settings and one running On pane; the
+    /// stored global becomes On and Settings reloads. Fails if
+    /// PaneWorkspace.codexPanesUsingPreviousNetworkDefault() counts while the
+    /// default cannot be read (with the read failing it must show 0, not the
+    /// 2 that a kept cache or a nil current default would give), if a
+    /// recovered read does not count again, or if the guard is widened to
+    /// "zero whenever the current default is nil" (an invalid but readable
+    /// global must keep counting every running Default pane, 2). Reloads
+    /// never signal any pane.
+    @Test func unreadableDefaultCountsNoRunningPanes() throws {
+        let f = try F.make(extraCodexPanes: 1)
+        defer { f.finish() }
+        let onPane = try #require(f.extras.first)
+        f.settings.values[onPane.id] = .on
+        try f.start(f.b)
+        try f.start(onPane)
+        let all = [f.a, f.b, onPane]
+        try #require(f.a.launchedCodexNetworkAccess == Self.launch(.codexSettings, followed: true))
+        try #require(f.b.launchedCodexNetworkAccess == Self.launch(.codexSettings, followed: true))
+        try #require(onPane.launchedCodexNetworkAccess == Self.launch(.on, followed: false))
+        let settings = f.workspace.codexNetworkAccessSettings
+
+        f.settings.defaultValue = .valid(.on)
+        settings.reload()
+        try #require(settings.currentDefault == .on, "fixture premise: the reload read On")
+        // a (Use Codex Settings, followed) 1 + b (same) 1 + On pane (explicit) 0 = 2.
+        #expect(f.workspace.codexPanesUsingPreviousNetworkDefault() == 2)
+
+        f.settings.defaultReadFailure = .persistenceFailed
+        settings.reload()
+        // The default is unread, so no pane is known to differ from it: 0.
+        #expect(f.workspace.codexPanesUsingPreviousNetworkDefault() == 0, "an unreadable default counts no running pane")
+
+        f.settings.defaultReadFailure = nil
+        settings.reload()
+        try #require(settings.currentDefault == .on, "fixture premise: the recovered reload read On")
+        // Same arithmetic as before the failure: 1 + 1 + 0 = 2.
+        #expect(f.workspace.codexPanesUsingPreviousNetworkDefault() == 2)
+
+        f.settings.defaultValue = .invalid(storedLiteral: "'1x'")
+        settings.reload()
+        try #require(settings.currentDefault == nil && settings.storedDefaultIsInvalid,
+                     "fixture premise: the reload read an invalid global")
+        // An invalid global still counts each running Default pane (plan Step
+        // 4, E5): 1 + 1 + 0 = 2.
+        #expect(f.workspace.codexPanesUsingPreviousNetworkDefault() == 2)
+        #expect(try Self.totalSignals(f, all) == 0, "reloading the default signals no pane")
+    }
+
     // MARK: - N35 next spawn after the change
 
     /// N35, SP9. A Default pane idle before its first layout, then laid out

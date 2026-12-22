@@ -257,6 +257,8 @@ struct CodexNetworkAccessPolicyTests {
 
     nonisolated enum ExpectedRefusal: Sendable {
         case invalidPane, invalidDefault, readOnlyInvalid, readFailure
+        /// Amendment 1 row A3.
+        case readOnlyInvalidDefault
     }
 
     nonisolated struct RefusalArm: Sendable, CustomTestStringConvertible {
@@ -275,11 +277,17 @@ struct CodexNetworkAccessPolicyTests {
     /// anything but the read-failure text, or matches by description:
     /// Claude's and Codex compaction's own `.invalidStoredValue` are other
     /// types and must give the read-failure text. Also fails if any of the
-    /// four constants' wording changes.
+    /// constants' wording changes. Amendment 1 row A3 (finding 1): the
+    /// `readOnlyInvalidDefault` arm fails if `spawnRefusalReason(for:)` has
+    /// no case for `.readOnlyInvalidDefault` (today it falls to the
+    /// read-failure text) or maps it to `readOnlyInvalidRefusal`, which names
+    /// the pane's own setting instead of the default; the distinct count of
+    /// five fails if the new text duplicates any other.
     @Test(arguments: [
         RefusalArm(make: { CodexNetworkAccessError.invalidStoredValue }, expected: .invalidPane, label: "invalidStoredValue"),
         RefusalArm(make: { CodexNetworkAccessError.invalidDefaultValue }, expected: .invalidDefault, label: "invalidDefaultValue"),
         RefusalArm(make: { CodexNetworkAccessError.readOnly }, expected: .readOnlyInvalid, label: "readOnly"),
+        RefusalArm(make: { CodexNetworkAccessError.readOnlyInvalidDefault }, expected: .readOnlyInvalidDefault, label: "readOnlyInvalidDefault"),
         RefusalArm(make: { CodexNetworkAccessError.persistenceFailed }, expected: .readFailure, label: "persistenceFailed"),
         RefusalArm(make: { CodexNetworkAccessError.paneGone }, expected: .readFailure, label: "paneGone"),
         RefusalArm(make: { CodexNetworkAccessError.unsupportedPane }, expected: .readFailure, label: "unsupportedPane"),
@@ -293,10 +301,12 @@ struct CodexNetworkAccessPolicyTests {
         #expect(CodexNetworkAccessPolicy.invalidDefaultRefusal == F.invalidDefaultRefusal)
         #expect(CodexNetworkAccessPolicy.readOnlyInvalidRefusal == F.readOnlyInvalidRefusal)
         #expect(CodexNetworkAccessPolicy.readFailureRefusal == F.readFailureRefusal)
-        // Premise: the four texts are distinct, so a wrong mapping cannot
+        #expect(CodexNetworkAccessPolicy.readOnlyInvalidDefaultRefusal == F.readOnlyInvalidDefaultRefusal)
+        // Premise: the five texts are distinct, so a wrong mapping cannot
         // compare equal by accident.
         #expect(Set([F.invalidPaneSettingRefusal, F.invalidDefaultRefusal,
-                     F.readOnlyInvalidRefusal, F.readFailureRefusal]).count == 4)
+                     F.readOnlyInvalidRefusal, F.readFailureRefusal,
+                     F.readOnlyInvalidDefaultRefusal]).count == 5)
 
         let expected: String
         switch arm.expected {
@@ -304,6 +314,7 @@ struct CodexNetworkAccessPolicyTests {
         case .invalidDefault: expected = F.invalidDefaultRefusal
         case .readOnlyInvalid: expected = F.readOnlyInvalidRefusal
         case .readFailure: expected = F.readFailureRefusal
+        case .readOnlyInvalidDefault: expected = F.readOnlyInvalidDefaultRefusal
         }
         #expect(CodexNetworkAccessPolicy.spawnRefusalReason(for: arm.make()) == expected)
     }

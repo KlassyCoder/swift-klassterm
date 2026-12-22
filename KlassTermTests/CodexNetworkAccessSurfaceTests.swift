@@ -29,7 +29,15 @@ struct CodexNetworkAccessSurfaceTests {
         "Saving restarts this session immediately, including during a turn. Inactive panes save for their next Resume; panes without a saved conversation ID save for their next start.",
     ]
     private static let settingsDefaultCaption = "Default for Codex panes set to Default. Use Codex Settings passes nothing, so Codex's own configuration decides. On and Off also start those panes with --no-daemon."
-    private static let settingsInvalidCaption = "The saved default is not valid. Codex panes set to Default will not start until you choose a value."
+    /// Amendment 1 (A6): the invalid caption no longer promises a choice a
+    /// read-only picker cannot take.
+    private static let settingsInvalidCaption = "The saved default is not valid. Codex panes set to Default will not start until it is replaced."
+    /// Amendment 1 (A11): the read-failure caption, its own state.
+    private static let settingsUnreadCaption = "The saved default could not be read. Reopen this tab to try again."
+    /// Amendment 1 (A16): the daemon caption, unconditional.
+    private static let settingsDaemonCaption = "If Codex's shared background server still owns a pane's conversation, that pane's first resume can be blocked until it releases it."
+    /// Amendment 1 (A11): the tab re-reads the stored default when it appears.
+    private static let reloadOnAppear = #"\.onAppear\s*\{\s*settings\.reload\(\)\s*\}"#
     private static let settingsReadOnlyCaption = "Settings cannot be saved right now; this setting cannot be changed."
     private static let settingsPersistenceCaption = "The default could not be saved. Try again."
     /// The running-pane caption, the Environment precedent's wording with
@@ -74,6 +82,16 @@ struct CodexNetworkAccessSurfaceTests {
 
     private static func escaped(_ text: String) -> String {
         NSRegularExpression.escapedPattern(for: text)
+    }
+
+    /// The braced body of every `if settings.` block in `text`, in source
+    /// order (Amendment 1, A16: a caption inside none of them is unconditional).
+    private static func settingsConditionalBodies(in text: String) throws -> [String] {
+        let regex = try NSRegularExpression(pattern: #"(?<![A-Za-z0-9_])if\s+settings\."#)
+        return regex.matches(in: text, range: NSRange(text.startIndex..., in: text)).compactMap { match in
+            guard let range = Range(match.range, in: text) else { return nil }
+            return S.bracedBody(after: "if", in: String(text[range.lowerBound...]))?.body
+        }
     }
 
     /// The leading run of `.name(...)` modifiers in whitespace-free text.
@@ -522,6 +540,18 @@ struct CodexNetworkAccessSurfaceTests {
     /// `count == 1` plural switch; shows the invalid, read-only or
     /// persistence caption outside its condition; drops the workspace-write
     /// applicability text; or reaches `workspace.`.
+    ///
+    /// Amendment 1. A6 (finding 1): fails if the invalid caption still says
+    /// "until you choose a value" (a remedy the read-only picker cannot take)
+    /// or is not the replacement literal. A11 (finding 2): fails if
+    /// CodexSettingsView has no `if settings.storedDefaultIsUnreadable` block
+    /// holding exactly the read-failure caption, spells it more than once,
+    /// places it after the invalid block, drops `.onAppear { settings.reload() }`
+    /// (the tab would never retry), or moves the save-failure caption off its
+    /// `lastError` anchor. A16 (finding 5): fails if the daemon caption is
+    /// missing, spelled twice, placed outside the span between the default
+    /// caption and the running-pane caption, or shown only under an
+    /// `if settings.` condition.
     @Test func codexSettingsViewRendersALabelledPickerAndGatedCaptions() throws {
         let goodCaption = #""Applies to panes started or restarted after a change. \(count) running \(count == 1 ? "pane uses" : "panes use") the previous value.""#
         try #require(try Self.firstCapture(Self.runningPaneCaption, goodCaption) == "count")
@@ -531,6 +561,15 @@ struct CodexNetworkAccessSurfaceTests {
         let parsed = try #require(Self.picker(titled: Self.settingsPickerTitle, in: goodPicker))
         try #require(parsed.chain == ".disabled(settings.isReadOnly)")
         try #require(Self.tagArgument(after: Self.compact("Text(\"Use Codex Settings\")"), in: Self.compact(parsed.content)) == "Optional(CodexNetworkAccessMode.codexSettings)")
+        // Amendment 1 controls: the reload pattern and the conditional-body
+        // finder, each with a positive and a negative literal.
+        try #require(Self.matches(Self.reloadOnAppear, "Form { }\n .padding()\n .onAppear { settings.reload() }"))
+        try #require(!Self.matches(Self.reloadOnAppear, ".onAppear { }"))
+        try #require(!Self.matches(Self.reloadOnAppear, ".onAppear { settings.reloadAll() }"))
+        let gatedControl = "Form { if settings.isReadOnly {\n Text(\"X\") }\n Text(\"Y\") }"
+        let gatedBodies = try Self.settingsConditionalBodies(in: gatedControl)
+        try #require(gatedBodies.count == 1 && gatedBodies.contains { $0.contains("\"X\"") })
+        try #require(!gatedBodies.contains { $0.contains("\"Y\"") })
 
         let view = try Self.source("UI/CodexSettingsView.swift", declaring: "struct CodexSettingsView")
         let body = try #require(S.bracedBody(after: "var body: some View", in: view), "scan premise: the view body exists")
@@ -565,6 +604,31 @@ struct CodexNetworkAccessSurfaceTests {
 
         let invalid = S.bracedBody(after: "if settings.storedDefaultIsInvalid", in: body.body)
         #expect(invalid?.body.contains("\"\(Self.settingsInvalidCaption)\"") == true, "the invalid caption shows only when the stored default is invalid")
+        #expect(!view.contains("until you choose a value"), "the invalid caption no longer promises a choice the read-only picker cannot take")
+        let unread = S.bracedBody(after: "if settings.storedDefaultIsUnreadable", in: body.body)
+        #expect(unread?.body.contains("\"\(Self.settingsUnreadCaption)\"") == true, "the read-failure caption shows only when the stored default is unreadable")
+        if let unreadAt = body.body.range(of: "if settings.storedDefaultIsUnreadable"),
+           let invalidAt = body.body.range(of: "if settings.storedDefaultIsInvalid") {
+            #expect(unreadAt.lowerBound < invalidAt.lowerBound, "the read-failure caption precedes the invalid caption")
+        } else {
+            Issue.record("the view has both an unreadable block and an invalid block")
+        }
+        #expect(Self.matches(Self.reloadOnAppear, view), "the tab re-reads the stored default when it appears")
+        #expect(view.components(separatedBy: "\"\(Self.settingsDaemonCaption)\"").count == 2, "the daemon caption is spelled exactly once")
+        if let defaultAt = body.body.range(of: "\"\(Self.settingsDefaultCaption)\""),
+           let daemonAt = body.body.range(of: "\"\(Self.settingsDaemonCaption)\""),
+           let runningAt = body.body.range(of: "\"Applies to panes started or restarted after a change.") {
+            #expect(defaultAt.upperBound <= daemonAt.lowerBound, "the daemon caption follows the default caption")
+            #expect(daemonAt.upperBound <= runningAt.lowerBound, "the daemon caption precedes the running-pane caption")
+            if defaultAt.upperBound <= daemonAt.lowerBound {
+                #expect(!body.body[defaultAt.upperBound..<daemonAt.lowerBound].contains("if "), "no condition opens between the default caption and the daemon caption")
+            }
+        } else {
+            Issue.record("the view body holds the default caption, the daemon caption and the running-pane caption")
+        }
+        let conditionalBodies = try Self.settingsConditionalBodies(in: body.body)
+        #expect(conditionalBodies.count >= 4, "scan premise: the unreadable, invalid, read-only and persistence blocks were found")
+        #expect(!conditionalBodies.contains { $0.contains(Self.settingsDaemonCaption) }, "the daemon caption is unconditional")
         let readOnly = S.bracedBody(after: "if settings.isReadOnly", in: body.body)
         #expect(readOnly?.body.contains("\"\(Self.settingsReadOnlyCaption)\"") == true, "the read-only caption shows only when settings are read-only")
         let persistenceAnchors = [
@@ -574,7 +638,7 @@ struct CodexNetworkAccessSurfaceTests {
         ]
         let persistence = persistenceAnchors.lazy.compactMap { S.bracedBody(after: $0, in: body.body) }.first
         #expect(persistence?.body.contains("\"\(Self.settingsPersistenceCaption)\"") == true, "the save-failure caption shows only after a persistence failure")
-        for caption in [Self.settingsInvalidCaption, Self.settingsReadOnlyCaption, Self.settingsPersistenceCaption] {
+        for caption in [Self.settingsInvalidCaption, Self.settingsReadOnlyCaption, Self.settingsPersistenceCaption, Self.settingsUnreadCaption] {
             #expect(view.components(separatedBy: "\"\(caption)\"").count == 2, "each conditional caption is spelled exactly once")
         }
         if let invalidAt = body.body.range(of: "if settings.storedDefaultIsInvalid"),

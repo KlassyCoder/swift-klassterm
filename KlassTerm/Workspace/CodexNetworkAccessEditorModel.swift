@@ -65,6 +65,9 @@ extension CodexNetworkAccessError {
             return "The saved network access setting for this pane is not valid. Choose Default, On or Off and choose Save & Restart to replace it."
         case .invalidDefaultValue:
             return "The saved default for Codex network access is not valid. Choose a default in Settings > Codex."
+        case .readOnlyInvalidDefault:
+            // STUB (B7): sentinel message. I6 replaces it with the amendment's literal.
+            return "STUB"
         }
     }
 }

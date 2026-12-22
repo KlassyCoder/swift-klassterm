@@ -12,6 +12,9 @@ import Observation
 final class CodexNetworkAccessSettings {
     private(set) var currentDefault: CodexNetworkAccessMode?
     private(set) var storedDefaultIsInvalid: Bool
+    /// STUB (B7): declared only and never assigned. I6 sets it when the
+    /// stored global cannot be read and clears it on a good read or save.
+    private(set) var storedDefaultIsUnreadable = false
     /// The database or the workstream registry is read-only right now.
     var isReadOnly: Bool { readOnlyNow() }
     private(set) var lastError: CodexNetworkAccessError?

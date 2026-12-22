@@ -253,6 +253,8 @@ struct CodexNetworkAccessSpawnTests {
 
     nonisolated enum Thrown: String, CaseIterable, Sendable {
         case invalidStoredValue, invalidDefaultValue, readOnly, persistenceFailed
+        /// Amendment 1 row A4: the read-only invalid-global refusal.
+        case readOnlyInvalidDefault
 
         var error: CodexNetworkAccessError {
             switch self {
@@ -260,6 +262,7 @@ struct CodexNetworkAccessSpawnTests {
             case .invalidDefaultValue: return .invalidDefaultValue
             case .readOnly: return .readOnly
             case .persistenceFailed: return .persistenceFailed
+            case .readOnlyInvalidDefault: return .readOnlyInvalidDefault
             }
         }
     }
@@ -270,6 +273,7 @@ struct CodexNetworkAccessSpawnTests {
         case .invalidDefaultValue: return F.invalidDefaultRefusal
         case .readOnly: return F.readOnlyInvalidRefusal
         case .persistenceFailed: return F.readFailureRefusal
+        case .readOnlyInvalidDefault: return F.readOnlyInvalidDefaultRefusal
         }
     }
 
@@ -280,7 +284,9 @@ struct CodexNetworkAccessSpawnTests {
     /// `wantsFreshSession = false` reset (the ordinary retry would go fresh,
     /// with no `resume`), or records the refused launch. The retry is the
     /// permit: once the read succeeds the same pane resumes its old ID with
-    /// the pair.
+    /// the pair. Amendment 1 row A4: the `.readOnlyInvalidDefault` arms fail
+    /// if `spawnRefusalReason(for:)` has no case for it (the reason would be
+    /// `readFailureRefusal`).
     @Test(arguments: Thrown.allCases, [false, true])
     func failedReadRefusesBeforeTheFreshClearAndKeepsTheConversation(thrown: Thrown, startFresh: Bool) throws {
         let id = try S.sessionID()
@@ -478,32 +484,48 @@ struct CodexNetworkAccessSpawnTests {
         #expect(try await F.cell(r.url, pane: b.id) == "")
     }
 
-    /// N30, D7, SP5. Fails if the wired spawn read maps an invalid global to
-    /// Use Codex Settings (A would start with no pair), reads the global for
-    /// an On pane (B would be refused too), or names the pane editor instead
-    /// of Settings. B starting with `=true` is the permit.
-    @Test func invalidGlobalRefusesOnlyTheDefaultPane() async throws {
+    /// N30, D7, SP5; Amendment 1 row A1 (finding 1), SP6. An invalid global
+    /// in each database mode, with a Default, an On and an Off pane. Fails if
+    /// the wired spawn read maps an invalid global to Use Codex Settings (the
+    /// Default pane would start with no pair), reads the global for an On or
+    /// Off pane (they would be refused too), or names the pane editor instead
+    /// of Settings. The superseded arm is the A1 discriminator: it fails if
+    /// PaneWorkspace.wire(_:) maps the global to `.readOnly` (the reason would
+    /// be `readOnlyInvalidRefusal`, naming this pane's own setting), drops the
+    /// read-only global clause (`invalidDefaultRefusal`, a remedy the
+    /// read-only Settings cannot take), or drops the `database.isReadOnly`
+    /// gate from that clause (the writable arm would name the newer build).
+    /// The On and Off panes starting with `=true` and `=false` are the permits.
+    @Test(arguments: [false, true])
+    func invalidGlobalRefusesOnlyTheDefaultPane(superseded: Bool) async throws {
         let r = try await F.makeRestoredWorkspace(
-            panes: [F.RestoredPane(cell: .none), F.RestoredPane(cell: .seeded(1))],
-            global: .forced(literal: "'1x'", raw: "text|'1x'")
+            panes: [F.RestoredPane(cell: .none), F.RestoredPane(cell: .seeded(1)), F.RestoredPane(cell: .seeded(0))],
+            global: .forced(literal: "'1x'", raw: "text|'1x'"),
+            supersede: superseded
         )
-        let a = try r.record(0), b = try r.record(1)
-        let fa = try r.spawn(a), fb = try r.spawn(b)
+        let a = try r.record(0), b = try r.record(1), c = try r.record(2)
+        let fa = try r.spawn(a), fb = try r.spawn(b), fc = try r.spawn(c)
         defer {
             S.finish(fa)
             S.finish(fb)
+            S.finish(fc)
             withExtendedLifetime(r.workspace) {}
         }
         let idA = try #require(a.claudeSessionId), idB = try #require(b.claudeSessionId)
+        let idC = try #require(c.claudeSessionId)
 
         fa.session.resume()
-        #expect(D.preflightReason(fa.session) == F.invalidDefaultRefusal)
+        #expect(D.preflightReason(fa.session) == (superseded ? F.readOnlyInvalidDefaultRefusal : F.invalidDefaultRefusal))
         #expect(fa.port.startedRequests.isEmpty)
         #expect(fa.session.claudeSessionID == idA)
 
         fb.session.resume()
         let requestB = try S.requireRunningRequest(fb)
         #expect(Array(requestB.arguments.suffix(5)) == ["--no-daemon", "-c", Self.onValue, "resume", idB.uuidString])
+
+        fc.session.resume()
+        let requestC = try S.requireRunningRequest(fc)
+        #expect(Array(requestC.arguments.suffix(5)) == ["--no-daemon", "-c", Self.offValue, "resume", idC.uuidString])
         #expect(try await F.globalCell(r.url) == "text|'1x'")
     }
 

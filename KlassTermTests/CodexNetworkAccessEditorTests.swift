@@ -142,9 +142,11 @@ struct CodexNetworkAccessEditorTests {
     /// rewrites the failure (for example mapping every failure to
     /// `.persistenceFailed`), resets `selection` to the original on failure,
     /// skips apply, or calls it more than once. The permit is a separate
-    /// presentation whose save succeeds.
+    /// presentation whose save succeeds. Amendment 1 row A5 adds the
+    /// `.readOnlyInvalidDefault` arm so a mapping that rewrites the new case
+    /// fails too.
     @Test(arguments: [CodexNetworkAccessError.paneGone, .unsupportedPane, .staleTarget, .readOnly,
-                      .persistenceFailed, .invalidStoredValue, .invalidDefaultValue])
+                      .persistenceFailed, .invalidStoredValue, .invalidDefaultValue, .readOnlyInvalidDefault])
     func failedSaveKeepsTheSelectionAndShowsTheError(failure: CodexNetworkAccessError) {
         requireSavePermit()
         let effects = Effects()
@@ -235,7 +237,11 @@ struct CodexNetworkAccessEditorTests {
     /// N60. Fails if any CodexNetworkAccessError.editorMessage literal
     /// differs from plan Step 6 (copied here as literals). The `staleTarget`
     /// text tells the user to close and reopen the editor, carrying Claude
-    /// finding 7 forward.
+    /// finding 7 forward. Amendment 1 row A5 (finding 1): the
+    /// `readOnlyInvalidDefault` arm fails if its message is anything but the
+    /// amendment's E1 literal, for example the test-first sentinel or the
+    /// writable `invalidDefaultValue` text that tells the user to choose a
+    /// default Settings cannot save.
     @Test(arguments: [
         Message(error: .paneGone, text: "This pane is no longer available. Close this editor and choose an available Codex pane."),
         Message(error: .unsupportedPane, text: "Network access settings are available only for Codex terminal panes."),
@@ -244,6 +250,7 @@ struct CodexNetworkAccessEditorTests {
         Message(error: .persistenceFailed, text: "The network access setting could not be saved. Try again."),
         Message(error: .invalidStoredValue, text: "The saved network access setting for this pane is not valid. Choose Default, On or Off and choose Save & Restart to replace it."),
         Message(error: .invalidDefaultValue, text: "The saved default for Codex network access is not valid. Choose a default in Settings > Codex."),
+        Message(error: .readOnlyInvalidDefault, text: "The saved default for Codex network access is not valid, and Settings are read-only, so it cannot be replaced in this build."),
     ])
     func editorMessagesMatchPlanLiterals(message: Message) {
         #expect(message.error.editorMessage == message.text)
