@@ -762,6 +762,24 @@ nonisolated enum KlassTermSchema {
                 """)
         }
 
+        // Per-pane Codex sandbox network access (absence follows the global)
+        // and the global default (NULL means Use Codex Settings). Unlike a
+        // token range, the 0/1 domain cannot drift, so the CHECKs are strict.
+        // Deleting the pane deletes its value through the foreign key.
+        migrator.registerMigration("v21_codex_network_access") { db in
+            try db.execute(sql: """
+                CREATE TABLE paneCodexNetworkAccess (
+                  paneId TEXT PRIMARY KEY NOT NULL
+                    REFERENCES pane(id) ON DELETE CASCADE,
+                  networkAccess INTEGER NOT NULL
+                    CHECK (typeof(networkAccess) = 'integer' AND networkAccess IN (0, 1))
+                );
+                ALTER TABLE appState ADD COLUMN codexNetworkAccessDefault INTEGER
+                  CHECK (codexNetworkAccessDefault IS NULL
+                    OR (typeof(codexNetworkAccessDefault) = 'integer' AND codexNetworkAccessDefault IN (0, 1)));
+                """)
+        }
+
         return migrator
     }
 

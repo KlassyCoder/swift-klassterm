@@ -1,9 +1,5 @@
 import Foundation
 
-// STUB (I1): declarations from the Codex Network Access plan with sentinel
-// bodies. Every sentinel is a value no correct implementation produces, so a
-// test that reaches one fails on an assertion naming it. I2 replaces them.
-
 /// Typed failures shared by persistence, launch resolution and the editor.
 nonisolated enum CodexNetworkAccessError: Error, Equatable, Sendable {
     case paneGone, unsupportedPane, staleTarget, readOnly
@@ -44,24 +40,43 @@ nonisolated enum CodexNetworkAccessStoredDefault: Equatable, Sendable {
 nonisolated enum CodexNetworkAccessPolicy {
     static let configKey = "sandbox_workspace_write.network_access"
 
-    /// STUB: `.off` for every input.
+    /// A Default pane follows the global; On and Off win over any global.
     static func effective(pane: CodexNetworkAccessPaneSetting, global: CodexNetworkAccessMode) -> CodexNetworkAccessMode {
-        .off
+        switch pane {
+        case .useDefault: return global
+        case .on: return .on
+        case .off: return .off
+        }
     }
 
-    /// STUB: `["STUB"]` for every input.
+    /// Use Codex Settings emits nothing, so a launch with no explicit value is
+    /// unchanged. On and Off emit the bare TOML booleans Codex accepts, and
+    /// `--no-daemon` only when the compaction segment has not already added
+    /// it (Codex exits 2 on a second one).
     static func arguments(mode: CodexNetworkAccessMode, isolationAlreadyPresent: Bool) -> [String] {
-        ["STUB"]
+        let value: String
+        switch mode {
+        case .codexSettings: return []
+        case .on: value = "true"
+        case .off: value = "false"
+        }
+        let pair = ["-c", "\(configKey)=\(value)"]
+        return isolationAlreadyPresent ? pair : ["--no-daemon"] + pair
     }
 
-    /// STUB: `false` for every input.
+    /// Ownership follows the record decoder's own recognition, so a raw
+    /// `CODEX` (which decodes and launches as Claude) owns no Codex setting.
     static func ownsSetting(rawCLI: String?, rawKind: String?) -> Bool {
-        false
+        CLIKind.recognised(rawCLI) == .codex && rawKind == "terminal"
     }
 
-    /// STUB: `"STUB"` for every input.
     static func defaultChoiceLabel(_ mode: CodexNetworkAccessMode?) -> String {
-        "STUB"
+        switch mode {
+        case nil: return "Default (not available)"
+        case .codexSettings?: return "Default (Use Codex Settings)"
+        case .on?: return "Default (On)"
+        case .off?: return "Default (Off)"
+        }
     }
 
     static let invalidPaneSettingRefusal = "This pane's saved Codex network access setting is not valid, so the pane was not started. Choose Codex Network Access… in this pane's sidebar menu and save a setting. A pane with a saved conversation restarts after you save; otherwise choose Restart Pane."
@@ -69,9 +84,14 @@ nonisolated enum CodexNetworkAccessPolicy {
     static let readOnlyInvalidRefusal = "This pane's Codex network access setting is not valid, and KlassTerm's database is read-only because a newer KlassTerm build last wrote it. Open that build to repair the setting."
     static let readFailureRefusal = "Could not read this pane's Codex network access setting, so the pane was not started. Choose Restart Pane to try again."
 
-    /// STUB: `"STUB"` for every error.
+    /// The refusal names a remedy that works for the error that caused it.
     static func spawnRefusalReason(for error: any Error) -> String {
-        "STUB"
+        switch error as? CodexNetworkAccessError {
+        case .invalidStoredValue?: return invalidPaneSettingRefusal
+        case .invalidDefaultValue?: return invalidDefaultRefusal
+        case .readOnly?: return readOnlyInvalidRefusal
+        default: return readFailureRefusal
+        }
     }
 }
 
