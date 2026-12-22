@@ -4,9 +4,6 @@ import Foundation
 nonisolated enum CodexNetworkAccessError: Error, Equatable, Sendable {
     case paneGone, unsupportedPane, staleTarget, readOnly
     case persistenceFailed, invalidStoredValue, invalidDefaultValue, readOnlyInvalidDefault
-    // STUB (B7): `readOnlyInvalidDefault` is declared only. Nothing throws it
-    // yet and `spawnRefusalReason(for:)` does not map it (it falls to
-    // `readFailureRefusal`). I6 wires both.
 }
 
 /// The global default and the effective value of one launch.
@@ -94,6 +91,7 @@ nonisolated enum CodexNetworkAccessPolicy {
         case .invalidStoredValue?: return invalidPaneSettingRefusal
         case .invalidDefaultValue?: return invalidDefaultRefusal
         case .readOnly?: return readOnlyInvalidRefusal
+        case .readOnlyInvalidDefault?: return readOnlyInvalidDefaultRefusal
         default: return readFailureRefusal
         }
     }

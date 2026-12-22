@@ -66,8 +66,7 @@ extension CodexNetworkAccessError {
         case .invalidDefaultValue:
             return "The saved default for Codex network access is not valid. Choose a default in Settings > Codex."
         case .readOnlyInvalidDefault:
-            // STUB (B7): sentinel message. I6 replaces it with the amendment's literal.
-            return "STUB"
+            return "The saved default for Codex network access is not valid, and Settings are read-only, so it cannot be replaced in this build."
         }
     }
 }

@@ -39,7 +39,9 @@ extension PaneWorkspace {
                 displayName: record.displayName,
                 invalidStoredLiteral: invalidLiteral,
                 defaultMode: defaultMode,
-                launched: pane.launchedCodexNetworkAccess
+                // The record survives exit and stop for the count; the sheet's
+                // launched line describes a live child only.
+                launched: pane.state == .running ? pane.launchedCodexNetworkAccess : nil
             ))
         } catch let error as CodexNetworkAccessError {
             return .failure(error)

@@ -24,14 +24,22 @@ struct CodexSettingsView: View {
             Text("Default for Codex panes set to Default. Use Codex Settings passes nothing, so Codex's own configuration decides. On and Off also start those panes with --no-daemon.")
                 .font(.callout)
                 .foregroundStyle(.secondary)
+            Text("If Codex's shared background server still owns a pane's conversation, that pane's first resume can be blocked until it releases it.")
+                .font(.callout)
+                .foregroundStyle(.secondary)
             Text("Applies to panes started or restarted after a change. \(count) running \(count == 1 ? "pane uses" : "panes use") the previous value.")
                 .font(.callout)
                 .foregroundStyle(.secondary)
             Text("Applies only while Codex runs in its workspace-write sandbox. It has no effect in read-only mode, which Codex uses for folders you have not trusted, or in full-access mode, and Codex ignores it when your Codex configuration uses default_permissions.")
                 .font(.callout)
                 .foregroundStyle(.secondary)
+            if settings.storedDefaultIsUnreadable {
+                Text("The saved default could not be read. Reopen this tab to try again.")
+                    .font(.callout)
+                    .foregroundStyle(.red)
+            }
             if settings.storedDefaultIsInvalid {
-                Text("The saved default is not valid. Codex panes set to Default will not start until you choose a value.")
+                Text("The saved default is not valid. Codex panes set to Default will not start until it is replaced.")
                     .font(.callout)
                     .foregroundStyle(.red)
             }
@@ -47,5 +55,6 @@ struct CodexSettingsView: View {
             }
         }
         .padding()
+        .onAppear { settings.reload() }
     }
 }

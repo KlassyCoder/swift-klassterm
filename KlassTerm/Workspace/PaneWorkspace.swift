@@ -1179,8 +1179,9 @@ final class PaneWorkspace {
     /// Running Codex panes that followed the global default at launch and
     /// whose launched value differs from the current default (D4, D11). Reads
     /// only in-memory session fields; an invalid current default counts every
-    /// such pane.
+    /// such pane. An unreadable default counts none.
     func codexPanesUsingPreviousNetworkDefault() -> Int {
+        guard !codexNetworkAccessSettings.storedDefaultIsUnreadable else { return 0 }
         let current = codexNetworkAccessSettings.currentDefault
         return panes.filter { session in
             guard session.cli == .codex, session.state == .running,
@@ -1604,16 +1605,19 @@ final class PaneWorkspace {
             return try self.codexAutoCompactionStore.readOverride(paneID: paneID)
         }
         // An invalid cell on a superseded (read-only) database cannot be
-        // repaired by any editor, so it maps to the refusal naming the newer
-        // build (D8).
+        // repaired by any editor, so each cell maps to its own read-only
+        // refusal naming the newer build: the pane cell to `.readOnly`, the
+        // global to `.readOnlyInvalidDefault` (D8).
         session.onNeedsCodexNetworkAccess = { [weak self, paneID = session.id] in
             guard let self else { throw CodexNetworkAccessError.persistenceFailed }
             do {
                 return try self.codexNetworkAccessStore.resolveLaunch(paneID: paneID)
             } catch let error as CodexNetworkAccessError
-                where self.database.isReadOnly
-                    && (error == .invalidStoredValue || error == .invalidDefaultValue) {
+                where self.database.isReadOnly && error == .invalidStoredValue {
                 throw CodexNetworkAccessError.readOnly
+            } catch let error as CodexNetworkAccessError
+                where self.database.isReadOnly && error == .invalidDefaultValue {
+                throw CodexNetworkAccessError.readOnlyInvalidDefault
             }
         }
         session.onNeedsClaudeAutoCompactionWindowTokens = { [weak self, paneID = session.id] in

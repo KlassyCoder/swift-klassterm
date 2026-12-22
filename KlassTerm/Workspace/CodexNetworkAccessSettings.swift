@@ -12,9 +12,10 @@ import Observation
 final class CodexNetworkAccessSettings {
     private(set) var currentDefault: CodexNetworkAccessMode?
     private(set) var storedDefaultIsInvalid: Bool
-    /// STUB (B7): declared only and never assigned. I6 sets it when the
-    /// stored global cannot be read and clears it on a good read or save.
-    private(set) var storedDefaultIsUnreadable = false
+    /// The stored global could not be read. Shown as no selection; it is not
+    /// a save failure, so `lastError` is untouched. Cleared by a good read
+    /// or a committed save.
+    private(set) var storedDefaultIsUnreadable: Bool
     /// The database or the workstream registry is read-only right now.
     var isReadOnly: Bool { readOnlyNow() }
     private(set) var lastError: CodexNetworkAccessError?
@@ -26,13 +27,15 @@ final class CodexNetworkAccessSettings {
         self.readOnlyNow = isReadOnly
         self.currentDefault = nil
         self.storedDefaultIsInvalid = false
+        self.storedDefaultIsUnreadable = false
         self.lastError = nil
         reload()
     }
 
     /// Re-reads the stored global. An invalid value shows as no selection
-    /// with `storedDefaultIsInvalid`; an unreadable one keeps the cache and
-    /// records `persistenceFailed`.
+    /// with `storedDefaultIsInvalid`; an unreadable one discards the cache and
+    /// sets `storedDefaultIsUnreadable`. It never writes `lastError`, which
+    /// is for saves only.
     func reload() {
         do {
             switch try store.readDefault() {
@@ -43,10 +46,11 @@ final class CodexNetworkAccessSettings {
                 currentDefault = nil
                 storedDefaultIsInvalid = true
             }
-        } catch let error as CodexNetworkAccessError {
-            lastError = error
+            storedDefaultIsUnreadable = false
         } catch {
-            lastError = .persistenceFailed
+            currentDefault = nil
+            storedDefaultIsInvalid = false
+            storedDefaultIsUnreadable = true
         }
     }
 
@@ -69,6 +73,7 @@ final class CodexNetworkAccessSettings {
         }
         currentDefault = mode
         storedDefaultIsInvalid = false
+        storedDefaultIsUnreadable = false
         lastError = nil
         return true
     }

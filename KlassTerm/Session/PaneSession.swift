@@ -410,7 +410,7 @@ final class PaneSession: ChildProcessPortDelegate, Identifiable {
 
     /// Read live before each Codex launch. A failed read refuses the spawn;
     /// an unwired directly constructed session uses Codex's own settings and
-    /// records no launch. A failed read refuses the spawn.
+    /// records no launch.
     var onNeedsCodexNetworkAccess: (() throws -> CodexNetworkAccessLaunch)?
 
     /// The network access the current Codex child started with, recorded
