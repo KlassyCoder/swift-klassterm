@@ -464,6 +464,28 @@ final class PaneWorkspace {
     }
     var scheduledAutoDelivers: [PaneID: PeerAutoDeliverSchedule] = [:]
 
+    /// Idle Reconcile Delivery (plan S5): a Claude nudge whose CR the
+    /// continuation withheld, kept so a later main `Stop`/`StopFailure` or a
+    /// busy-to-open transition can resume the CR alone. STUB (I1): declared,
+    /// never written.
+    struct PeerWithheldReturn {
+        let origin: PeerReleasePendingReturn.Origin
+        let generation: Int
+        let wakeReason: PeerWakeReason
+        let keystrokeCountAtWrite: UInt64
+        let unsentStamp: PeerGenerationStamp
+    }
+    var withheldReturns: [PaneID: PeerWithheldReturn] = [:]
+
+    /// Idle Reconcile Delivery (plan S6): the one pending 2 s resume sleep
+    /// per pane. STUB (I1): declared, never written.
+    struct PeerWithheldReturnResume {
+        let id: UUID
+        let generation: Int
+        let task: Task<Void, Never>
+    }
+    var withheldReturnResumes: [PaneID: PeerWithheldReturnResume] = [:]
+
     struct PromptScheduleTimer {
         let id: UUID
         let version: PromptScheduleVersion

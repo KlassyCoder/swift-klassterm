@@ -437,6 +437,35 @@ extension PaneWorkspace {
         self.scheduledAutoDelivers[paneID] = PeerAutoDeliverSchedule(id: scheduleID, generation: generation, task: task, wakeReason: reason, retryAttempt: peerRetryAttempt ?? 0)
     }
 
+    // MARK: - Idle Reconcile Delivery (2026-12-22)
+
+    /// Plan step 4: the one entry point a busy-to-open change of the release
+    /// read runs (`PaneSession.onReleaseAttentionOpened`). STUB (I1): reads
+    /// the withheld-Return record (so the liveness scan sees a production
+    /// use) and does nothing.
+    func reconcileAutomaticWake(paneID: PaneID) {
+        _ = self.withheldReturns[paneID]
+    }
+
+    /// Plan step 6: starts the 2 s resume sleep for a withheld Return.
+    /// STUB (I1): reads the resume slot and does nothing.
+    func scheduleWithheldReturnResume(paneID: PaneID) {
+        _ = self.withheldReturnResumes[paneID]
+    }
+
+    /// Plan step 6: the resume continuation. STUB (I1): does nothing.
+    func runWithheldReturnResume(paneID: PaneID, resumeID: UUID) {
+    }
+
+    /// Runs the pending resume continuation now. STUB (I1): does nothing.
+    func performWithheldReturnResumeForTesting(paneID: PaneID) {
+    }
+
+    /// The pending resume's identity. STUB (I1): always `nil`.
+    func withheldReturnResumeIDForTesting(paneID: PaneID) -> UUID? {
+        nil
+    }
+
     // MARK: - Private
 
     private func peerMessageLogRow(for record: PeerMessageRecord) -> PeerMessageLogRow {

@@ -138,7 +138,7 @@ nonisolated struct PromptScheduleEditTarget: Equatable, Sendable, Identifiable {
 }
 
 nonisolated struct PromptScheduleSleepRequest: Sendable, Equatable {
-    enum Purpose: Sendable, Equatable { case timer, wake, returnKey }
+    enum Purpose: Sendable, Equatable { case timer, wake, returnKey, resumeReturn }
     let paneID: PaneID
     let timerID: UUID
     let purpose: Purpose
