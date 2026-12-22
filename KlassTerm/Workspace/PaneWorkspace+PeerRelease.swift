@@ -791,6 +791,24 @@ extension PaneWorkspace {
         return nil
     }
 
+    /// The rail reads the D8 notice from the clock, which Observation cannot
+    /// see, so a hold becoming overdue would never redraw it. One sleep to the
+    /// end of the nudge window, then a change to the record's own value that
+    /// the rail's read depends on. Only the same, still live record is
+    /// touched: a lifted, replaced or stale one is left alone.
+    private func scheduleCodexPickupNoticeRedraw(paneID: PaneID, stamp: PeerGenerationStamp, threadID: UUID, now: Date) {
+        let remaining = max(0, PeerMessageLimits.nudgePendingWindow - now.timeIntervalSince(stamp.at))
+        let sleep = promptScheduleSleepForTesting
+        Task { [weak self] in
+            do { try await sleep(PromptScheduleSleepRequest(paneID: paneID, timerID: UUID(), purpose: .wake, duration: .seconds(remaining))) }
+            catch { return }
+            guard let self,
+                  let record = self.liveCodexQueuedNudge(paneID: paneID),
+                  record.stamp == stamp, record.threadID == threadID else { return }
+            self.codexQueuedNudges[paneID]?.noticeDue = true
+        }
+    }
+
     /// Amendment 1 D8: the rail's reason while a hold has stood for at least
     /// the nudge-pending window and the pane has waiting messages.
     func codexPickupNotice(paneID: PaneID, at now: Date) -> String? {
@@ -878,6 +896,8 @@ extension PaneWorkspace {
         if queued, threadIsCurrent, let stamp = flight.pendingStamp,
            nudgePendingSince[paneID] == stamp {
             self.codexQueuedNudges[paneID] = CodexQueuedNudge(stamp: stamp, threadID: flight.request.threadID)
+            scheduleCodexPickupNoticeRedraw(paneID: paneID, stamp: stamp, threadID: flight.request.threadID,
+                                            now: automaticWakeNow(flight.request.wakeReason))
         }
 
         // Only a real trigger received during the owned span can request a

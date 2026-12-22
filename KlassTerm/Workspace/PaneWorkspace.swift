@@ -486,6 +486,8 @@ final class PaneWorkspace {
         let stamp: PeerGenerationStamp
         let threadID: UUID
         var refusalLogged: Bool = false
+        /// Set once when the hold becomes overdue, so the rail redraws.
+        var noticeDue: Bool = false
     }
     var codexQueuedNudges: [PaneID: CodexQueuedNudge] = [:]
     let codexPeerQueueRunner: @MainActor @Sendable (CodexPeerQueueRequest) async -> CodexPeerQueueOutcome
@@ -3451,7 +3453,7 @@ final class PaneWorkspace {
         let waitingMessages = messages.waitingCounts(for: hostedPaneIDs)
         var waitingBlockedReasons: [PaneID: String] = [:]
         for paneID in waitingMessages.keys {
-            if let notice = codexPickupNotice(paneID: paneID, at: Date()) {
+            if let notice = codexPickupNotice(paneID: paneID, at: attention.now()) {
                 // Amendment 1 Step 8 (D8): an overdue pickup hold replaces
                 // the gate's reason.
                 waitingBlockedReasons[paneID] = notice
