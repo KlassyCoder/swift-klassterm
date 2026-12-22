@@ -91,7 +91,7 @@ extension PaneWorkspace {
         guard case .terminal(let session)? = runtime(id: paneID) else { return .blocked(.notRunning) }
         let gate = PeerReleaseGate.evaluate(
             state: session.state,
-            attention: session.attention(at: now),
+            attention: session.releaseAttention(at: now),
             messaging: session.messagingState,
             portIsCurrent: peerChannelIsCurrent(session),
             turnCompletedThisGeneration: turnCompletedThisGeneration(paneID: paneID, generation: session.generation),
@@ -183,7 +183,7 @@ extension PaneWorkspace {
         let now = Date()
         return PeerReleaseGate.evaluate(
             state: session.state,
-            attention: session.attention(at: now),
+            attention: session.releaseAttention(at: now),
             messaging: session.messagingState,
             portIsCurrent: peerChannelIsCurrent(session),
             turnCompletedThisGeneration: turnCompletedThisGeneration(paneID: paneID, generation: session.generation),
@@ -319,8 +319,10 @@ extension PaneWorkspace {
         }
         guard var resolvedState = state else { return }
 
-        if event.hookEventName == "Stop" {
+        let endsTurn = event.hookEventName == "Stop" || event.hookEventName == "StopFailure"
+        if endsTurn {
             resolvedState.completedTurn = true
+            session.noteMainDeliverStop(promptID: event.promptID)
         }
         let resumedCodex = event.hookEventName == "SessionStart" && event.source == "resume"
             && session.cli == .codex && event.sessionID != nil && event.sessionID == session.claudeSessionID
@@ -341,13 +343,14 @@ extension PaneWorkspace {
         self.peerTurnState[paneID] = resolvedState
         reconcileWeeklyUsagePrompt(paneID: paneID)
 
-        if event.hookEventName == "Stop" {
+        if endsTurn {
             // Re-review of Amendment 3: a main-session Stop replaces any
             // schedule a mid-turn send already made, so the continuation
             // that runs is timed from THIS turn's end, not from whenever
             // the send happened to land. A send never replaces (the
             // default `replacingPending: false` below) - only a Stop does.
             scheduleAutoDeliverIfNeeded(paneID: paneID, replacingPending: true)
+            scheduleWithheldReturnResume(paneID: paneID)
         } else if resumedCodex {
             // Waiting messages may predate this confirmed resume.
             scheduleAutoDeliverIfNeeded(paneID: paneID)
@@ -440,11 +443,14 @@ extension PaneWorkspace {
     // MARK: - Idle Reconcile Delivery (2026-12-22)
 
     /// Plan step 4: the one entry point a busy-to-open change of the release
-    /// read runs (`PaneSession.onReleaseAttentionOpened`). STUB (I1): reads
-    /// the withheld-Return record (so the liveness scan sees a production
-    /// use) and does nothing.
+    /// read runs (`PaneSession.onReleaseAttentionOpened`, wired in
+    /// `wire(_:)`). Starts a withheld Return's resume, then fills an empty
+    /// wake slot with the default `replacingPending: false`, so it never
+    /// disturbs a ladder retry or a Stop's schedule. It inherits every
+    /// durable guard of `scheduleAutoDeliverIfNeeded`.
     func reconcileAutomaticWake(paneID: PaneID) {
-        _ = self.withheldReturns[paneID]
+        scheduleWithheldReturnResume(paneID: paneID)
+        scheduleAutoDeliverIfNeeded(paneID: paneID)
     }
 
     /// Plan step 6: starts the 2 s resume sleep for a withheld Return.
@@ -642,7 +648,7 @@ extension PaneWorkspace {
         }
         let gate = PeerReleaseGate.evaluate(
             state: session.state,
-            attention: session.attention(at: now),
+            attention: session.releaseAttention(at: now),
             messaging: session.messagingState,
             portIsCurrent: peerChannelIsCurrent(session),
             turnCompletedThisGeneration: turnCompletedThisGeneration(paneID: paneID, generation: session.generation),
@@ -705,7 +711,7 @@ extension PaneWorkspace {
         }
         let gate = PeerReleaseGate.evaluate(
             state: session.state,
-            attention: session.attention(at: now),
+            attention: session.releaseAttention(at: now),
             messaging: session.messagingState,
             portIsCurrent: peerChannelIsCurrent(session),
             turnCompletedThisGeneration: autoDeliverPromptReady(session),
@@ -903,7 +909,7 @@ extension PaneWorkspace {
         }
         let gate = PeerReleaseGate.evaluate(
             state: session.state,
-            attention: session.attention(at: now),
+            attention: session.releaseAttention(at: now),
             messaging: session.messagingState,
             portIsCurrent: peerChannelIsCurrent(session),
             turnCompletedThisGeneration: autoDeliverPromptReady(session),

@@ -1680,6 +1680,11 @@ final class PaneWorkspace {
         session.onAttentionDischarged = { [weak self, id = session.id] in
             self?.attention.notifier.withdraw(paneID: id)
         }
+        // Idle Reconcile Delivery: a busy-to-open change of the release read
+        // re-arms the automatic wake (and a withheld Return's resume).
+        session.onReleaseAttentionOpened = { [weak self, id = session.id] in
+            self?.reconcileAutomaticWake(paneID: id)
+        }
     }
 
     // MARK: - MCP Server Definitions (plan section 5.10)
