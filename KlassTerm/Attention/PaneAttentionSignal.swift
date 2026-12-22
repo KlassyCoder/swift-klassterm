@@ -75,6 +75,20 @@ nonisolated struct PaneAttentionSignal: Equatable, Sendable {
 
     static let stoppedPromptIDsCapacity = 8
 
+    /// STUB (Delivery Input Safety, increment I1, plan step O1). Returns the
+    /// sentinel `["STUB"]`; I3 replaces it with a stored bounded ring
+    /// (capacity `stoppedPromptIDsCapacity`) of prompt ids that became the
+    /// active turn.
+    var startedPromptIDs: [String] { ["STUB"] }
+
+    /// STUB (Delivery Input Safety, increment I1, plan step O2). Returns
+    /// `true` for every input, today's behaviour (every agent-less main
+    /// `Stop` ends the turn); the reducer is unchanged at I1. I3 implements
+    /// decision D4.
+    func mainStopBelongsToActiveTurn(promptID: String?) -> Bool {
+        true
+    }
+
     /// Background Agent Attention (2026-09-25): when the pane's work last
     /// ended with nobody having looked since - set by D1/D2 in
     /// `applying(_:kind:at:)` (a main `Stop`/`StopFailure`, or the last
