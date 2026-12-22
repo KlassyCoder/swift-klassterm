@@ -2,6 +2,16 @@
 set -euo pipefail
 
 # Adapted from Flightdeck's release pipeline. See docs/release.md.
+#
+# INSTALL RULE: only a Developer ID signed build goes in /Applications.
+# Never install an ad-hoc signed or unsigned build there, not even on your
+# own Mac. That rules out the --build app and its preview DMG; use --local
+# or the notarized DMG. macOS ties Full Disk Access, other privacy grants,
+# and login Keychain access to the app's signing identity. An ad-hoc build's
+# identity is its exact binary hash, so the next build loses those grants,
+# the Keychain prompts again, and Little Snitch reports a modified binary.
+# If it happens: run `tccutil reset All com.klassconcepts.KlassTerm`, grant
+# access again, and relaunch.
 usage() {
   cat <<'USAGE'
 Usage:
