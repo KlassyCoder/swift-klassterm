@@ -43,6 +43,17 @@ nonisolated struct PeerGenerationStamp: Equatable, Sendable {
     let at: Date
 }
 
+/// Delivery Input Safety, Amendment 1 (D3-A1): which writer set the live
+/// `nudgePendingSince` stamp. A nudge KlassTerm typed into the terminal was
+/// in the composer with any keys the human added; a Codex native-queue
+/// nudge never touches the composer.
+nonisolated enum PeerNudgeOrigin: Equatable, Sendable {
+    /// KlassTerm typed the nudge into the PTY.
+    case terminal
+    /// Codex native queue; the composer is untouched.
+    case nativeQueue
+}
+
 /// Amendment 2 (F1, F5): what this generation's main session has done.
 nonisolated struct PeerPaneTurnState: Equatable, Sendable {
     let generation: Int

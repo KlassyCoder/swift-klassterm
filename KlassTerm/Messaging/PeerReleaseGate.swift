@@ -88,6 +88,16 @@ nonisolated enum PeerReleaseGate {
         }
     }
 
+    /// Delivery Input Safety, Amendment 1 (D3-A1): whether a main
+    /// `.klasstermNudge` submit acknowledges draft keystrokes.
+    /// `pendingMarkInGeneration ? (pendingOrigin == .terminal) :
+    /// unsentMarkInGeneration`.
+    /// STUB (A1-I1): returns `true`, today's behaviour; a `Bool` has no
+    /// sentinel. Not yet called.
+    static func nudgeMayAcknowledge(unsentMarkInGeneration: Bool, pendingMarkInGeneration: Bool, pendingOrigin: PeerNudgeOrigin?) -> Bool {
+        true
+    }
+
     /// Exhaustive over `PaneAttention` with NO `default:` - a new attention
     /// case must fail to compile here until it is classified (RG10).
     /// `.idle` and `.done` are the allowlist today.

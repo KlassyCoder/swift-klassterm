@@ -811,4 +811,515 @@ struct DeliveryInputSafetyDraftTests {
         try fixture.base.deliver("Stop", from: codex)
         #expect(fixture.workspace.peerReleaseGate(paneID: codex.id) == .closed(.possibleDraft))
     }
+
+    // MARK: - Amendment 1, batch B4 (A1-N1 to A1-N12): which nudge submits acknowledge
+
+    // D3-A1: a main `.klasstermNudge` submit acknowledges draft keystrokes
+    // only when this generation's pending-nudge stamp has origin
+    // `.terminal`, or, with no pending stamp in this generation, when a raw
+    // unsent stamp of this generation exists. A Codex native-queue nudge
+    // never touches the composer, so its submit acknowledges nothing.
+    // Codex counts every key (Return included); Claude does not count a
+    // lone Return. `possibleDraft` is `draft > max(spawn ?? 0, ack ?? 0)`.
+    // Rows that freeze `attention.now` pass the same instant as the
+    // `/deliver` `acceptedAt`, so offers are inside their budget.
+
+    /// The release gate of the Codex pane as it stands now.
+    private func codexGate(_ fixture: C) -> PeerReleaseGateResult {
+        fixture.workspace.peerReleaseGate(paneID: fixture.codex.id)
+    }
+
+    /// The nudge line's main `UserPromptSubmit` and its `Stop` on `/deliver`
+    /// from the Codex pane, both accepted at `at`.
+    private func codexNudgeTurn(_ fixture: C, at: Date = Date()) throws {
+        try fixture.base.deliver("UserPromptSubmit", from: fixture.codex, prompt: P.nudgeLine, acceptedAt: at)
+        try fixture.base.deliver("Stop", from: fixture.codex, acceptedAt: at)
+    }
+
+    /// **Row A1-N1, SP-A1, the finding (bare).** A Codex pane with no nudge
+    /// mark of any kind. The human types `a`, `b`, `c`, Return; then a
+    /// `UserPromptSubmit` carrying the nudge line arrives, and `Stop`.
+    /// Sequence: `a` = 1, `b` = 2, `c` = 3, Return = 4, boundary 4. No
+    /// pending stamp and no unsent stamp, so `nudgeMayAcknowledge(false,
+    /// false, nil)` is false, the acknowledgement stays nil, and 4 > 0
+    /// keeps `possibleDraft`. "Deliver now" is refused and the port holds
+    /// only the human's four keys.
+    ///
+    /// Base (and the A1-I1 stub, which is not wired) acknowledges every main
+    /// nudge: max(nil, 4) = 4; 4 > 4 is false, so the gate opens and the
+    /// nudge is typed after `abc`.
+    ///
+    /// Production edit that makes this fail: keep `if !scheduledSubmit {`
+    /// as the acknowledgement condition (every nudge acknowledges).
+    @Test func a1n1ANudgeSubmitWithNoNudgeMarkAcknowledgesNothing() async throws {
+        let fixture = try await C.make()
+        defer { fixture.stop() }
+        let codex = fixture.codex
+        try #require(codexGate(fixture) == .open, "premise: the Codex pane is idle with no typing")
+        try #require(try Self.kind(ofPrompt: P.nudgeLine) == .klasstermNudge, "premise: the nudge line classifies as a KlassTerm nudge")
+        press(codex, [0x61])
+        press(codex, [0x62])
+        press(codex, [0x63])
+        press(codex, Self.cr)
+        try #require(fixture.workspace.nudgePendingSince[codex.id] == nil, "premise: no pending nudge mark")
+        try #require(fixture.workspace.unsentNudgeSetAt[codex.id] == nil, "premise: no unsent nudge mark")
+        try codexNudgeTurn(fixture)
+
+        #expect(codexGate(fixture) == .closed(.possibleDraft))
+        _ = try fixture.queue("after the unmarked nudge submit")
+        let outcome = fixture.workspace.releasePeerMessages(to: codex.id, inWindow: fixture.base.window, at: Date())
+        #expect(outcome == .blocked(.possibleDraft))
+        #expect(try fixture.base.bytes(codex) == [0x61, 0x62, 0x63, 0x0d])
+    }
+
+    /// **Row A1-N2, SP-A1, native stamp settled (kills the reviewer's
+    /// rule, PC-A1).** The human types `a`, `b`, `c`, Return on the Codex
+    /// pane; the clock moves to the last key plus 11 s (quiet period 10 s,
+    /// plus 1); auto-deliver dispatches one native-queue nudge, which
+    /// settles `.queued` and leaves the native pending stamp live with the
+    /// pickup hold at the same stamp. The native nudge's `UserPromptSubmit`
+    /// and `Stop` arrive. Pending stamp in generation, origin
+    /// `.nativeQueue`: false; acknowledgement nil; 4 > 0. A later "Deliver
+    /// now" is refused and the port holds only `61 62 63 0d`.
+    ///
+    /// Base and the reviewer's rule (any pending or unsent mark) both see
+    /// the live native stamp and acknowledge 4; 4 > 4 is false: `.open`.
+    ///
+    /// Production edit that makes this fail: `nudgeMayAcknowledge` returns
+    /// `unsentMarkInGeneration || pendingMarkInGeneration`; or every nudge
+    /// acknowledges.
+    @Test func a1n2ASettledNativeNudgeSubmitAcknowledgesNothing() async throws {
+        let fixture = try await C.make()
+        defer { fixture.stop() }
+        let codex = fixture.codex
+        press(codex, [0x61])
+        press(codex, [0x62])
+        press(codex, [0x63])
+        press(codex, Self.cr)
+        let k = try #require(codex.lastKeystrokeAt, "premise: the last keystroke was stamped")
+        let dispatchAt = k.addingTimeInterval(11)
+        fixture.workspace.attention.now = { dispatchAt }
+        fixture.workspace.setAutoDeliverPeerMessagesDefault(true)
+        _ = try fixture.queue()
+        _ = try await fixture.dispatch()
+        let pending = try #require(fixture.workspace.nudgePendingSince[codex.id], "premise: the native commit point stamped a pending nudge")
+        try #require(fixture.workspace.codexQueuedNudges[codex.id]?.stamp == pending, "premise: the .queued outcome recorded the pickup hold at the same stamp")
+        try #require(fixture.workspace.unsentNudgeSetAt[codex.id] == nil, "premise: no unsent nudge mark")
+        try #require(try fixture.base.bytes(codex) == [0x61, 0x62, 0x63, 0x0d], "premise: the native dispatch wrote nothing to the PTY")
+        try codexNudgeTurn(fixture, at: dispatchAt)
+
+        #expect(codexGate(fixture) == .closed(.possibleDraft))
+        _ = try fixture.queue("after the native nudge submit")
+        let outcome = fixture.workspace.releasePeerMessages(to: codex.id, inWindow: fixture.base.window, at: Date())
+        #expect(outcome == .blocked(.possibleDraft))
+        #expect(try fixture.base.bytes(codex) == [0x61, 0x62, 0x63, 0x0d])
+    }
+
+    /// **Row A1-N3, SP-A1, the race: the native nudge's `UserPromptSubmit`
+    /// arrives during the runner's await.** As A1-N2, but the native runner
+    /// is held by `HeldCodexPeerQueueRunner`. The submit and `Stop` are
+    /// delivered after the runner is entered and before it is finished, so
+    /// they fall inside the await span by construction. The origin is
+    /// already `.nativeQueue` (written with the stamp before the await), so
+    /// nothing is acknowledged: `.closed(.possibleDraft)` while held. After
+    /// `finish(.queued)` the gate is unchanged and no pickup hold is
+    /// recorded, because the submit cleared the stamp the flight owned.
+    ///
+    /// Base and the reviewer's rule both acknowledge 4 while held: `.open`.
+    ///
+    /// Production edit that makes this fail: the reviewer's rule (PC-A1);
+    /// every nudge acknowledges. (Writing the origin in
+    /// `finishCodexPeerQueue` instead is fail-safe here; A1-N11 kills it.)
+    @Test func a1n3ANativeNudgeSubmitDuringTheRunnersAwaitAcknowledgesNothing() async throws {
+        let fixture = try await C.make()
+        defer { fixture.stop() }
+        let held = HeldCodexPeerQueueRunner()
+        defer { held.finish() }
+        let codex = fixture.codex
+        fixture.recorder.handler = { await held.run($0) }
+        press(codex, [0x61])
+        press(codex, [0x62])
+        press(codex, [0x63])
+        press(codex, Self.cr)
+        let k = try #require(codex.lastKeystrokeAt, "premise: the last keystroke was stamped")
+        let dispatchAt = k.addingTimeInterval(11)
+        fixture.workspace.attention.now = { dispatchAt }
+        fixture.workspace.setAutoDeliverPeerMessagesDefault(true)
+        _ = try fixture.queue()
+        _ = try #require(fixture.scheduleID(), "premise: the send reserved a schedule")
+        fixture.workspace.performScheduledAutoDeliverForTesting(paneID: codex.id)
+        let entered = await StatusLineScriptTests.awaitCondition { held.enteredRequest != nil }
+        try #require(entered, "premise: the production continuation entered the held native runner")
+        let pending = try #require(fixture.workspace.nudgePendingSince[codex.id], "premise: the native commit point stamped before the await")
+        try #require(fixture.workspace.codexPeerQueueFlights[codex.id]?.pendingStamp == pending, "premise: the flight owns the live stamp")
+        try #require(fixture.workspace.codexQueuedNudges[codex.id] == nil, "premise: no pickup hold before the runner returns")
+        try #require(!held.returned, "premise: the runner is still held")
+
+        try codexNudgeTurn(fixture, at: dispatchAt)
+        #expect(codexGate(fixture) == .closed(.possibleDraft), "while held: the native nudge submit acknowledged nothing")
+
+        held.finish(.queued(hasWarnings: false))
+        await fixture.workspace.awaitCodexPeerQueueForTesting(paneID: codex.id)
+        try #require(held.returned, "premise: the join awaited the held runner")
+        #expect(codexGate(fixture) == .closed(.possibleDraft), "after finish: still nothing acknowledged")
+        #expect(fixture.workspace.codexQueuedNudges[codex.id] == nil)
+        #expect(try fixture.base.bytes(codex) == [0x61, 0x62, 0x63, 0x0d])
+    }
+
+    /// **Row A1-N4, A1-R3, a terminal stamp replaced by a native one.**
+    /// Auto-deliver off. "Deliver now" at `t0` types the nudge and the CR
+    /// continuation submits it; no nudge `UserPromptSubmit` follows. The
+    /// human types `a`, `b`, `c`, Return. The clock moves to `t0 + 31`: 31
+    /// >= 30, so the 30 s window has passed and auto-deliver (now on)
+    /// dispatches natively, overwriting the stamp at `t0 + 31` with origin
+    /// `.nativeQueue`. Its submit acknowledges nothing; 4 > 0.
+    ///
+    /// Base acknowledges 4: `.open`.
+    ///
+    /// Production edit that makes this fail: no origin write at the native
+    /// commit point (the terminal origin stays and acknowledges 4).
+    @Test func a1n4ANativeStampThatReplacesATerminalOneAcknowledgesNothing() async throws {
+        let fixture = try await C.make()
+        defer { fixture.stop() }
+        let codex = fixture.codex
+        _ = try fixture.queue()
+        try #require(fixture.scheduleID() == nil, "premise: auto-deliver is off, so the send scheduled nothing")
+        let t0 = Date()
+        let released = fixture.workspace.releasePeerMessages(to: codex.id, inWindow: fixture.base.window, at: t0)
+        try #require(released == .released, "premise: Deliver now typed the nudge")
+        fixture.workspace.performPendingReleaseReturnForTesting(paneID: codex.id)
+        try #require(try fixture.base.bytes(codex) == P.nudgeBytes + Self.cr, "premise: the CR continuation submitted the nudge")
+        try #require(fixture.workspace.nudgePendingSince[codex.id]?.at == t0, "premise: the terminal stamp is still live, unanswered")
+        press(codex, [0x61])
+        press(codex, [0x62])
+        press(codex, [0x63])
+        press(codex, Self.cr)
+        let dispatchAt = t0.addingTimeInterval(31)
+        fixture.workspace.attention.now = { dispatchAt }
+        fixture.workspace.setAutoDeliverPeerMessagesDefault(true)
+        _ = try await fixture.dispatch()
+        try #require(fixture.workspace.nudgePendingSince[codex.id]?.at == dispatchAt, "premise: the native dispatch overwrote the terminal stamp")
+        try codexNudgeTurn(fixture, at: dispatchAt)
+
+        #expect(codexGate(fixture) == .closed(.possibleDraft))
+        #expect(try fixture.base.bytes(codex) == P.nudgeBytes + Self.cr + [0x61, 0x62, 0x63, 0x0d])
+    }
+
+    /// **Row A1-N5, SP-A2, Codex terminal recovery through the raw unsent
+    /// stamp (guard).** "Deliver now" at `t0`; the human presses `ESC[A`
+    /// before the CR, so the CR continuation (clock frozen at `t0`) marks
+    /// the nudge unsent at `t0` and clears the pending stamp. The human
+    /// presses Return; the nudge's `UserPromptSubmit` and `Stop` follow.
+    /// Arrow = 1, Return = 2, boundary 2. No pending stamp, raw unsent
+    /// stamp present: true; acknowledgement 2; 2 > 2 is false: `.open`,
+    /// and the unsent mark is cleared. Green on base and at the stub.
+    ///
+    /// `isNudgeUnsent` would read false here (the Codex Return's draft
+    /// clock is later than `t0`), so reading the unsent arm through it
+    /// gives `.closed(.possibleDraft)`.
+    ///
+    /// Production edit that makes this fail: read the unsent arm through
+    /// `isNudgeUnsent`; compute the evidence after the marks are cleared.
+    @Test func a1n5ACodexHumanReturnOnAnUnsentNudgeLiftsTheKeysPressedIntoIt() async throws {
+        let fixture = try await C.make()
+        defer { fixture.stop() }
+        let codex = fixture.codex
+        _ = try fixture.queue()
+        let t0 = Date()
+        let released = fixture.workspace.releasePeerMessages(to: codex.id, inWindow: fixture.base.window, at: t0)
+        try #require(released == .released, "premise: Deliver now typed the nudge")
+        press(codex, Self.arrowUp)
+        fixture.workspace.attention.now = { t0 }
+        fixture.workspace.performPendingReleaseReturnForTesting(paneID: codex.id)
+        try #require(fixture.workspace.nudgePendingSince[codex.id] == nil, "premise: the withheld CR cleared the pending stamp")
+        press(codex, Self.cr)
+        try #require(fixture.workspace.unsentNudgeSetAt[codex.id]?.at == t0, "premise: the raw unsent stamp is at t0")
+        let returnAt = try #require(codex.lastKeystrokeAt, "premise: the Return was stamped")
+        try #require(returnAt > t0, "premise: the Return is later than the unsent stamp, so isNudgeUnsent reads false")
+        try #require(codexGate(fixture) == .closed(.possibleDraft), "premise: the arrow and Return are draft evidence")
+        try codexNudgeTurn(fixture, at: t0)
+
+        #expect(codexGate(fixture) == .open)
+        #expect(fixture.workspace.unsentNudgeSetAt[codex.id] == nil)
+        #expect(try fixture.base.bytes(codex) == P.nudgeBytes + Self.arrowUp + Self.cr)
+    }
+
+    /// **Row A1-N6, SP-A2, a terminal pending stamp with keys in the CR gap
+    /// (guard, two arms).** Bert (Claude). Arm "manual": "Deliver now"
+    /// types the nudge (origin `.terminal`, PR:118). Arm "automatic": the
+    /// toggle is on and the scheduled continuation types it (origin
+    /// `.terminal`, PR:710). Both: Bert types `x` and Return inside the
+    /// 150 ms gap, the nudge's `/deliver` `UserPromptSubmit` arrives, then
+    /// the CR continuation runs (it finds the stamp gone and writes
+    /// nothing), then `/hook` UPS, `/hook` Stop, `/deliver` Stop. `x` = 1,
+    /// boundary 1. Pending stamp in generation, origin `.terminal`: true;
+    /// acknowledgement 1; 1 > 1 is false: `.open`. Green on base and at the
+    /// stub.
+    ///
+    /// Production edit that makes this fail: decide by the unsent arm only;
+    /// no origin write at PR:118 (manual arm) or PR:710 (automatic arm).
+    @Test(arguments: ["manual", "automatic"])
+    func a1n6ATerminalNudgeSubmitAcknowledgesKeysTypedInTheCRGap(arm: String) async throws {
+        let fixture = try await P.make()
+        defer { fixture.stop() }
+        let bert = fixture.bert
+        if arm == "manual" {
+            _ = try fixture.queue(from: fixture.alice, to: bert, body: "nudge me")
+            try #require(release(fixture, bert) == .released, "premise: Deliver now typed the nudge")
+        } else {
+            fixture.workspace.setAutoDeliverPeerMessages(paneID: bert.id, enabled: true)
+            _ = try fixture.queue(from: fixture.alice, to: bert, body: "nudge me")
+            fixture.workspace.performScheduledAutoDeliverForTesting(paneID: bert.id)
+            try #require(fixture.workspace.pendingReleaseReturns[bert.id] != nil, "premise: the automatic nudge was typed and its CR is pending")
+        }
+        try #require(try fixture.bytes(bert) == P.nudgeBytes, "premise: only the nudge is on the port")
+        try #require(fixture.workspace.nudgePendingSince[bert.id]?.generation == bert.generation, "premise: the terminal stamp is live in this generation")
+        press(bert, [0x78])
+        press(bert, Self.cr)
+        try fixture.deliver("UserPromptSubmit", from: bert, prompt: P.nudgeLine)
+        fixture.workspace.performPendingReleaseReturnForTesting(paneID: bert.id)
+        hook(bert, "UserPromptSubmit", "N")
+        hook(bert, "Stop", "N")
+        try fixture.deliver("Stop", from: bert)
+
+        #expect(gate(fixture, bert) == .open)
+        #expect(fixture.workspace.unsentNudgeSetAt[bert.id] == nil)
+        #expect(try fixture.bytes(bert) == P.nudgeBytes + [0x78, 0x0d])
+    }
+
+    /// **Row A1-N7, A1-R5, generation.** Bert leaves an unsent nudge in
+    /// generation 1 (the `PeerDraftStallTests.leaveAnUnsentNudge` steps:
+    /// release, a stale needs-you withholds the CR, the visit clears
+    /// needs-you). Bert respawns and generation 2 completes a turn. He
+    /// types `a` and Return; a nudge `UserPromptSubmit` and `Stop` arrive
+    /// in generation 2. Generation 1 had no keys, so spawn sequence 0; `a`
+    /// = 1, boundary 1. The generation-1 unsent stamp is out of generation:
+    /// false; acknowledgement nil; 1 > 0 keeps `possibleDraft`.
+    ///
+    /// Base acknowledges 1: `.open`.
+    ///
+    /// Production edit that makes this fail: compare neither stamp's
+    /// generation with the session's (the generation-1 unsent stamp lets a
+    /// generation-2 nudge acknowledge).
+    @Test func a1n7AnEarlierGenerationsUnsentMarkDoesNotLetANudgeAcknowledge() async throws {
+        let fixture = try await P.make()
+        defer { fixture.stop() }
+        let bert = fixture.bert
+        _ = try fixture.queue(from: fixture.alice, to: bert, body: "stuck")
+        try #require(release(fixture, bert) == .released, "premise: the release went through")
+        try fixture.raiseIdleNeedsYou(bert)
+        fixture.workspace.performPendingReleaseReturnForTesting(paneID: bert.id)
+        fixture.workspace.selectPane(id: bert.id)
+        try #require(bert.attention == .idle, "premise: the visit cleared needs-you")
+        try #require(release(fixture, bert) == .blocked(.nudgeUnsent), "premise: the nudge is unsent")
+        try #require(try fixture.bytes(bert) == P.nudgeBytes, "premise: only the nudge was written")
+
+        let port = try fixture.port(bert)
+        port.simulateTermination(generation: port.currentGeneration, rawWaitStatus: 0)
+        bert.restart()
+        try #require(bert.state == .running, "premise: respawned")
+        try fixture.deliver("Stop", from: bert, attempt: 2)
+        let unsent = try #require(fixture.workspace.unsentNudgeSetAt[bert.id], "premise: the generation-1 unsent stamp survived the respawn")
+        try #require(unsent.generation != bert.generation, "premise: the surviving unsent stamp is from another generation")
+        try #require(fixture.workspace.nudgePendingSince[bert.id] == nil, "premise: no pending stamp")
+        try #require(gate(fixture, bert) == .open, "premise: generation 2 completed a turn and nothing is typed in it")
+
+        press(bert, [0x61])
+        press(bert, Self.cr)
+        try fixture.deliver("UserPromptSubmit", from: bert, prompt: P.nudgeLine, attempt: 2)
+        try fixture.deliver("Stop", from: bert, attempt: 2)
+        #expect(gate(fixture, bert) == .closed(.possibleDraft))
+    }
+
+    /// **Row A1-N8, A1-R4, a stale terminal origin after an answered
+    /// nudge.** "Deliver now", the CR continuation submits, and the nudge's
+    /// `UserPromptSubmit` and `Stop` answer it: the stamp is cleared, the
+    /// origin is left `.terminal` (unread). The human types `a`, `b`, `c`,
+    /// Return; a second nudge `UserPromptSubmit` and `Stop` arrive. No
+    /// stamp, no unsent stamp: false; the acknowledgement stays nil (the
+    /// first submit acknowledged boundary nil); 4 > 0.
+    ///
+    /// Base acknowledges 4: `.open`.
+    ///
+    /// Production edit that makes this fail: read the origin without
+    /// requiring a pending stamp of this generation (`pendingOrigin ==
+    /// .terminal` alone acknowledges 4).
+    @Test func a1n8AStaleTerminalOriginWithNoStampAcknowledgesNothing() async throws {
+        let fixture = try await C.make()
+        defer { fixture.stop() }
+        let codex = fixture.codex
+        _ = try fixture.queue()
+        let released = fixture.workspace.releasePeerMessages(to: codex.id, inWindow: fixture.base.window, at: Date())
+        try #require(released == .released, "premise: Deliver now typed the nudge")
+        fixture.workspace.performPendingReleaseReturnForTesting(paneID: codex.id)
+        try #require(try fixture.base.bytes(codex) == P.nudgeBytes + Self.cr, "premise: the CR continuation submitted the nudge")
+        try codexNudgeTurn(fixture)
+        try #require(fixture.workspace.nudgePendingSince[codex.id] == nil, "premise: the answering submit cleared the pending stamp")
+        try #require(fixture.workspace.unsentNudgeSetAt[codex.id] == nil, "premise: no unsent stamp")
+        try #require(codexGate(fixture) == .open, "premise: the answered nudge left the pane idle and clean")
+        press(codex, [0x61])
+        press(codex, [0x62])
+        press(codex, [0x63])
+        press(codex, Self.cr)
+        try codexNudgeTurn(fixture)
+
+        #expect(codexGate(fixture) == .closed(.possibleDraft))
+        #expect(fixture.workspace.nudgePendingOrigin[codex.id] == .terminal, "fixture discriminates the stale-origin mutation: the answered nudge's origin is still .terminal")
+    }
+
+    /// **Row A1-N9, SP-A1, the pure table.** `pendingMarkInGeneration ?
+    /// (pendingOrigin == .terminal) : unsentMarkInGeneration`:
+    /// (F,F,nil) F; (F,F,.terminal) F (an origin with no stamp is unread);
+    /// (T,F,.nativeQueue) T; (F,T,.terminal) T; (F,T,.nativeQueue) F;
+    /// (F,T,nil) F (fail-safe, A1-R8); (T,T,.nativeQueue) F (native wins);
+    /// (T,T,.terminal) T.
+    ///
+    /// The A1-I1 stub returns `true`, so the five F rows are red and the
+    /// three T rows are green at the stub.
+    ///
+    /// Production edit that makes this fail: `||` of the two marks; check
+    /// the unsent mark first; treat a nil origin as `.terminal`; read the
+    /// origin without the pending mark.
+    @Test func a1n9NudgeMayAcknowledgeTable() {
+        #expect(!PeerReleaseGate.nudgeMayAcknowledge(unsentMarkInGeneration: false, pendingMarkInGeneration: false, pendingOrigin: nil))
+        #expect(!PeerReleaseGate.nudgeMayAcknowledge(unsentMarkInGeneration: false, pendingMarkInGeneration: false, pendingOrigin: .terminal))
+        #expect(PeerReleaseGate.nudgeMayAcknowledge(unsentMarkInGeneration: true, pendingMarkInGeneration: false, pendingOrigin: .nativeQueue))
+        #expect(PeerReleaseGate.nudgeMayAcknowledge(unsentMarkInGeneration: false, pendingMarkInGeneration: true, pendingOrigin: .terminal))
+        #expect(!PeerReleaseGate.nudgeMayAcknowledge(unsentMarkInGeneration: false, pendingMarkInGeneration: true, pendingOrigin: .nativeQueue))
+        #expect(!PeerReleaseGate.nudgeMayAcknowledge(unsentMarkInGeneration: false, pendingMarkInGeneration: true, pendingOrigin: nil))
+        #expect(!PeerReleaseGate.nudgeMayAcknowledge(unsentMarkInGeneration: true, pendingMarkInGeneration: true, pendingOrigin: .nativeQueue))
+        #expect(PeerReleaseGate.nudgeMayAcknowledge(unsentMarkInGeneration: true, pendingMarkInGeneration: true, pendingOrigin: .terminal))
+    }
+
+    /// **Row A1-N10, A1-R7, a native stamp outweighs a raw unsent stamp.**
+    /// "Deliver now" at `t0`; `ESC[A` before the CR, so the CR
+    /// continuation (clock at `t0`) marks the nudge unsent at `t0`; the
+    /// human presses Return. No `UserPromptSubmit`. The clock moves past
+    /// both the 30 s window (`t0 + 31`) and the quiet period (Return + 11
+    /// s); auto-deliver (now on) dispatches natively, since `isNudgeUnsent`
+    /// reads false (the Return is later than `t0`). Both marks are live.
+    /// The native nudge's submit: pending in generation, origin
+    /// `.nativeQueue`: false; arrow = 1, Return = 2; 2 > 0.
+    ///
+    /// Base acknowledges 2: `.open`. At the A1-I1 stub the origin premise
+    /// fails first (`nil`), which the amendment declares.
+    ///
+    /// Production edit that makes this fail: check the unsent stamp before
+    /// the pending stamp (the unsent arm acknowledges 2).
+    @Test func a1n10ANativeStampOutweighsARawUnsentStamp() async throws {
+        let fixture = try await C.make()
+        defer { fixture.stop() }
+        let codex = fixture.codex
+        _ = try fixture.queue()
+        let t0 = Date()
+        let released = fixture.workspace.releasePeerMessages(to: codex.id, inWindow: fixture.base.window, at: t0)
+        try #require(released == .released, "premise: Deliver now typed the nudge")
+        press(codex, Self.arrowUp)
+        fixture.workspace.attention.now = { t0 }
+        fixture.workspace.performPendingReleaseReturnForTesting(paneID: codex.id)
+        press(codex, Self.cr)
+        let k = try #require(codex.lastKeystrokeAt, "premise: the Return was stamped")
+        try #require(k > t0, "premise: the Return is later than the unsent stamp, so isNudgeUnsent reads false and native dispatch passes")
+        try #require(fixture.workspace.unsentNudgeSetAt[codex.id]?.at == t0, "premise: the raw unsent stamp is at t0")
+        let dispatchAt = max(t0.addingTimeInterval(31), k.addingTimeInterval(11))
+        fixture.workspace.attention.now = { dispatchAt }
+        fixture.workspace.setAutoDeliverPeerMessagesDefault(true)
+        _ = try await fixture.dispatch()
+        try #require(fixture.workspace.unsentNudgeSetAt[codex.id]?.generation == codex.generation, "premise: the raw unsent stamp is still live")
+        try #require(fixture.workspace.nudgePendingSince[codex.id]?.at == dispatchAt, "premise: the native dispatch stamped a pending nudge")
+        try #require(fixture.workspace.nudgePendingOrigin[codex.id] == .nativeQueue, "premise: the native stamp's origin is recorded")
+        try codexNudgeTurn(fixture, at: dispatchAt)
+
+        #expect(codexGate(fixture) == .closed(.possibleDraft))
+        #expect(try fixture.base.bytes(codex) == P.nudgeBytes + Self.arrowUp + Self.cr)
+    }
+
+    /// **Row A1-N11, A1-R1 and A1-R2, the origin is recorded at each
+    /// writer.** Arm "deliverNow": Codex "Deliver now" records `.terminal`
+    /// (PR:118). Arm "claudeAutomatic": Bert's scheduled continuation
+    /// records `.terminal` (PR:710). Arm "nativeQueue": with the native
+    /// runner held, the entered flight has already recorded `.nativeQueue`
+    /// (PR:908, before the await); after `finish(.queued)` it is still
+    /// `.nativeQueue` and the pickup hold is at the live stamp. Each arm
+    /// first requires the stamp it pairs with. Red at the stub (`nil`).
+    ///
+    /// Production edit that makes this fail: drop the origin write at any
+    /// of the three writers; write `.nativeQueue` in `finishCodexPeerQueue`
+    /// instead of at the commit point (nil while held); write the wrong
+    /// case.
+    @Test(arguments: ["deliverNow", "claudeAutomatic", "nativeQueue"])
+    func a1n11TheOriginIsRecordedWithEveryPendingStamp(arm: String) async throws {
+        switch arm {
+        case "deliverNow":
+            let fixture = try await C.make()
+            defer { fixture.stop() }
+            let codex = fixture.codex
+            _ = try fixture.queue()
+            let released = fixture.workspace.releasePeerMessages(to: codex.id, inWindow: fixture.base.window, at: Date())
+            try #require(released == .released, "premise: Deliver now typed the nudge")
+            try #require(fixture.workspace.nudgePendingSince[codex.id] != nil, "premise: Deliver now stamped a pending nudge")
+            #expect(fixture.workspace.nudgePendingOrigin[codex.id] == .terminal)
+        case "claudeAutomatic":
+            let fixture = try await P.make()
+            defer { fixture.stop() }
+            let bert = fixture.bert
+            fixture.workspace.setAutoDeliverPeerMessages(paneID: bert.id, enabled: true)
+            _ = try fixture.queue(from: fixture.alice, to: bert, body: "nudge me")
+            fixture.workspace.performScheduledAutoDeliverForTesting(paneID: bert.id)
+            try #require(try fixture.bytes(bert) == P.nudgeBytes, "premise: the automatic continuation typed the nudge")
+            try #require(fixture.workspace.nudgePendingSince[bert.id] != nil, "premise: the automatic nudge stamped a pending nudge")
+            #expect(fixture.workspace.nudgePendingOrigin[bert.id] == .terminal)
+        default:
+            let fixture = try await C.make()
+            defer { fixture.stop() }
+            let held = HeldCodexPeerQueueRunner()
+            defer { held.finish() }
+            let codex = fixture.codex
+            fixture.recorder.handler = { await held.run($0) }
+            fixture.workspace.setAutoDeliverPeerMessagesDefault(true)
+            _ = try fixture.queue()
+            _ = try #require(fixture.scheduleID(), "premise: the send reserved a schedule")
+            fixture.workspace.performScheduledAutoDeliverForTesting(paneID: codex.id)
+            let entered = await StatusLineScriptTests.awaitCondition { held.enteredRequest != nil }
+            try #require(entered, "premise: the production continuation entered the held native runner")
+            try #require(!held.returned, "premise: the runner is still held")
+            try #require(fixture.workspace.nudgePendingSince[codex.id] != nil, "premise: the native commit point stamped before the await")
+            #expect(fixture.workspace.nudgePendingOrigin[codex.id] == .nativeQueue, "while held: recorded at the commit point")
+
+            held.finish(.queued(hasWarnings: false))
+            await fixture.workspace.awaitCodexPeerQueueForTesting(paneID: codex.id)
+            try #require(held.returned, "premise: the join awaited the held runner")
+            let pending = try #require(fixture.workspace.nudgePendingSince[codex.id], "premise: a .queued outcome keeps the stamp")
+            #expect(fixture.workspace.codexQueuedNudges[codex.id]?.stamp == pending)
+            #expect(fixture.workspace.nudgePendingOrigin[codex.id] == .nativeQueue, "after finish: still .nativeQueue")
+        }
+    }
+
+    /// **Row A1-N12, SP-A3, the seam scan.** In
+    /// `PaneWorkspace+PeerRelease.swift`, comments stripped,
+    /// `handlePeerReleaseSideEffects` decides a nudge's acknowledgement
+    /// through `PeerReleaseGate.nudgeMayAcknowledge(` and passes
+    /// `nudgePendingOrigin[paneID]`, and compares no origin itself (no
+    /// `== .terminal`, `!= .terminal` or `.nativeQueue` in the body; bare
+    /// `.terminal` is the pane-runtime case). Non-vacuity: the body is
+    /// found, non-empty, and is the one handling `UserPromptSubmit`.
+    ///
+    /// Production edit that makes this fail: an inline condition in
+    /// `handlePeerReleaseSideEffects` instead of the pure function; not
+    /// passing the recorded origin.
+    @Test func a1n12TheWorkspaceDecidesNudgeAcknowledgementThroughTheGate() throws {
+        let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("KlassTerm/Workspace/PaneWorkspace+PeerRelease.swift")
+        let text = LaunchWiringSourceScanTests.strippingComments(try String(contentsOf: url, encoding: .utf8))
+        let effects = try Self.body(ofFunction: "handlePeerReleaseSideEffects", in: text)
+        try #require(effects.count > 2, "handlePeerReleaseSideEffects's body is not empty")
+        try #require(effects.contains("\"UserPromptSubmit\""), "premise: the scanned body handles UserPromptSubmit")
+        #expect(effects.contains("PeerReleaseGate.nudgeMayAcknowledge("))
+        #expect(effects.contains("nudgePendingOrigin[paneID]"))
+        // `.terminal` alone would match `case .terminal(let session)?`, the
+        // pane-runtime guard, so the comparison spellings are pinned.
+        #expect(!effects.contains("== .terminal"))
+        #expect(!effects.contains("!= .terminal"))
+        #expect(!effects.contains(".nativeQueue"))
+    }
 }

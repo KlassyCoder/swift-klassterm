@@ -158,7 +158,9 @@ struct CodexPeerAutoDeliverTaskHopTests {
         try #require(fixture.workspace.peerReleaseGate(paneID: fixture.codex.id) == .closed(.possibleDraft))
         fixture.codex.sendFromKeyboard([0x0d])
         let typedAt = try #require(fixture.codex.lastKeystrokeAt)
-        let answer = try fixture.base.deliver("UserPromptSubmit", from: fixture.codex, prompt: PeerReleaseFixture.nudgeLine)
+        // Amendment 1 (D3-A1): a human prompt, since a nudge prompt with no
+        // nudge mark live acknowledges nothing.
+        let answer = try fixture.base.deliver("UserPromptSubmit", from: fixture.codex, prompt: "the human's own prompt")
         try #require(answer.offered == [id])
         let fresh = try fixture.queue("waiting after the real submitted prompt")
         try #require(fresh != id)
@@ -203,7 +205,9 @@ struct CodexPeerAutoDeliverTaskHopTests {
             fixture.codex.sendFromKeyboard([0x0d])
             typedAt = try #require(fixture.codex.lastKeystrokeAt)
             expectedBytes = [0x61, 0x0d]
-            let answer = try fixture.base.deliver("UserPromptSubmit", from: fixture.codex, prompt: PeerReleaseFixture.nudgeLine)
+            // Amendment 1 (D3-A1): a human prompt, since a nudge prompt with
+            // no nudge mark live acknowledges nothing.
+            let answer = try fixture.base.deliver("UserPromptSubmit", from: fixture.codex, prompt: "the human's own prompt")
             try #require(answer.offered == [id], "premise: real prompt submission consumed the original row")
             waitingID = try fixture.queue("waiting after the submitted draft")
             try #require(waitingID != id)
