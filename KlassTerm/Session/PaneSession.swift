@@ -777,6 +777,13 @@ final class PaneSession: ChildProcessPortDelegate, Identifiable {
         }
     }
 
+    /// One `.notice` line, pane id only: an `idle_prompt` ended the open turn
+    /// for the release gate (Amendment 2, D13). A helper, so `applyHookEvent`
+    /// keeps the raise diagnostic as its only `.notice` write.
+    private func logIdlePromptEndedTurn() {
+        Log.attention.notice("PaneSession: turn ended for delivery by idle notification pane=\(self.id.rawValue.uuidString, privacy: .public)")
+    }
+
     /// One `.notice` line with the cleared count only.
     private func logHumanPromptClear(from old: PaneAttentionSignal, to new: PaneAttentionSignal) {
         let count = old.pendingBackgroundPrompts.count - new.pendingBackgroundPrompts.count
@@ -894,7 +901,7 @@ final class PaneSession: ChildProcessPortDelegate, Identifiable {
         // turn for the gate only; the rail is unchanged.
         let idleEnded = next.idlePromptEndedTurnID(for: event, kind: cli, mainSessionID: claudeSessionID, at: now)
         if let idleEnded, !deliverStoppedPromptIDs.contains(idleEnded) {
-            Log.attention.notice("PaneSession: turn ended for delivery by idle notification pane=\(self.id.rawValue.uuidString, privacy: .public)")
+            logIdlePromptEndedTurn()
         }
         if next != attentionSignal || idleEnded != nil {
             assignAttentionSignal(next, at: now, endingForGate: idleEnded)
