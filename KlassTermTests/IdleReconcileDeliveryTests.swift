@@ -58,12 +58,17 @@ struct IdleReconcileDeliveryTests {
     }
 
     /// The pane's pending resume slot and its real Task's held 2 s sleep.
-    /// Purpose-filtered, not timer-filtered, so an implementation that keys
-    /// the sleep by another id still matches instead of hanging the await.
+    /// Purpose-filtered when waiting, so a keying change cannot hang the
+    /// await, then checked by value: the held entry must be the pending
+    /// slot's own sleep (`timerID == slot.id`, both the production
+    /// `resumeID`). Without that check a duplicate resume Task (the P30
+    /// mutation) hands back the replaced Task's entry and the caller then
+    /// awaits a sleep nobody releases, which hangs instead of failing.
     private static func resumeEntry(_ workspace: PaneWorkspace, _ sleeper: HeldPromptScheduleSleeper, _ session: PaneSession) async throws -> (slot: Resume, entry: Entry) {
         let slot = try #require(workspace.withheldReturnResumes[session.id], "no withheld-Return resume is pending")
         let entered = await sleeper.entered(after: 0, task: slot.task, purpose: .resumeReturn)
         let entry = try #require(entered, "the resume's real Task did not enter the held sleeper")
+        try #require(entry.request.timerID == slot.id, "the held resume sleep is not the pending slot's own (a second resume Task was started)")
         return (slot, entry)
     }
 
@@ -1550,12 +1555,61 @@ struct IdleReconcileDeliveryTests {
         let resume = try await h.resumeEntry()
         #expect(h.workspace.withheldReturnResumeIDForTesting(paneID: h.bert.id) == resume.slot.id, "the testing accessor does not report the pending resume")
         try h.deliver("Stop", promptID: "g")
-        #expect(h.workspace.withheldReturnResumes[h.bert.id]?.id == resume.slot.id, "a second trigger replaced the pending resume")
+        // By value, before any await on a held sleeper: a second trigger that
+        // replaced the slot (P30) must fail here, not hang the release below.
+        try #require(h.workspace.withheldReturnResumes[h.bert.id]?.id == resume.slot.id, "a second trigger replaced the pending resume")
+        for _ in 0..<10 { await Task.yield() }
+        try #require(h.sleeper.entries.filter { $0.request.purpose == .resumeReturn }.count == 1, "a second trigger started a second resume sleep")
         #expect(h.workspace.withheldReturnResumeIDForTesting(paneID: h.bert.id) == resume.slot.id)
         h.clock.now = h.clock.now.addingTimeInterval(2)
         await h.release(resume)
         #expect(h.sleeper.entries.filter { $0.request.purpose == .resumeReturn }.count == 1, "more than one resume sleep was started")
         #expect(try h.bytes() == P.nudgeBytes + [0x0d], "the pending resume did not write the CR once")
+    }
+
+    /// **Row 12 (review finding 12, SP6).** A main human `UserPromptSubmit`
+    /// that opens a turn arms no wake, whatever is waiting. Setup: toggle on,
+    /// turn p completed on both routes, three 3,500-unit messages queued (the
+    /// send armed a wake, which the fixture drops so the slot is empty), then
+    /// human prompt q on both routes. The prompt's own `/deliver` offers what
+    /// fits the 8,000-unit budget (at most two of the three, 3 x 3,500 =
+    /// 10,500 > 8,000), so at least one message is still waiting and every
+    /// durable guard of `scheduleAutoDeliverIfNeeded` passes: only the
+    /// absence of a schedule call keeps the slot empty.
+    ///
+    /// Production edit that makes this fail: in
+    /// `handlePeerReleaseSideEffects`, after `reconcileWeeklyUsagePrompt`,
+    /// call `scheduleAutoDeliverIfNeeded` for a `UserPromptSubmit` (the P16
+    /// mutation).
+    @Test func aMainPromptOpeningATurnArmsNoWake() async throws {
+        let h = try await Harness.make()
+        defer { h.stop() }
+        h.workspace.setAutoDeliverPeerMessages(paneID: h.bert.id, enabled: true)
+        try h.deliver("UserPromptSubmit", prompt: "first", promptID: "p")
+        h.hook("UserPromptSubmit", "p")
+        h.clock.now = h.clock.now.addingTimeInterval(1)
+        h.hook("Stop", "p")
+        try h.deliver("Stop", promptID: "p")
+        try #require(h.bert.attentionSignal.activePromptID == nil, "premise: turn p ended")
+        try #require(h.live() == nil, "premise: nothing waited at turn p's Stop, so no wake exists")
+
+        let body = String(repeating: "x", count: 3_500)
+        _ = try h.queue(body + "1")
+        _ = try h.queue(body + "2")
+        _ = try h.queue(body + "3")
+        try #require(h.waiting() == 3, "premise: three messages wait")
+        try h.dropLiveWake()
+        let sleepsBefore = h.sleeper.entries.count
+
+        h.clock.now = h.clock.now.addingTimeInterval(5)
+        h.hook("UserPromptSubmit", "q")
+        try h.deliver("UserPromptSubmit", prompt: "carry on", promptID: "q")
+        try #require(h.bert.attentionSignal.activePromptID == "q", "premise: prompt q opened a main turn")
+        try #require(h.waiting() >= 1, "premise: a message still waits after the prompt's own offer, so a schedule call would not be refused for emptiness")
+        #expect(h.live() == nil, "a main UserPromptSubmit armed an auto-deliver schedule")
+        for _ in 0..<10 { await Task.yield() }
+        #expect(h.sleeper.entries.count == sleepsBefore, "a main UserPromptSubmit started a held sleep")
+        #expect(h.workspace.withheldReturnResumes[h.bert.id] == nil, "a main UserPromptSubmit armed a resume")
     }
 
     /// **Row IR58, SP2.** Main idle, a1 running: "Deliver now" writes nb; a1's

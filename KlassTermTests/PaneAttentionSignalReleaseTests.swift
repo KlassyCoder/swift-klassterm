@@ -665,6 +665,54 @@ struct PaneAttentionSignalReleaseTests {
         #expect(cleared.agents == signal.agents, "the clear touched the agent map")
         #expect(cleared.activePromptID == nil, "the clear opened a main turn")
     }
+
+    // MARK: - Review finding 11: StopFailure carries the S1/S2 evidence
+
+    /// **Review finding 11, main arm (B09).** A main `StopFailure` (the event
+    /// Claude Code fires instead of `Stop` on an API error) of turn p2 whose
+    /// `background_tasks` snapshot omits a1 clears a1's keyed prompt raised
+    /// at t0+10, at t0+20 (10.0 s, meets `>= 10`). Paired refusal: the same
+    /// event at t0+15 (5 s, inside the skew) leaves it pending, so the
+    /// positive arm clears because of the snapshot rule and age, not
+    /// because StopFailure clears everything.
+    ///
+    /// Production edit that makes this fail: drop `StopFailure` from
+    /// `isMainStop` in `applyBackgroundPromptStep` (the B09 mutation), so a
+    /// ghost keyed prompt survives the failed turn's own snapshot.
+    @Test func aMainStopFailureSnapshotOmittingTheAgentClearsItsPrompt() throws {
+        let raised = try Self.raisedByA1()
+        try #require(raised.pendingBackgroundPrompts[Self.a1] == Fx.at(10), "premise: the raise recorded a pending prompt for a1")
+        let failed = HookEvent(hookEventName: "StopFailure", promptID: "p2", backgroundTasks: [])
+
+        let early = raised.then(Fx.ups("p2"), at: 12).then(failed, at: 15)
+        try #require(early.activePromptID == nil, "premise: the StopFailure ended turn p2 (early arm)")
+        #expect(early.pendingBackgroundPrompts[Self.a1] == Fx.at(10), "a main StopFailure snapshot 5 s after the raise cleared the prompt")
+
+        let late = raised.then(Fx.ups("p2"), at: 12).then(failed, at: 20)
+        try #require(late.activePromptID == nil, "premise: the StopFailure ended turn p2")
+        #expect(late.pendingBackgroundPrompts[Self.a1] == nil, "a main StopFailure snapshot omitting a1 10 s after its raise did not clear the prompt")
+    }
+
+    /// **Review finding 11, agent arm (B08).** a1's own agent-carrying
+    /// `StopFailure` at t0+15 (5 s after the raise, inside the skew, so only
+    /// the agent-stop rule can clear it) clears a1's prompt and sets the hold
+    /// at t0+15, exactly as `SubagentStop` does (IR6). Premise: the event
+    /// stopped a1 and left the main turn alone.
+    ///
+    /// Production edit that makes this fail: drop `StopFailure` from
+    /// `isAgentStop` in `applyBackgroundPromptStep` (the B08 mutation): the
+    /// prompt stays pending and no hold is set.
+    @Test func anAgentStopFailureClearsItsPromptAndStartsTheHold() throws {
+        let visited = try Self.raisedByA1().discharged()
+        try #require(visited.pendingBackgroundPrompts[Self.a1] == Fx.at(10), "premise: the raise recorded a pending prompt for a1")
+        try #require(visited.lastBackgroundAgentStopAt == nil, "premise: no hold before the stop")
+        let failed = HookEvent(hookEventName: "StopFailure", promptID: "p1", agentID: Self.a1, backgroundTasks: [Fx.run(Self.a1)])
+
+        let stopped = visited.then(failed, at: 15)
+        try #require(stopped.agents[Self.a1]?.isRunning == false, "premise: the agent-carrying StopFailure stopped a1")
+        #expect(stopped.pendingBackgroundPrompts[Self.a1] == nil, "an agent's StopFailure left its prompt pending")
+        #expect(stopped.lastBackgroundAgentStopAt == Fx.at(15), "a started agent's StopFailure set no hold")
+    }
 }
 
 extension PaneAttentionSignal {
