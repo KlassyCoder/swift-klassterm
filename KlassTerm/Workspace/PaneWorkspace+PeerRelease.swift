@@ -106,7 +106,7 @@ extension PaneWorkspace {
         guard case .terminal(let session)? = runtime(id: paneID) else { return .blocked(.notRunning) }
         let gate = PeerReleaseGate.evaluate(
             state: session.state,
-            attention: session.attention(at: now),
+            attention: session.releaseAttention(at: now),
             messaging: session.messagingState,
             portIsCurrent: peerChannelIsCurrent(session),
             turnCompletedThisGeneration: turnCompletedThisGeneration(paneID: paneID, generation: session.generation),
@@ -115,7 +115,10 @@ extension PaneWorkspace {
             unsentNudge: isNudgeUnsent(paneID, session: session)
         )
         guard case .open = gate else {
-            if case .closed(let block) = gate { return .blocked(block) }
+            if case .closed(let block) = gate {
+                Log.attention.notice("peer release: deliver now refused: pane=\(paneID.rawValue.uuidString, privacy: .public) block=\(String(describing: block), privacy: .public)\(self.workingCause(session, block, at: now), privacy: .public)")
+                return .blocked(block)
+            }
             return .blocked(.notRunning)
         }
         guard (messages.waitingCounts(for: [paneID])[paneID] ?? 0) > 0 else { return .nothingWaiting }
@@ -128,7 +131,7 @@ extension PaneWorkspace {
         session.sendProgrammatically(Array(PeerMessageText.releaseNudge.utf8)[...])
         self.nudgePendingSince[paneID] = PeerGenerationStamp(generation: session.generation, at: now)
         self.nudgePendingOrigin[paneID] = .terminal
-        schedulePendingReleaseReturn(paneID: paneID, session: session, origin: .human)
+        schedulePendingReleaseReturn(paneID: paneID, session: session, origin: .human, writtenAt: now)
         return .released
     }
 
@@ -199,7 +202,7 @@ extension PaneWorkspace {
         let now = Date()
         return PeerReleaseGate.evaluate(
             state: session.state,
-            attention: session.attention(at: now),
+            attention: session.releaseAttention(at: now),
             messaging: session.messagingState,
             portIsCurrent: peerChannelIsCurrent(session),
             turnCompletedThisGeneration: turnCompletedThisGeneration(paneID: paneID, generation: session.generation),
@@ -303,7 +306,7 @@ extension PaneWorkspace {
     /// prompt clears the pending-nudge and unsent marks and does nothing
     /// else, so a future attribution fault degrades to delivery through
     /// `receive_messages` rather than a stall.
-    func handlePeerReleaseSideEffects(event: HookEvent, token: SpawnToken, target: PeerDeliveryTarget, paneID: PaneID, promptKind: DeliveryPromptKind) {
+    func handlePeerReleaseSideEffects(event: HookEvent, token: SpawnToken, target: PeerDeliveryTarget, paneID: PaneID, promptKind: DeliveryPromptKind, acceptedAt: Date) {
         guard messages.isMainDelivery(event: event, token: token, pane: target) else {
             // Worktree Main Session Delivery (point 3): a submitted
             // KlassTerm nudge is its own proof the composer was consumed,
@@ -335,8 +338,10 @@ extension PaneWorkspace {
         }
         guard var resolvedState = state else { return }
 
-        if event.hookEventName == "Stop" {
+        let endsTurn = event.hookEventName == "Stop" || event.hookEventName == "StopFailure"
+        if endsTurn {
             resolvedState.completedTurn = true
+            session.noteMainDeliverStop(promptID: event.promptID)
         }
         let resumedCodex = event.hookEventName == "SessionStart" && event.source == "resume"
             && session.cli == .codex && event.sessionID != nil && event.sessionID == session.claudeSessionID
@@ -375,16 +380,22 @@ extension PaneWorkspace {
             self.unsentNudgeSetAt[paneID] = nil
             self.nudgePendingSince[paneID] = nil
         }
+        // Amendment 1 (D10): a human main prompt on a Claude pane may clear
+        // stale pending background prompts once its `/hook` turn is open.
+        if event.hookEventName == "UserPromptSubmit", promptKind == .human, event.agentID == nil, session.cli == .claude {
+            session.noteHumanMainPromptSubmit(promptID: event.promptID, acceptedAt: acceptedAt)
+        }
         self.peerTurnState[paneID] = resolvedState
         reconcileWeeklyUsagePrompt(paneID: paneID)
 
-        if event.hookEventName == "Stop" {
+        if endsTurn {
             // Re-review of Amendment 3: a main-session Stop replaces any
             // schedule a mid-turn send already made, so the continuation
             // that runs is timed from THIS turn's end, not from whenever
             // the send happened to land. A send never replaces (the
             // default `replacingPending: false` below) - only a Stop does.
             scheduleAutoDeliverIfNeeded(paneID: paneID, replacingPending: true)
+            scheduleWithheldReturnResume(paneID: paneID)
         } else if resumedCodex {
             // Waiting messages may predate this confirmed resume.
             scheduleAutoDeliverIfNeeded(paneID: paneID)
@@ -474,6 +485,151 @@ extension PaneWorkspace {
         self.scheduledAutoDelivers[paneID] = PeerAutoDeliverSchedule(id: scheduleID, generation: generation, task: task, wakeReason: reason, retryAttempt: peerRetryAttempt ?? 0)
     }
 
+    // MARK: - Idle Reconcile Delivery (2026-12-22)
+
+    /// Plan step 4: the one entry point a busy-to-open change of the release
+    /// read runs (`PaneSession.onReleaseAttentionOpened`, wired in
+    /// `wire(_:)`). Starts a withheld Return's resume, then fills an empty
+    /// wake slot with the default `replacingPending: false`, so it never
+    /// disturbs a ladder retry or a Stop's schedule. It inherits every
+    /// durable guard of `scheduleAutoDeliverIfNeeded`.
+    func reconcileAutomaticWake(paneID: PaneID) {
+        scheduleWithheldReturnResume(paneID: paneID)
+        scheduleAutoDeliverIfNeeded(paneID: paneID)
+    }
+
+    /// Plan step 6: keeps what a later resume needs after the CR continuation
+    /// withheld the Return. Claude only; the moved-keystroke site never
+    /// calls this (a human typed, so there is nothing to resume).
+    private func recordWithheldReturn(paneID: PaneID, session: PaneSession, pending: PeerReleasePendingReturn, unsentStamp: PeerGenerationStamp) {
+        guard session.cli == .claude else { return }
+        withheldReturns[paneID] = PeerWithheldReturn(
+            origin: pending.origin,
+            generation: pending.generation,
+            wakeReason: pending.wakeReason,
+            keystrokeCountAtWrite: pending.keystrokeCountAtWrite,
+            unsentStamp: unsentStamp,
+            nudgeWrittenAt: pending.nudgeWrittenAt
+        )
+    }
+
+    /// Plan step 6: starts the 2 s resume sleep for a withheld Return. Only
+    /// when a record exists for the session's current generation and no
+    /// resume is already pending. The 2 s matches the Stop wake so a CR is
+    /// never written while the turn's synchronous Stop hook still runs.
+    func scheduleWithheldReturnResume(paneID: PaneID) {
+        guard !codexPeerQueueIsQuitting,
+              let record = withheldReturns[paneID],
+              withheldReturnResumes[paneID] == nil,
+              case .terminal(let session)? = runtime(id: paneID),
+              session.generation == record.generation else { return }
+        let resumeID = UUID()
+        let sleep = promptScheduleSleepForTesting
+        let task = Task { [weak self] in
+            do { try await sleep(PromptScheduleSleepRequest(paneID: paneID, timerID: resumeID, purpose: .resumeReturn, duration: PeerMessageLimits.autoDeliverDelay)) }
+            catch { return }
+            guard !Task.isCancelled else { return }
+            self?.runWithheldReturnResume(paneID: paneID, resumeID: resumeID)
+        }
+        withheldReturnResumes[paneID] = PeerWithheldReturnResume(id: resumeID, generation: session.generation, task: task)
+    }
+
+    /// Plan step 6: the resume continuation. Writes the CR alone (never a
+    /// second nudge) when the human has not typed since the nudge write, the
+    /// nudge is still unsent, and the full gate is open. Identity first, so a
+    /// stale continuation never acts on a replacement.
+    func runWithheldReturnResume(paneID: PaneID, resumeID: UUID) {
+        guard let slot = withheldReturnResumes[paneID], slot.id == resumeID else { return }
+        withheldReturnResumes[paneID] = nil
+        slot.task.cancel()
+        guard let record = withheldReturns[paneID] else { return }
+        let paneUUID = paneID.rawValue.uuidString
+        guard case .terminal(let session)? = runtime(id: paneID), session.cli == .claude,
+              session.generation == record.generation, slot.generation == record.generation,
+              unsentNudgeSetAt[paneID] == record.unsentStamp else {
+            withheldReturns[paneID] = nil
+            return
+        }
+        if session.keystrokeCount != record.keystrokeCountAtWrite {
+            withheldReturns[paneID] = nil
+            Log.attention.notice("peer release: resume dropped: pane=\(paneUUID, privacy: .public) reason=humanInput")
+            return
+        }
+        guard !codexPeerQueueIsQuitting else {
+            Log.attention.notice("peer release: resume kept: pane=\(paneUUID, privacy: .public) reason=quitting")
+            return
+        }
+        let now = automaticWakeNow(record.wakeReason)
+        if record.origin == .autoDeliver, !withheldResumeIsAuthorized(record, paneID: paneID, at: now) {
+            Log.attention.notice("peer release: resume kept: pane=\(paneUUID, privacy: .public) reason=authority")
+            return
+        }
+        if case .scheduledPrompt = record.wakeReason, autoDeliverQuietTimeRemaining(for: session, at: now) != nil {
+            Log.attention.notice("peer release: resume kept: pane=\(paneUUID, privacy: .public) reason=quietPeriod")
+            return
+        }
+        let gate = PeerReleaseGate.evaluate(
+            state: session.state,
+            attention: session.releaseAttention(at: now),
+            messaging: session.messagingState,
+            portIsCurrent: peerChannelIsCurrent(session),
+            turnCompletedThisGeneration: turnCompletedThisGeneration(paneID: paneID, generation: session.generation),
+            possibleDraft: possibleDraft(paneID: paneID, session: session),
+            nudgePending: false,
+            unsentNudge: false
+        )
+        guard case .open = gate else {
+            if case .closed(let block) = gate {
+                Log.attention.notice("peer release: resume kept: pane=\(paneUUID, privacy: .public) gate=\(String(describing: block), privacy: .public)\(self.workingCause(session, block, at: now), privacy: .public)")
+            }
+            return
+        }
+        session.sendProgrammatically([0x0d][...])
+        unsentNudgeSetAt[paneID] = nil
+        nudgePendingSince[paneID] = PeerGenerationStamp(generation: session.generation, at: now)
+        withheldReturns[paneID] = nil
+        Log.attention.notice("peer release: withheld return resumed: pane=\(paneUUID, privacy: .public)")
+    }
+
+    /// The automatic-origin authority for a resume (Amendment 1, D5'). The
+    /// nudge is already in the composer under an authorized wake, so the
+    /// resume asks only whether it is still wanted. Either `wakeIsAuthorized`
+    /// passes (a still-queued valid message), or, for a peer wake with the
+    /// toggle on, some valid peer message to this pane created within
+    /// `queuedExpiry` is `.offered`, `.delivered` or `.deliveredToSubagent`
+    /// with `offeredAt ?? terminalAt` at or after the nudge write this record
+    /// withheld. Anchoring at the write (not the withhold) keeps a message the
+    /// task-notification turn offered inside the 150 ms gap. A message
+    /// consumed before the write, another pane's message, a dismissed one, or
+    /// the toggle off all refuse. The cost is a redundant model turn when the
+    /// task-notification turn already delivered the message; that is
+    /// preferred to an unsent nudge, which stops all auto-delivery to the pane.
+    private func withheldResumeIsAuthorized(_ record: PeerWithheldReturn, paneID: PaneID, at now: Date) -> Bool {
+        if messages.wakeIsAuthorized(record.wakeReason, paneID: paneID, at: now) { return true }
+        guard case .peerMessages = record.wakeReason, messages.autoDeliverMayNudge(paneID: paneID) else { return false }
+        return messages.records.values.contains {
+            guard $0.origin == .peer, $0.hasValidSource, $0.recipientPaneID == paneID,
+                  now.timeIntervalSince($0.createdAt) <= PeerMessageLimits.queuedExpiry,
+                  let consumedAt = $0.offeredAt ?? $0.terminalAt, consumedAt >= record.nudgeWrittenAt else { return false }
+            switch $0.state {
+            case .offered, .delivered, .deliveredToSubagent: return true
+            default: return false
+            }
+        }
+    }
+
+    /// Runs the pending resume continuation now, without waiting out its
+    /// sleep.
+    func performWithheldReturnResumeForTesting(paneID: PaneID) {
+        guard let slot = withheldReturnResumes[paneID] else { return }
+        runWithheldReturnResume(paneID: paneID, resumeID: slot.id)
+    }
+
+    /// The pending resume's identity, or `nil` when none is pending.
+    func withheldReturnResumeIDForTesting(paneID: PaneID) -> UUID? {
+        withheldReturnResumes[paneID]?.id
+    }
+
     // MARK: - Private
 
     private func peerMessageLogRow(for record: PeerMessageRecord) -> PeerMessageLogRow {
@@ -486,7 +642,7 @@ extension PaneWorkspace {
             case .open:
                 canRelease = true
             case .closed(let block):
-                releaseBlockedReason = block.userFacingReason
+                releaseBlockedReason = peerReleaseBlockedReason(block, paneID: recipientID, at: Date())
             }
         }
         return PeerMessageLogRow(
@@ -596,7 +752,7 @@ extension PaneWorkspace {
         return PeerReleaseGate.isPossibleDraft(draftSequence: session.draftKeystrokeSequence, spawnSequence: session.draftSequenceAtSpawn, acknowledgedSequence: turnState?.acknowledgedDraftSequence)
     }
 
-    private func schedulePendingReleaseReturn(paneID: PaneID, session: PaneSession, origin: PeerReleasePendingReturn.Origin, wakeReason: PeerWakeReason = .peerMessages) {
+    private func schedulePendingReleaseReturn(paneID: PaneID, session: PaneSession, origin: PeerReleasePendingReturn.Origin, wakeReason: PeerWakeReason = .peerMessages, writtenAt: Date) {
         self.pendingReleaseReturns[paneID]?.task.cancel()
         let generation = session.generation
         let id = UUID()
@@ -608,7 +764,7 @@ extension PaneWorkspace {
             guard self?.pendingReleaseReturns[paneID]?.id == id else { return }
             self?.runPendingReleaseReturn(paneID: paneID)
         }
-        self.pendingReleaseReturns[paneID] = PeerReleasePendingReturn(origin: origin, generation: generation, task: task, id: id, wakeReason: wakeReason, keystrokeCountAtWrite: session.keystrokeCount)
+        self.pendingReleaseReturns[paneID] = PeerReleasePendingReturn(origin: origin, generation: generation, task: task, id: id, wakeReason: wakeReason, keystrokeCountAtWrite: session.keystrokeCount, nudgeWrittenAt: writtenAt)
     }
 
     /// Amendment 1, section 3.2 step 3, amended by Amendment 2's wider gate:
@@ -645,13 +801,17 @@ extension PaneWorkspace {
         if case .scheduledPrompt = pending.wakeReason { scheduled = true } else { scheduled = false }
         let authorityRequired = pending.origin == .autoDeliver
         if codexPeerQueueIsQuitting || (authorityRequired && !messages.wakeIsAuthorized(pending.wakeReason, paneID: paneID, at: now)) || (scheduled && autoDeliverQuietTimeRemaining(for: session, at: now) != nil) {
-            unsentNudgeSetAt[paneID] = PeerGenerationStamp(generation: session.generation, at: now)
+            let stamp = PeerGenerationStamp(generation: session.generation, at: now)
+            unsentNudgeSetAt[paneID] = stamp
             nudgePendingSince[paneID] = nil
+            if !codexPeerQueueIsQuitting {
+                recordWithheldReturn(paneID: paneID, session: session, pending: pending, unsentStamp: stamp)
+            }
             return
         }
         let gate = PeerReleaseGate.evaluate(
             state: session.state,
-            attention: session.attention(at: now),
+            attention: session.releaseAttention(at: now),
             messaging: session.messagingState,
             portIsCurrent: peerChannelIsCurrent(session),
             turnCompletedThisGeneration: turnCompletedThisGeneration(paneID: paneID, generation: session.generation),
@@ -661,9 +821,11 @@ extension PaneWorkspace {
         )
         guard case .open = gate else {
             if case .closed(let block) = gate {
-                self.unsentNudgeSetAt[paneID] = PeerGenerationStamp(generation: session.generation, at: now)
+                let stamp = PeerGenerationStamp(generation: session.generation, at: now)
+                self.unsentNudgeSetAt[paneID] = stamp
                 self.nudgePendingSince[paneID] = nil
-                Log.attention.notice("peer release: return withheld: pane=\(paneID.rawValue.uuidString, privacy: .public) block=\(String(describing: block), privacy: .public)")
+                recordWithheldReturn(paneID: paneID, session: session, pending: pending, unsentStamp: stamp)
+                Log.attention.notice("peer release: return withheld: pane=\(paneID.rawValue.uuidString, privacy: .public) block=\(String(describing: block), privacy: .public)\(self.workingCause(session, block, at: now), privacy: .public)")
             }
             return
         }
@@ -714,7 +876,7 @@ extension PaneWorkspace {
         }
         let gate = PeerReleaseGate.evaluate(
             state: session.state,
-            attention: session.attention(at: now),
+            attention: session.releaseAttention(at: now),
             messaging: session.messagingState,
             portIsCurrent: peerChannelIsCurrent(session),
             turnCompletedThisGeneration: autoDeliverPromptReady(session),
@@ -725,6 +887,8 @@ extension PaneWorkspace {
         guard case .open = gate else {
             if case .closed(let block) = gate, session.cli == .claude, !isScheduled {
                 deferClaudePeerWake(paneID: paneID, session: session, scheduled: scheduled, block: block, quietRemaining: nil)
+            } else if case .closed(let block) = gate, isScheduled {
+                Log.attention.notice("peer auto-deliver: scheduled refused pane=\(paneID.rawValue.uuidString, privacy: .public) block=\(String(describing: block), privacy: .public)\(self.workingCause(session, block, at: now), privacy: .public)")
             }
             return
         }
@@ -733,7 +897,7 @@ extension PaneWorkspace {
             session.sendProgrammatically(Array(PeerMessageText.releaseNudge(for: scheduled.wakeReason).utf8)[...])
             self.nudgePendingSince[paneID] = PeerGenerationStamp(generation: session.generation, at: now)
             self.nudgePendingOrigin[paneID] = .terminal
-            schedulePendingReleaseReturn(paneID: paneID, session: session, origin: .autoDeliver, wakeReason: scheduled.wakeReason)
+            schedulePendingReleaseReturn(paneID: paneID, session: session, origin: .autoDeliver, wakeReason: scheduled.wakeReason, writtenAt: now)
         case .codex:
             guard !codexPeerQueueIsQuitting, codexPeerQueueFlights[paneID] == nil,
                   let liveRequest = session.codexPeerQueueRequest() else { return }
@@ -759,6 +923,30 @@ extension PaneWorkspace {
         }
     }
 
+    /// Idle Reconcile Delivery, Amendment 2 (D14(b)): the reason an operator
+    /// reads when a stale unended Claude turn closes the gate.
+    static let peerUnendedTurnReason: String = "KlassTerm has not seen this pane's turn end in over 15 minutes. If the pane is idle, send a prompt there to resume delivery."
+
+    /// Idle Reconcile Delivery, Amendment 2 (D14(b)): the blocked reason the
+    /// message log row and the rail show. `peerUnendedTurnReason` for
+    /// `.working` whose `releaseWorkingCause(at:)` starts with `staleTurn`,
+    /// otherwise `block.userFacingReason`.
+    func peerReleaseBlockedReason(_ block: PeerReleaseBlock, paneID: PaneID, at now: Date) -> String {
+        guard block == .working, case .terminal(let session)? = runtime(id: paneID),
+              let cause = session.releaseWorkingCause(at: now), cause.hasPrefix("staleTurn") else {
+            return block.userFacingReason
+        }
+        return Self.peerUnendedTurnReason
+    }
+
+    /// Amendment 1 (D11): the suffix a `block=` or `gate=` refusal log line
+    /// appends when the block is `.working`: ` cause=<clause> age=<s>` from
+    /// `PaneSession.releaseWorkingCause(at:)`, otherwise empty.
+    private func workingCause(_ session: PaneSession, _ block: PeerReleaseBlock?, at now: Date) -> String {
+        guard block == .working, let cause = session.releaseWorkingCause(at: now) else { return "" }
+        return " cause=" + cause
+    }
+
     /// A Claude peer-message wake was refused, by the quiet period
     /// (`block == nil`, `quietRemaining` set) or by the gate. Never writes:
     /// it logs exactly one line naming the block (no message content) and,
@@ -772,9 +960,10 @@ extension PaneWorkspace {
     private func deferClaudePeerWake(paneID: PaneID, session: PaneSession, scheduled: PeerAutoDeliverSchedule, block: PeerReleaseBlock?, quietRemaining: Duration?) {
         let pane = paneID.rawValue.uuidString
         let name = block.map { String(describing: $0) } ?? "quietPeriod"
+        let now = automaticWakeNow(scheduled.wakeReason)
         let transient = block.map { PeerAutoDeliverRetry.isRetryable($0) } ?? (quietRemaining != nil)
         guard transient else {
-            Log.attention.notice("peer auto-deliver: not retried pane=\(pane, privacy: .public) block=\(name, privacy: .public)")
+            Log.attention.notice("peer auto-deliver: not retried pane=\(pane, privacy: .public) block=\(name, privacy: .public)\(self.workingCause(session, block, at: now), privacy: .public)")
             return
         }
         let outstanding: String?
@@ -786,13 +975,13 @@ extension PaneWorkspace {
             outstanding = nil
         }
         if let outstanding {
-            Log.attention.notice("peer auto-deliver: not retried pane=\(pane, privacy: .public) block=\(name, privacy: .public) outstanding=\(outstanding, privacy: .public)")
+            Log.attention.notice("peer auto-deliver: not retried pane=\(pane, privacy: .public) block=\(name, privacy: .public)\(self.workingCause(session, block, at: now), privacy: .public) outstanding=\(outstanding, privacy: .public)")
             return
         }
         // Overflow-safe: compare before adding, so any stored attempt is safe.
         let attempt = scheduled.retryAttempt
         guard attempt >= 0, attempt < PeerMessageLimits.autoDeliverRetryDelays.count else {
-            Log.attention.notice("peer auto-deliver: retries exhausted pane=\(pane, privacy: .public) block=\(name, privacy: .public)")
+            Log.attention.notice("peer auto-deliver: retries exhausted pane=\(pane, privacy: .public) block=\(name, privacy: .public)\(self.workingCause(session, block, at: now), privacy: .public)")
             return
         }
         let next = attempt + 1
@@ -802,14 +991,14 @@ extension PaneWorkspace {
         } else if let tableDelay = PeerAutoDeliverRetry.delay(forAttempt: next) {
             delay = tableDelay
         } else {
-            Log.attention.notice("peer auto-deliver: retries exhausted pane=\(pane, privacy: .public) block=\(name, privacy: .public)")
+            Log.attention.notice("peer auto-deliver: retries exhausted pane=\(pane, privacy: .public) block=\(name, privacy: .public)\(self.workingCause(session, block, at: now), privacy: .public)")
             return
         }
         scheduleAutoDeliverIfNeeded(paneID: paneID, delay: delay, peerRetryAttempt: next)
         if scheduledAutoDelivers[paneID]?.retryAttempt == next {
-            Log.attention.notice("peer auto-deliver: deferred pane=\(pane, privacy: .public) block=\(name, privacy: .public) retry=\(next, privacy: .public)/\(PeerMessageLimits.autoDeliverRetryDelays.count, privacy: .public) delay=\(delay.components.seconds, privacy: .public)s")
+            Log.attention.notice("peer auto-deliver: deferred pane=\(pane, privacy: .public) block=\(name, privacy: .public)\(self.workingCause(session, block, at: now), privacy: .public) retry=\(next, privacy: .public)/\(PeerMessageLimits.autoDeliverRetryDelays.count, privacy: .public) delay=\(delay.components.seconds, privacy: .public)s")
         } else {
-            Log.attention.notice("peer auto-deliver: not retried pane=\(pane, privacy: .public) block=\(name, privacy: .public) scheduler=declined")
+            Log.attention.notice("peer auto-deliver: not retried pane=\(pane, privacy: .public) block=\(name, privacy: .public)\(self.workingCause(session, block, at: now), privacy: .public) scheduler=declined")
         }
     }
 
@@ -913,7 +1102,7 @@ extension PaneWorkspace {
         }
         let gate = PeerReleaseGate.evaluate(
             state: session.state,
-            attention: session.attention(at: now),
+            attention: session.releaseAttention(at: now),
             messaging: session.messagingState,
             portIsCurrent: peerChannelIsCurrent(session),
             turnCompletedThisGeneration: autoDeliverPromptReady(session),

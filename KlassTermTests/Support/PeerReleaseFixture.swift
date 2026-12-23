@@ -153,6 +153,9 @@ struct PeerReleaseFixture {
     /// minted id). `agentID` and `source` are added to both only when
     /// given. `rawBody` replaces the encoded body byte for byte (the
     /// trailing-junk row); the event is still built from the other values.
+    ///
+    /// Idle Reconcile Delivery (additive): `promptID` goes into BOTH the
+    /// `HookEvent` and the JSON body (`prompt_id`) only when given.
     @discardableResult
     func deliver(
         _ eventName: String,
@@ -165,7 +168,8 @@ struct PeerReleaseFixture {
         omitSessionID: Bool = false,
         agentID: String? = nil,
         source: String? = nil,
-        rawBody: Data? = nil
+        rawBody: Data? = nil,
+        promptID: String? = nil
     ) throws -> DeliveryAnswer {
         let token = try PeerMessagingFixtures.tokenFromHeadersFile(paneID: session.id, attempt: attempt)
         let eventSessionID: UUID?
@@ -177,7 +181,7 @@ struct PeerReleaseFixture {
             eventSessionID = try #require(session.claudeSessionID, "fixture premise: a Claude session id was minted")
         }
         let eventCWD = cwd ?? session.identity.folderPath
-        let event = HookEvent(hookEventName: eventName, sessionID: eventSessionID, agentID: agentID, cwd: eventCWD, source: source)
+        let event = HookEvent(hookEventName: eventName, sessionID: eventSessionID, promptID: promptID, agentID: agentID, cwd: eventCWD, source: source)
         var object: [String: String] = [
             "hook_event_name": eventName,
             "cwd": eventCWD,
@@ -190,6 +194,9 @@ struct PeerReleaseFixture {
         }
         if let source {
             object["source"] = source
+        }
+        if let promptID {
+            object["prompt_id"] = promptID
         }
         if eventName == "UserPromptSubmit" {
             object["prompt"] = prompt ?? Self.humanPrompt

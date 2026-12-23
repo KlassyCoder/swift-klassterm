@@ -431,6 +431,9 @@ final class PaneWorkspace {
         /// `PaneSession.keystrokeCount` at the nudge write; the CR
         /// continuation writes nothing if the count has moved since.
         var keystrokeCountAtWrite: UInt64 = .max
+        /// Idle Reconcile Delivery, Amendment 1 (S10, D5'): when the nudge
+        /// was written, on the clock that stamped `nudgePendingSince`.
+        let nudgeWrittenAt: Date
     }
     var pendingReleaseReturns: [PaneID: PeerReleasePendingReturn] = [:]
 
@@ -469,6 +472,31 @@ final class PaneWorkspace {
         var retryAttempt: Int = 0
     }
     var scheduledAutoDelivers: [PaneID: PeerAutoDeliverSchedule] = [:]
+
+    /// Idle Reconcile Delivery (plan S5): a Claude nudge whose CR the
+    /// continuation withheld, kept so a later main `Stop`/`StopFailure` or a
+    /// busy-to-open transition can resume the CR alone. Written by
+    /// `recordWithheldReturn`, cleared by the resume or an invalidation.
+    struct PeerWithheldReturn {
+        let origin: PeerReleasePendingReturn.Origin
+        let generation: Int
+        let wakeReason: PeerWakeReason
+        let keystrokeCountAtWrite: UInt64
+        let unsentStamp: PeerGenerationStamp
+        /// Idle Reconcile Delivery, Amendment 1 (S10, D5'): the nudge write
+        /// this record withheld, copied from the pending return.
+        let nudgeWrittenAt: Date
+    }
+    var withheldReturns: [PaneID: PeerWithheldReturn] = [:]
+
+    /// Idle Reconcile Delivery (plan S6): the one pending 2 s resume sleep
+    /// per pane.
+    struct PeerWithheldReturnResume {
+        let id: UUID
+        let generation: Int
+        let task: Task<Void, Never>
+    }
+    var withheldReturnResumes: [PaneID: PeerWithheldReturnResume] = [:]
 
     struct PromptScheduleTimer {
         let id: UUID
@@ -1101,7 +1129,7 @@ final class PaneWorkspace {
             // Inter-Session Messaging, Slice C: two side effects the release
             // feature needs off this same request, neither of which changes
             // `answer` itself - see `PaneWorkspace+PeerRelease.swift`.
-            self.handlePeerReleaseSideEffects(event: event, token: token, target: target, paneID: pane.id, promptKind: promptKind)
+            self.handlePeerReleaseSideEffects(event: event, token: token, target: target, paneID: pane.id, promptKind: promptKind, acceptedAt: acceptedAt)
             return answer
         }
         // Row D14: the listener reports a `/deliver` response's send
@@ -1663,6 +1691,11 @@ final class PaneWorkspace {
         // this pane the moment it is visited/discharged.
         session.onAttentionDischarged = { [weak self, id = session.id] in
             self?.attention.notifier.withdraw(paneID: id)
+        }
+        // Idle Reconcile Delivery: a busy-to-open change of the release read
+        // re-arms the automatic wake (and a withheld Return's resume).
+        session.onReleaseAttentionOpened = { [weak self, id = session.id] in
+            self?.reconcileAutomaticWake(paneID: id)
         }
     }
 
@@ -3542,7 +3575,7 @@ final class PaneWorkspace {
                 // the gate's reason.
                 waitingBlockedReasons[paneID] = notice
             } else if case .closed(let block) = peerReleaseGate(paneID: paneID) {
-                waitingBlockedReasons[paneID] = block.userFacingReason
+                waitingBlockedReasons[paneID] = peerReleaseBlockedReason(block, paneID: paneID, at: attention.now())
             }
         }
         return RailModel(sections: sections, projectChoices: projectChoices, waitingMessages: waitingMessages, waitingBlockedReasons: waitingBlockedReasons)
@@ -5468,7 +5501,7 @@ final class PaneWorkspace {
         codexPeerQueueIsQuitting = true
         for timer in promptScheduleTimersForTesting.values { timer.task.cancel() }
         promptScheduleTimersForTesting.removeAll()
-        for paneID in Set(scheduledAutoDelivers.keys).union(pendingReleaseReturns.keys) {
+        for paneID in Set(scheduledAutoDelivers.keys).union(pendingReleaseReturns.keys).union(withheldReturns.keys).union(withheldReturnResumes.keys) {
             invalidatePromptScheduleDelivery(paneID: paneID)
         }
         // Seal native launches before cancellation can race a queue child

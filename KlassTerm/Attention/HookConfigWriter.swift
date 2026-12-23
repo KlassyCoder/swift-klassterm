@@ -99,8 +99,10 @@ nonisolated enum HookConfigWriter {
     /// posts to `/deliver`. `PostToolUse` is not in `registeredEvents` (this
     /// app has never registered it for attention) - it gets its own,
     /// brand-new matcher entry carrying the deliver hook alone; the other
-    /// three ride alongside the existing async attention hook.
-    static let deliverEvents: [String] = ["SessionStart", "UserPromptSubmit", "PostToolUse", "Stop"]
+    /// three ride alongside the existing async attention hook. `StopFailure`
+    /// (Idle Reconcile Delivery) rides the same way: an errored turn is a
+    /// completed turn for peer release, and the endpoint answers it 204.
+    static let deliverEvents: [String] = ["SessionStart", "UserPromptSubmit", "PostToolUse", "Stop", "StopFailure"]
 
     private static let curlPath = "/usr/bin/curl"
 

@@ -702,6 +702,161 @@ final class PaneSession: ChildProcessPortDelegate, Identifiable {
         }
     }
 
+    // MARK: - Idle Reconcile Delivery (2026-12-22): the release gate's input
+
+    /// The bound on `deliverStoppedPromptIDs` (plan S3).
+    static let deliverStoppedPromptIDsCapacity = 8
+
+    /// Plan S3: `prompt_id`s of main `/deliver` `Stop`/`StopFailure` events
+    /// this generation, oldest first. Written by `noteMainDeliverStop`, read
+    /// by `releaseAttention(at:)`, reset at every spawn attempt.
+    @ObservationIgnored private(set) var deliverStoppedPromptIDs: [String] = []
+
+    /// Plan S4: called when the release read goes from busy to open, from
+    /// `applyHookEvent(_:at:)` and `dischargeAttention(reason:)`, and only
+    /// when the signal actually changed.
+    @ObservationIgnored var onReleaseAttentionOpened: (() -> Void)?
+
+    /// Plan D1: the release gate's attention input. Needs-you first, then the
+    /// main turn (unless a main `/deliver` `Stop` for that same prompt id has
+    /// been noted), then a pending background prompt, then the
+    /// post-completion hold, then Done or idle. A running background agent
+    /// alone does not close it; the rail still reads `attention(at:)`. A
+    /// state that is not `.running` reads exactly as `attention(at:)`.
+    func releaseAttention(at now: Date) -> PaneAttention {
+        guard state == .running else { return attention(at: now) }
+        if attentionSignal.needsYouSince != nil {
+            return .needsYou
+        }
+        // Amendment 1 (D9): a Claude main turn KlassTerm saw start and has no
+        // evidence of ending reads as working at any age; staleness only
+        // drives the rail. Codex keeps the 900 s read.
+        let openID: String? = cli == .claude
+            ? attentionSignal.unendedMainPromptID
+            : (attentionSignal.isMainTurnWorking(at: now) ? attentionSignal.activePromptID : nil)
+        if let openID, !deliverStoppedPromptIDs.contains(openID) {
+            return .working
+        }
+        if attentionSignal.hasPendingBackgroundPrompt || attentionSignal.isAwaitingTaskNotification(at: now) {
+            return .working
+        }
+        return attentionSignal.doneSince != nil ? .done : .idle
+    }
+
+    /// Idle Reconcile Delivery, Amendment 1 (S9): a main `/deliver`
+    /// `UserPromptSubmit` classified `.human`, waiting for its `/hook` turn.
+    struct PendingHumanPrompt: Equatable {
+        let promptID: String
+        let acceptedAt: Date
+    }
+
+    /// Idle Reconcile Delivery, Amendment 1 (S9, D10): set by
+    /// `noteHumanMainPromptSubmit` until the matching `/hook` turn opens, a
+    /// replacement, or respawn.
+    @ObservationIgnored private(set) var pendingHumanPrompt: PendingHumanPrompt?
+
+    /// Idle Reconcile Delivery, Amendment 1 (D10, step A4): joins a human main
+    /// prompt's `/deliver` request to its `/hook` turn by `prompt_id` and then
+    /// clears keyed pending background prompts raised at least
+    /// `backgroundPromptClearSkew` before `acceptedAt`. Claude only, and only
+    /// with a `prompt_id`. If that turn is already open on `/hook` the clear
+    /// runs now, otherwise the prompt waits in `pendingHumanPrompt` and
+    /// `applyHookEvent(_:at:)` clears in the write that opens the turn, so the
+    /// clear is never a busy-to-open change by itself.
+    func noteHumanMainPromptSubmit(promptID: String?, acceptedAt: Date) {
+        guard cli == .claude, let promptID else { return }
+        if attentionSignal.activePromptID == promptID {
+            pendingHumanPrompt = nil
+            let cleared = attentionSignal.clearingKeyedBackgroundPrompts(submittedAt: acceptedAt)
+            logHumanPromptClear(from: attentionSignal, to: cleared)
+            if cleared != attentionSignal {
+                assignAttentionSignal(cleared, at: acceptedAt)
+            }
+        } else {
+            pendingHumanPrompt = PendingHumanPrompt(promptID: promptID, acceptedAt: acceptedAt)
+        }
+    }
+
+    /// One `.notice` line, pane id only: an `idle_prompt` ended the open turn
+    /// for the release gate (Amendment 2, D13). A helper, so `applyHookEvent`
+    /// keeps the raise diagnostic as its only `.notice` write.
+    private func logIdlePromptEndedTurn() {
+        Log.attention.notice("PaneSession: turn ended for delivery by idle notification pane=\(self.id.rawValue.uuidString, privacy: .public)")
+    }
+
+    /// One `.notice` line with the cleared count only.
+    private func logHumanPromptClear(from old: PaneAttentionSignal, to new: PaneAttentionSignal) {
+        let count = old.pendingBackgroundPrompts.count - new.pendingBackgroundPrompts.count
+        if count > 0 {
+            Log.attention.notice("PaneSession: human prompt cleared \(count, privacy: .public) pending background prompt(s) pane=\(self.id.rawValue.uuidString, privacy: .public)")
+        }
+    }
+
+    /// Idle Reconcile Delivery, Amendment 1 (D11): the release read's first
+    /// closing clause and its age, `nil` unless `releaseAttention(at:)` is
+    /// `.working`. Checked in the order `releaseAttention(at:)` reads. The
+    /// string is exactly one of `mainTurn age=<s>`, `staleTurn age=<s>`
+    /// (Claude only, the unended turn once 900 s old), `backgroundPrompt
+    /// age=<s> entries=<n>` or `taskNotificationHold age=<s>`. Counts and
+    /// ages only, never ids.
+    func releaseWorkingCause(at now: Date) -> String? {
+        guard releaseAttention(at: now) == .working else { return nil }
+        func age(_ since: Date) -> Int { max(0, Int(now.timeIntervalSince(since).rounded(.down))) }
+        let openID: String? = cli == .claude
+            ? attentionSignal.unendedMainPromptID
+            : (attentionSignal.isMainTurnWorking(at: now) ? attentionSignal.activePromptID : nil)
+        if let openID, !deliverStoppedPromptIDs.contains(openID) {
+            let setAt = attentionSignal.openMainTurnSetAt ?? now
+            let isStale = cli == .claude && now.timeIntervalSince(setAt) >= PaneAttentionSignal.workingStaleInterval
+            return "\(isStale ? "staleTurn" : "mainTurn") age=\(age(setAt))"
+        }
+        if let blocking = attentionSignal.blockingBackgroundPrompts {
+            return "backgroundPrompt age=\(age(blocking.oldest)) entries=\(blocking.count)"
+        }
+        if attentionSignal.isAwaitingTaskNotification(at: now), let stoppedAt = attentionSignal.lastBackgroundAgentStopAt {
+            return "taskNotificationHold age=\(age(stoppedAt))"
+        }
+        return nil
+    }
+
+    /// Plan D2: records a main `/deliver` `Stop`/`StopFailure`'s
+    /// `prompt_id` (nil records nothing) into a ring of
+    /// `deliverStoppedPromptIDsCapacity`, oldest out. It ends the matching
+    /// main turn for the release gate only; attention still comes from
+    /// `/hook`.
+    func noteMainDeliverStop(promptID: String?) {
+        appendDeliverStopped(promptID)
+    }
+
+    /// The ring append shared by `noteMainDeliverStop` and the `idle_prompt`
+    /// evidence: dedupe, capacity `deliverStoppedPromptIDsCapacity`, oldest
+    /// out.
+    private func appendDeliverStopped(_ promptID: String?) {
+        guard let promptID, !deliverStoppedPromptIDs.contains(promptID) else { return }
+        deliverStoppedPromptIDs.append(promptID)
+        if deliverStoppedPromptIDs.count > Self.deliverStoppedPromptIDsCapacity {
+            deliverStoppedPromptIDs.removeFirst(deliverStoppedPromptIDs.count - Self.deliverStoppedPromptIDsCapacity)
+        }
+    }
+
+    /// Writes `newSignal` and calls `onReleaseAttentionOpened` exactly when
+    /// the release read goes from busy to at-input-prompt across the write.
+    /// Called where the signal changed, so unchanged events cost nothing, and
+    /// also with `endingForGate` set (an `idle_prompt` ending the open turn),
+    /// where the signal itself may be unchanged.
+    /// `endingForGate` (Amendment 2, D13) appends a turn id to the gate-ended
+    /// ring between the two reads, so the evidence can itself be the busy-to-
+    /// open change that runs the callback.
+    private func assignAttentionSignal(_ newSignal: PaneAttentionSignal, at now: Date, endingForGate promptID: String? = nil) {
+        let before = PeerReleaseGate.classify(releaseAttention(at: now))
+        attentionSignal = newSignal
+        appendDeliverStopped(promptID)
+        let after = PeerReleaseGate.classify(releaseAttention(at: now))
+        if case .busy = before, after == .atInputPrompt {
+            onReleaseAttentionOpened?()
+        }
+    }
+
     /// The one path a hook event reaches this session's state through -
     /// `AttentionCenter.route(token:event:)` is the one production caller,
     /// AFTER attributing the event to this pane by token (never by reading
@@ -733,9 +888,25 @@ final class PaneSession: ChildProcessPortDelegate, Identifiable {
         hookHandshakeTask = nil
         hookChannelState = .live
 
-        let next = attentionSignal.applying(event, kind: cli, at: now)
-        if next != attentionSignal {
-            attentionSignal = next
+        var next = attentionSignal.applying(event, kind: cli, at: now)
+        // Amendment 1 (D10): the human prompt's `/deliver` request arrived
+        // first; clear in the same write that opens its main turn.
+        if cli == .claude, event.hookEventName == "UserPromptSubmit", (event.agentID ?? "").isEmpty,
+           let pending = pendingHumanPrompt, pending.promptID == event.promptID,
+           next.activePromptID == event.promptID {
+            pendingHumanPrompt = nil
+            let cleared = next.clearingKeyedBackgroundPrompts(submittedAt: pending.acceptedAt)
+            logHumanPromptClear(from: next, to: cleared)
+            next = cleared
+        }
+        // Amendment 2 (D13): a main-session `idle_prompt` ending the open
+        // turn for the gate only; the rail is unchanged.
+        let idleEnded = next.idlePromptEndedTurnID(for: event, kind: cli, mainSessionID: claudeSessionID, at: now)
+        if let idleEnded, !deliverStoppedPromptIDs.contains(idleEnded) {
+            logIdlePromptEndedTurn()
+        }
+        if next != attentionSignal || idleEnded != nil {
+            assignAttentionSignal(next, at: now, endingForGate: idleEnded)
         }
 
         // Pane Actions slice 1: the diagnostic is gated on the shared
@@ -794,8 +965,10 @@ final class PaneSession: ChildProcessPortDelegate, Identifiable {
         // else - see `lastDischargedAt`'s own doc comment above.
         let next = attentionSignal.discharged()
         if next != attentionSignal {
-            attentionSignal = next
-            lastDischargedAt = Date()
+            // Read once: the discharge has no `now` parameter.
+            let now = Date()
+            assignAttentionSignal(next, at: now)
+            lastDischargedAt = now
             lastDischargeReason = reason
             Log.session.notice("PaneSession: discharged needs-you for \(self.identity.folderPath, privacy: .public) via \(String(describing: reason), privacy: .public)")
         }
@@ -809,7 +982,7 @@ final class PaneSession: ChildProcessPortDelegate, Identifiable {
         // pins against.
         let acknowledged = attentionSignal.acknowledgingDone()
         if acknowledged != attentionSignal {
-            attentionSignal = acknowledged
+            assignAttentionSignal(acknowledged, at: Date())
         }
         hasPendingBell = false
         // Matrix row 21: withdraws any delivered system notification for
@@ -1638,6 +1811,8 @@ final class PaneSession: ChildProcessPortDelegate, Identifiable {
         if attentionSignal != PaneAttentionSignal() {
             attentionSignal = PaneAttentionSignal()
         }
+        deliverStoppedPromptIDs = []
+        pendingHumanPrompt = nil
 
         // SP-N12: a pending clear never survives its generation - a respawn
         // (restart, or a resume/fresh-session attempt) starts a fresh
@@ -2347,16 +2522,60 @@ final class PaneSession: ChildProcessPortDelegate, Identifiable {
     /// mid-turn ends the turn for attention purposes: Claude Code fires no
     /// hook on an interrupt (measured, see `PaneAttentionSignal
     /// .interrupted()`). This reads the user's own keystroke, never the
-    /// child's output, so Rule 2 is untouched. Exactly one byte: an arrow
-    /// key or Option-chord also starts with `0x1b` but arrives as a longer
-    /// sequence in one slice. Codex and shell panes are excluded (Codex's
-    /// interrupt behaviour is unmeasured; a shell has no turns).
+    /// child's output, so Rule 2 is untouched. Amendment 2 (D12): one key
+    /// event per slice, in exactly these forms. Legacy: `0x1b`, `0x03`. Kitty
+    /// (what a pane sees under Claude Code's `>1u`/`>5u`): Esc `ESC[27u` or
+    /// with Caps Lock `ESC[27;65u`; Ctrl-C `ESC[99;5u` or with Caps Lock
+    /// `ESC[99;69u`, optionally with a base-layout alternate `99::B` where
+    /// `B` is 1 to 3 digits with no leading zero. Any other modifier, event
+    /// type, trailing byte or longer form is not an interrupt, so an arrow
+    /// key or Option-chord (also starting `0x1b`) never counts. Exact byte
+    /// matching, no allocation, at most 13 bytes. Codex and shell panes are
+    /// excluded (Codex's interrupt behaviour is unmeasured; a shell has no
+    /// turns).
     static func isInterruptKeystroke(_ slice: ArraySlice<UInt8>) -> Bool {
-        slice.count == 1 && (slice.first == 0x03 || slice.first == 0x1b)
+        if slice.count == 1 { return slice.first == 0x03 || slice.first == 0x1b }
+        guard slice.count <= 13 else { return false }
+        var index = slice.startIndex
+        let end = slice.endIndex
+        func take(_ byte: UInt8) -> Bool {
+            guard index < end, slice[index] == byte else { return false }
+            index += 1
+            return true
+        }
+        func isDigit(_ byte: UInt8) -> Bool { byte >= 0x30 && byte <= 0x39 }
+        guard take(0x1b), take(0x5b) else { return false }
+        if take(0x32) {
+            // Esc: 27, optionally `;65` (Caps Lock).
+            guard take(0x37) else { return false }
+            if take(0x3b) {
+                guard take(0x36), take(0x35) else { return false }
+            }
+        } else if take(0x39) {
+            // Ctrl-C: 99, optional `::B`, then `;5` or `;69`.
+            guard take(0x39) else { return false }
+            if take(0x3a) {
+                guard take(0x3a), index < end, slice[index] >= 0x31, slice[index] <= 0x39 else { return false }
+                index += 1
+                var digits = 1
+                while digits < 3, index < end, isDigit(slice[index]) {
+                    index += 1
+                    digits += 1
+                }
+            }
+            guard take(0x3b) else { return false }
+            if !take(0x35) {
+                guard take(0x36), take(0x39) else { return false }
+            }
+        } else {
+            return false
+        }
+        return take(0x75) && index == end
     }
 
     private func noteInterruptKeystroke(_ slice: ArraySlice<UInt8>) {
-        guard cli == .claude, Self.isInterruptKeystroke(slice), attentionSignal.activePromptID != nil else { return }
+        guard cli == .claude, Self.isInterruptKeystroke(slice),
+              attentionSignal.activePromptID != nil || attentionSignal.unendedStaleTurn != nil else { return }
         // Background Agent Attention, A21 (UNVERIFIED survival, [I] - the
         // plan carries this as an inference, not a measured fact): a
         // background agent this signal already tracks is NOT cleared here.
@@ -2366,6 +2585,8 @@ final class PaneSession: ChildProcessPortDelegate, Identifiable {
         // running is a no-op (the guard above requires `activePromptID !=
         // nil`, which the first interrupt already cleared).
         attentionSignal = attentionSignal.interrupted()
+        let form = slice.count == 1 ? "legacy" : "kitty"
+        Log.attention.debug("PaneSession: interrupt form \(form, privacy: .public) pane \(self.id.rawValue.uuidString, privacy: .public)")
         Log.attention.info("PaneSession: interrupt keystroke; turn no longer working for \(self.identity.folderPath, privacy: .public)")
     }
 

@@ -179,6 +179,44 @@ nonisolated struct PaneAttentionSignal: Equatable, Sendable {
     /// noticed well inside a working session.
     static let workingStaleInterval: TimeInterval = 900
 
+    // MARK: - Idle Reconcile Delivery (2026-12-22): release-gate inputs
+
+    /// How long a started background agent's stop holds the release gate
+    /// closed, waiting for its `<task-notification>` turn (plan D3, S2).
+    static let taskNotificationHold: TimeInterval = 10
+
+    /// How old a pending background prompt must be before a later
+    /// non-raising event from the same agent may clear it (plan SP2b). Same
+    /// value as `agentStopGrace`, separate name.
+    static let backgroundPromptClearSkew: TimeInterval = 10
+
+    /// The bound on `pendingBackgroundPrompts` (plan S1).
+    static let pendingBackgroundPromptCapacity = 32
+
+    /// The `pendingBackgroundPrompts` key for a raise with no agent id.
+    static let unattributedBackgroundPromptKey = ""
+
+    /// Plan S1: background prompts possibly still on screen, keyed by agent
+    /// id (`unattributedBackgroundPromptKey` for an unattributed raise), each
+    /// valued with when it was raised. Written and cleared only by
+    /// `applyBackgroundPromptStep(...)`; `discharged()` never touches it, so a
+    /// visit (which answers nothing) cannot open the release gate.
+    private(set) var pendingBackgroundPrompts: [String: Date] = [:]
+
+    /// Plan S2: when a started, running background agent last stopped, until
+    /// a main `UserPromptSubmit` (its `<task-notification>` turn) clears it.
+    /// Read through `isAwaitingTaskNotification(at:)`, which bounds it to
+    /// `taskNotificationHold`.
+    private(set) var lastBackgroundAgentStopAt: Date?
+
+    /// Idle Reconcile Delivery, Amendment 1 (S8, D9): a Claude main turn the
+    /// stored staleness backstop dropped with no evidence that it ended,
+    /// kept for the release gate only. Recorded at the stored backstop drop
+    /// (Claude only), cleared by `clearingUnendedStaleTurnIfEnded(...)`, and
+    /// non-nil only while `activePromptID` is nil. The rail's 900 s backstop
+    /// is unchanged.
+    private(set) var unendedStaleTurn: UnendedStaleTurn?
+
     /// `notification_type` values (measured fact D) that RAISE needs-you.
     /// Matches plan section 1.2's raising set exactly, MINUS `idle_prompt`
     /// (Background Agent Attention, N1, decision 1): 14 of the last 3 days'
@@ -311,9 +349,17 @@ nonisolated struct PaneAttentionSignal: Equatable, Sendable {
         // may never come.
         if let setAt = next.activePromptSetAt, now.timeIntervalSince(setAt) >= Self.workingStaleInterval {
             Log.attention.error("PaneAttentionSignal: activePromptID \(next.activePromptID ?? "?", privacy: .public) has been stale for >= \(Self.workingStaleInterval, privacy: .public)s with no Stop; dropping to idle")
+            if kind == .claude, let droppedID = next.activePromptID {
+                next.unendedStaleTurn = UnendedStaleTurn(promptID: droppedID, setAt: setAt)
+            }
             next.activePromptID = nil
             next.activePromptSetAt = nil
         }
+
+        // Amendment 1 (S8): whether D13 ignores this prompt, read before the
+        // switch so the post-switch clear sees the same answer the switch did.
+        let upsIgnoredByD13 = event.hookEventName == "UserPromptSubmit"
+            && event.promptID.map { next.stoppedPromptIDs.contains($0) } == true
 
         // Background Agent Attention, step 1: prune agents that have gone
         // stale (a running entry silent past `workingStaleInterval`, same
@@ -337,6 +383,9 @@ nonisolated struct PaneAttentionSignal: Equatable, Sendable {
             return raw
         }()
         let backgroundTasks = kind == .claude ? event.backgroundTasks : nil
+        // Idle Reconcile Delivery: read before the switch, since an agent's
+        // own stop flips the stored flag the hold decision needs.
+        let agentWasStartedAndRunning = agentID.flatMap { next.agents[$0] }.map { $0.hasStarted && $0.isRunning } ?? false
 
         switch event.hookEventName {
         case "UserPromptSubmit":
@@ -516,6 +565,32 @@ nonisolated struct PaneAttentionSignal: Equatable, Sendable {
             }
         }
 
+        // Idle Reconcile Delivery: pending background prompts and the
+        // task-notification hold. After the switch and before step 3, so it
+        // reads the post-event agent map and main turn.
+        if kind == .claude {
+            next.applyBackgroundPromptStep(
+                event: event,
+                agentID: agentID,
+                backgroundTasks: backgroundTasks,
+                agentWasStartedAndRunning: agentWasStartedAndRunning,
+                at: now
+            )
+        }
+
+        // Amendment 1 (S8): evidence that the unended stale turn ended, or
+        // that a turn is open again, clears it. An ignored (D13) prompt, an
+        // agent's event, a visit and a Done acknowledgement are not evidence.
+        if next.unendedStaleTurn != nil {
+            let isMainEvent = agentID == nil
+            let endsOrReplaces = next.activePromptID != nil
+                || (isMainEvent && (event.hookEventName == "Stop" || event.hookEventName == "StopFailure"))
+                || (isMainEvent && event.hookEventName == "UserPromptSubmit" && !upsIgnoredByD13)
+            if endsOrReplaces {
+                next.unendedStaleTurn = nil
+            }
+        }
+
         // Step 3: the pane working again - via its own main turn OR any
         // tracked agent - clears Done (SP6's second named falsifier is
         // dropping this step entirely). Checked last, after every branch
@@ -556,6 +631,100 @@ nonisolated struct PaneAttentionSignal: Equatable, Sendable {
             return true
         }
         return hasFreshRunningAgent(at: now)
+    }
+
+    /// Idle Reconcile Delivery: whether the MAIN turn alone is open and fresh
+    /// (the first clause of `isWorking(at:)`). A running background agent
+    /// does not count; the release gate reads this instead of `isWorking(at:)`
+    /// so a long-running agent no longer starves delivery.
+    func isMainTurnWorking(at now: Date) -> Bool {
+        activePromptID != nil && !isActivePromptStale(at: now)
+    }
+
+    /// Idle Reconcile Delivery, Amendment 1 (D9): the Claude main turn
+    /// KlassTerm saw start and has no evidence of ending, at any age
+    /// (`activePromptID ?? unendedStaleTurn?.promptID`).
+    var unendedMainPromptID: String? {
+        activePromptID ?? unendedStaleTurn?.promptID
+    }
+
+    /// Idle Reconcile Delivery, Amendment 1 (D10, step A3): removes every
+    /// keyed pending background prompt raised at least
+    /// `backgroundPromptClearSkew` before `submittedAt`, never the
+    /// unattributed entry or the hold. A negative elapsed (an entry raised
+    /// after `submittedAt`) never clears.
+    func clearingKeyedBackgroundPrompts(submittedAt: Date) -> PaneAttentionSignal {
+        var next = self
+        for (key, since) in pendingBackgroundPrompts
+        where key != Self.unattributedBackgroundPromptKey
+            && submittedAt.timeIntervalSince(since) >= Self.backgroundPromptClearSkew {
+            next.pendingBackgroundPrompts.removeValue(forKey: key)
+        }
+        return next
+    }
+
+    /// When the open main turn (the active one, else the unended stale one)
+    /// was set; `nil` with no such turn. Read by the refusal-cause log.
+    var openMainTurnSetAt: Date? {
+        activePromptID != nil ? activePromptSetAt : unendedStaleTurn?.setAt
+    }
+
+    /// Idle Reconcile Delivery, Amendment 2 (D13): how long after the open
+    /// main turn's `setAt` a main `idle_prompt` must be received before it
+    /// may end that turn for the release gate. Each async `/hook` post lands
+    /// within 5 s, so 10 s bounds the lag between a late `idle_prompt` and
+    /// the `UserPromptSubmit` of the turn it would wrongly end.
+    static let idlePromptEvidenceSkew: TimeInterval = 10
+
+    /// Idle Reconcile Delivery, Amendment 2 (D13): the open main turn's id
+    /// when `event` is a main-session `idle_prompt` that ends it for the
+    /// release gate, `nil` otherwise. Pure; evaluated on the post-event
+    /// signal.
+    /// Requires a Claude `Notification` of type `idle_prompt` with no agent
+    /// id, a `session_id` equal to the pane's main session id (identity, never
+    /// folder), and an open main turn (`openMainTurnSetAt`) at least
+    /// `idlePromptEvidenceSkew` old at `now`. A negative elapsed never ends it.
+    func idlePromptEndedTurnID(for event: HookEvent, kind: CLIKind, mainSessionID: UUID?, at now: Date) -> String? {
+        guard kind == .claude, event.hookEventName == "Notification", event.notificationType == "idle_prompt",
+              (event.agentID ?? "").isEmpty,
+              let sessionID = event.sessionID, sessionID == mainSessionID,
+              let setAt = openMainTurnSetAt,
+              now.timeIntervalSince(setAt) >= Self.idlePromptEvidenceSkew else { return nil }
+        return unendedMainPromptID
+    }
+
+    /// The pending background prompts that currently block the release read:
+    /// every keyed entry, plus the unattributed one while a tracked agent has
+    /// a stored running flag. `nil` when none block. Counts and ages only.
+    var blockingBackgroundPrompts: (oldest: Date, count: Int)? {
+        let agentRunning = agents.values.contains { $0.isRunning }
+        let blocking = pendingBackgroundPrompts.filter { key, _ in
+            key != Self.unattributedBackgroundPromptKey || agentRunning
+        }
+        guard let oldest = blocking.values.min() else { return nil }
+        return (oldest, blocking.count)
+    }
+
+    /// Idle Reconcile Delivery: whether a background prompt may still be on
+    /// screen (plan S1). Any keyed entry reads pending; the unattributed
+    /// entry reads pending only while some tracked agent has a stored
+    /// running flag, since with none running the prompt cannot be an agent's.
+    /// There is no time expiry: only an event clears an entry.
+    var hasPendingBackgroundPrompt: Bool {
+        if pendingBackgroundPrompts.keys.contains(where: { $0 != Self.unattributedBackgroundPromptKey }) {
+            return true
+        }
+        guard pendingBackgroundPrompts[Self.unattributedBackgroundPromptKey] != nil else { return false }
+        return agents.values.contains { $0.isRunning }
+    }
+
+    /// Idle Reconcile Delivery: whether a started background agent stopped
+    /// within `taskNotificationHold` of `now` with no main prompt since
+    /// (plan S2). `abs` so a clock read far before the stamp (two clocks, a
+    /// step back) does not hold.
+    func isAwaitingTaskNotification(at now: Date) -> Bool {
+        guard let stoppedAt = lastBackgroundAgentStopAt else { return false }
+        return abs(now.timeIntervalSince(stoppedAt)) < Self.taskNotificationHold
     }
 
     /// The ids of tracked agents running AND fresh at `now` (A26/A27): an
@@ -672,6 +841,88 @@ nonisolated struct PaneAttentionSignal: Equatable, Sendable {
             }
         }
         return SubagentSnapshot(runningIDs: runningIDs, unfinishedCount: unfinishedCount)
+    }
+
+    // MARK: - Idle Reconcile Delivery: pending background prompts and the hold
+
+    /// The post-switch step of `applying(_:kind:at:)` for a `.claude` event
+    /// (plan step 2). Maintains `pendingBackgroundPrompts` (S1) and
+    /// `lastBackgroundAgentStopAt` (S2):
+    ///
+    /// - A raising event with an agent id records that agent. A raising event
+    ///   with none records the unattributed key, but only when no main turn is
+    ///   open after this event and some tracked agent has a stored running
+    ///   flag (otherwise the prompt is the main turn's own, which the main
+    ///   turn already closes the gate for). At capacity the oldest entry is
+    ///   dropped and the unattributed key is set instead of the new one, so
+    ///   overflow can only close the gate further.
+    /// - A non-raising event carrying agent X clears X once the entry is
+    ///   `backgroundPromptClearSkew` old, so a reordered event delivered just
+    ///   after the raise cannot clear it. An agent's stop clears that agent at
+    ///   any age. A snapshot carried by a main or agent stop clears every
+    ///   keyed entry the snapshot no longer lists running, on the same skew.
+    /// - A main `UserPromptSubmit` clears the unattributed entry and the hold.
+    /// - A stop of a started, running agent sets the hold.
+    private mutating func applyBackgroundPromptStep(
+        event: HookEvent,
+        agentID: String?,
+        backgroundTasks: [HookBackgroundTask]?,
+        agentWasStartedAndRunning: Bool,
+        at now: Date
+    ) {
+        let name = event.hookEventName
+        let isAgentStop = agentID != nil && (name == "SubagentStop" || name == "Stop" || name == "StopFailure")
+
+        if Self.raiseReason(for: event, kind: .claude) != nil {
+            if let agentID {
+                recordPendingBackgroundPrompt(agentID, at: now)
+            } else if !isMainTurnWorking(at: now), agents.values.contains(where: { $0.isRunning }) {
+                recordPendingBackgroundPrompt(Self.unattributedBackgroundPromptKey, at: now)
+            }
+        } else if let agentID, !isAgentStop, let since = pendingBackgroundPrompts[agentID],
+                  now.timeIntervalSince(since) >= Self.backgroundPromptClearSkew {
+            pendingBackgroundPrompts.removeValue(forKey: agentID)
+        }
+
+        if isAgentStop, let agentID {
+            pendingBackgroundPrompts.removeValue(forKey: agentID)
+            if agentWasStartedAndRunning {
+                lastBackgroundAgentStopAt = now
+            }
+        }
+
+        let isMainStop = agentID == nil && (name == "Stop" || name == "StopFailure")
+        if !pendingBackgroundPrompts.isEmpty, isAgentStop || isMainStop,
+           let snapshot = Self.subagentSnapshot(backgroundTasks, excluding: isAgentStop ? agentID : nil) {
+            let stale = pendingBackgroundPrompts.filter { key, since in
+                key != Self.unattributedBackgroundPromptKey
+                    && !snapshot.runningIDs.contains(key)
+                    && now.timeIntervalSince(since) >= Self.backgroundPromptClearSkew
+            }
+            for key in stale.keys {
+                pendingBackgroundPrompts.removeValue(forKey: key)
+            }
+        }
+
+        if name == "UserPromptSubmit", agentID == nil {
+            pendingBackgroundPrompts.removeValue(forKey: Self.unattributedBackgroundPromptKey)
+            lastBackgroundAgentStopAt = nil
+        }
+    }
+
+    /// Records one pending background prompt under `key`. A key already
+    /// present is refreshed; a new key at `pendingBackgroundPromptCapacity`
+    /// drops the oldest entry (ties by key, for determinism) and records the
+    /// unattributed key instead.
+    private mutating func recordPendingBackgroundPrompt(_ key: String, at now: Date) {
+        guard pendingBackgroundPrompts[key] == nil, pendingBackgroundPrompts.count >= Self.pendingBackgroundPromptCapacity else {
+            pendingBackgroundPrompts[key] = now
+            return
+        }
+        if let oldest = pendingBackgroundPrompts.min(by: { ($0.value, $0.key) < ($1.value, $1.key) })?.key {
+            pendingBackgroundPrompts.removeValue(forKey: oldest)
+        }
+        pendingBackgroundPrompts[Self.unattributedBackgroundPromptKey] = now
     }
 
     // MARK: - Background Agent Attention: agent-map mutators
@@ -993,6 +1244,7 @@ nonisolated struct PaneAttentionSignal: Equatable, Sendable {
         var next = self
         next.activePromptID = nil
         next.activePromptSetAt = nil
+        next.unendedStaleTurn = nil
         return next
     }
 
@@ -1006,6 +1258,13 @@ nonisolated struct PaneAttentionSignal: Equatable, Sendable {
         next.needsYouReason = nil
         return next
     }
+}
+
+/// Idle Reconcile Delivery, Amendment 1 (S8): the dropped turn's
+/// `prompt_id` and when it was set.
+nonisolated struct UnendedStaleTurn: Equatable, Sendable {
+    let promptID: String
+    let setAt: Date
 }
 
 /// Background Agent Attention (2026-09-25): one subagent a Claude pane is
