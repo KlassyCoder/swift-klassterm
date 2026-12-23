@@ -616,6 +616,24 @@ nonisolated struct PaneAttentionSignal: Equatable, Sendable {
         activePromptID != nil ? activePromptSetAt : unendedStaleTurn?.setAt
     }
 
+    /// Idle Reconcile Delivery, Amendment 2 (D13): how long after the open
+    /// main turn's `setAt` a main `idle_prompt` must be received before it
+    /// may end that turn for the release gate. Each async `/hook` post lands
+    /// within 5 s, so 10 s bounds the lag between a late `idle_prompt` and
+    /// the `UserPromptSubmit` of the turn it would wrongly end.
+    static let idlePromptEvidenceSkew: TimeInterval = 10
+
+    /// Idle Reconcile Delivery, Amendment 2 (D13): the open main turn's id
+    /// when `event` is a main-session `idle_prompt` that ends it for the
+    /// release gate, `nil` otherwise. Pure; evaluated on the post-event
+    /// signal.
+    ///
+    /// Test-first stub (I10): returns `nil`, so no `idle_prompt` ends a turn
+    /// yet. Step B2 implements the contract.
+    func idlePromptEndedTurnID(for event: HookEvent, kind: CLIKind, mainSessionID: UUID?, at now: Date) -> String? {
+        nil
+    }
+
     /// The pending background prompts that currently block the release read:
     /// every keyed entry, plus the unattributed one while a tracked agent has
     /// a stored running flag. `nil` when none block. Counts and ages only.

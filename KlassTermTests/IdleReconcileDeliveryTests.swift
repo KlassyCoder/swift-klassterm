@@ -2394,4 +2394,186 @@ struct IdleReconcileDeliveryTests {
         #expect(try h.bytes() == P.nudgeBytes + [0x0d], "the record kept at the authority-fail site was not resumed")
         #expect(h.workspace.withheldReturns[h.bert.id] == nil, "the resume kept its record after writing")
     }
+
+    // MARK: - Amendment 2, batch B12: D13 end to end (AE8, AE9), D14(b) (AL1, AL2, AL4)
+
+    /// The gate's standard `.working` text (`PeerReleaseBlock.userFacingReason`),
+    /// written out here.
+    private static let workingText = "This pane is mid-turn; messages will attach at its next boundary."
+
+    /// D14(b)'s stale-turn text, written out here (independent of
+    /// `PaneWorkspace.peerUnendedTurnReason`).
+    private static let unendedTurnText = "KlassTerm did not see this pane's last turn end. Send a prompt in the pane to resume delivery."
+
+    /// A main `/hook` `Notification` of type `idle_prompt` carrying
+    /// `sessionID`, no agent id.
+    private static func idlePrompt(_ sessionID: UUID) -> HookEvent {
+        HookEvent(hookEventName: "Notification", sessionID: sessionID, notificationType: "idle_prompt", message: "Claude is waiting for your input")
+    }
+
+    /// AE8 and AE9's shared state, returning `T` (the harness clock at the
+    /// start). The human prompt p on `/deliver` and `/hook` at `T`; the toggle
+    /// on; m1 queued at `T + 1`; the ladder exhausted at `T + 1` (six
+    /// `.working` refusals, no schedule, nothing written). No `Stop` on either
+    /// route. The amendment's completed turn `p0` is the fixture's own
+    /// `/deliver` `Stop` (readiness), as in `staleTurnSetup`.
+    private func unendedTurnWithAnExhaustedLadder(_ h: Harness) async throws -> Date {
+        let t = h.clock.now
+        try h.deliver("UserPromptSubmit", promptID: "p")
+        h.hook("UserPromptSubmit")
+        try #require(h.bert.attentionSignal.activePromptID == "p", "premise: main turn p opened at T")
+        h.workspace.setAutoDeliverPeerMessages(paneID: h.bert.id, enabled: true)
+        h.clock.now = t.addingTimeInterval(1)
+        _ = try h.queue()
+        try await h.exhaustLadder()
+        try #require(h.workspace.peerReleaseGate(paneID: h.bert.id) == .closed(.working), "premise: the unended turn closes the gate .working")
+        return t
+    }
+
+    /// **Row AE8 (RK6, SPB7), end to end.** The unended turn p with m1's
+    /// ladder exhausted; then the main `idle_prompt` with Bert's own session
+    /// id at T+70 (70 >= 10). It is a busy-to-open change: the counter reads
+    /// 1, an attempt-0 wake sleeps 2 s, and released at T+72 it writes nb.
+    /// The rail still reads `.working` (gate only).
+    ///
+    /// Production edit that makes this fail: the I10 stub or never calling
+    /// `idlePromptEndedTurnID` from `applyHookEvent(_:at:)` (red at the
+    /// counter, value 0, then halts at the schedule, `nil`); append outside
+    /// `assignAttentionSignal`'s before and after reads (SPB7: counter 0, no
+    /// schedule); or clear the signal's turn (the rail moves).
+    @Test func aMainIdlePromptReArmsDeliveryOverAnUnendedTurn() async throws {
+        let h = try await Harness.make()
+        defer { h.stop() }
+        let sid = try #require(h.bert.claudeSessionID, "premise: Bert has a main session id")
+        let t = try await unendedTurnWithAnExhaustedLadder(h)
+        let counter = try h.countTransitions()
+
+        h.clock.now = t.addingTimeInterval(70)
+        h.hook(Self.idlePrompt(sid))
+        #expect(h.bert.attention(at: h.clock.now) == .working, "the idle_prompt moved the rail")
+        #expect(counter.value == 1, "the idle_prompt was not a busy-to-open transition")
+        let fresh = try #require(h.live(), "the idle_prompt after an exhausted ladder scheduled nothing")
+        #expect(fresh.retryAttempt == 0)
+        let entry = try await h.wakeEntry(fresh)
+        #expect(entry.request.duration == .seconds(2))
+        h.clock.now = t.addingTimeInterval(72)
+        await h.release(entry, of: fresh)
+        #expect(try h.bytes() == P.nudgeBytes, "the re-armed wake did not write the nudge")
+    }
+
+    /// **Row AE9 (RK12, SPB6), guard: green at the stub by design.** As AE8,
+    /// but before the notification agent a1 starts (T+2), raises its own
+    /// `PermissionRequest` (T+3) and a visit discharges it, so S1 holds a1's
+    /// prompt. The `idle_prompt` at T+70 ends only the main-turn clause: the
+    /// read stays busy, so nothing calls back, nothing is scheduled and
+    /// nothing is written. The paired positive is AE8 (the same notification
+    /// without S1 re-arms).
+    ///
+    /// Production edit that makes this fail: treat the evidence as open
+    /// (SPB6: call `onReleaseAttentionOpened` or schedule a wake on the
+    /// evidence alone, without re-reading the full release read).
+    @Test func aMainIdlePromptDoesNotOpenAReadThatABackgroundPromptStillCloses() async throws {
+        let h = try await Harness.make()
+        defer { h.stop() }
+        let sid = try #require(h.bert.claudeSessionID, "premise: Bert has a main session id")
+        let t = try await unendedTurnWithAnExhaustedLadder(h)
+        h.clock.now = t.addingTimeInterval(2)
+        h.hook(Fx.start(Self.a1))
+        h.clock.now = t.addingTimeInterval(3)
+        h.hook(HookEvent(hookEventName: "PermissionRequest", promptID: "p", agentID: Self.a1, toolName: "Bash"))
+        try #require(h.bert.attentionSignal.needsYouSince != nil, "premise: a1's PermissionRequest raised needs-you")
+        h.workspace.selectPane(id: h.bert.id)
+        try #require(h.bert.attentionSignal.needsYouSince == nil, "premise: the visit discharged needs-you")
+        try #require(h.bert.attentionSignal.pendingBackgroundPrompts[Self.a1] == t.addingTimeInterval(3), "premise: S1 holds a1's prompt from T+3")
+        try #require(h.live() == nil, "premise: the visit (busy to busy) scheduled nothing")
+        let counter = try h.countTransitions()
+
+        h.clock.now = t.addingTimeInterval(70)
+        h.hook(Self.idlePrompt(sid))
+        #expect(counter.value == 0, "the idle_prompt called back while S1 still closes the read")
+        #expect(h.live() == nil, "the idle_prompt scheduled a wake while S1 still closes the read")
+        #expect(try h.bytes().isEmpty, "something was typed while S1 still closes the read")
+    }
+
+    /// **Row AL1 (D14(b)).** `peerReleaseBlockedReason` on Bert with an S8
+    /// turn (UPS p at T, `SessionStart` at T+901; read at T+905, cause
+    /// `staleTurn age=905`): `.working` gives the unended-turn text, while
+    /// `.possibleDraft` and `.needsYou` keep their own texts on the same pane.
+    /// On Cleo with a fresh turn (UPS at T+900; read at T+905, cause
+    /// `mainTurn age=5`) `.working` keeps the standard text. Each premise reads
+    /// the cause first.
+    ///
+    /// Production edit that makes this fail: the I10 stub (red on the S8
+    /// `.working` arm, value the standard text); give the constant for every
+    /// `.working` (the Cleo arm); give it for any block on a stale pane (the
+    /// `.possibleDraft` and `.needsYou` arms); or match `mainTurn`.
+    @Test func theBlockedReasonNamesAnUnendedStaleTurn() async throws {
+        let h = try await Harness.make()
+        defer { h.stop() }
+        let t = h.clock.now
+        h.hook("UserPromptSubmit")
+        h.clock.now = t.addingTimeInterval(900)
+        h.hook("UserPromptSubmit", "c", on: h.fixture.cleo)
+        h.clock.now = t.addingTimeInterval(901)
+        h.hook(HookEvent(hookEventName: "SessionStart"))
+        try #require(h.bert.attentionSignal.unendedStaleTurn == UnendedStaleTurn(promptID: "p", setAt: t), "premise: S8 recorded (p, T)")
+        let readAt = t.addingTimeInterval(905)
+        try #require(h.bert.releaseWorkingCause(at: readAt) == "staleTurn age=905", "premise: Bert's cause is a stale turn")
+        try #require(h.fixture.cleo.releaseWorkingCause(at: readAt) == "mainTurn age=5", "premise: Cleo's cause is a fresh turn")
+
+        #expect(h.workspace.peerReleaseBlockedReason(.working, paneID: h.bert.id, at: readAt) == Self.unendedTurnText, "a stale unended turn's reason is not the unended-turn text")
+        #expect(h.workspace.peerReleaseBlockedReason(.possibleDraft, paneID: h.bert.id, at: readAt) == "Delivery is paused because this pane may have unsent typing. Submit a prompt there to resume delivery.", "a possible-draft reason changed on a stale pane")
+        #expect(h.workspace.peerReleaseBlockedReason(.needsYou, paneID: h.bert.id, at: readAt) == "This pane is waiting for you. Open it to clear Needs you, then deliver.", "a needs-you reason changed on a stale pane")
+        #expect(h.workspace.peerReleaseBlockedReason(.working, paneID: h.fixture.cleo.id, at: readAt) == Self.workingText, "a fresh turn's reason is not the standard working text")
+    }
+
+    /// **Row AL2 (D14(b), SPB8).** Both operator surfaces read the wall
+    /// clock, so `T = Date() - 1000` for the stale arm (UPS p at T,
+    /// `SessionStart` at T+901 records S8; the read is about 1000 s after
+    /// setAt) and `T = Date()` for the fresh arm (UPS p at T). m1 is queued
+    /// with the toggle off. The rail's `waitingBlockedReasons[bert]` and the
+    /// log row's `releaseBlockedReason` are the unended-turn text in the
+    /// stale arm and the standard `.working` text in the fresh arm (the
+    /// paired positive, green at the stub by design). The harness clock is
+    /// moved to T+1000 (stale) before the reads, so the rail's
+    /// `attention.now()` agrees with the wall clock.
+    ///
+    /// Production edit that makes this fail: keep `block.userFacingReason`
+    /// at either surface (SPB8: PR.swift's log row builder or PW.swift's
+    /// rail loop; the stub leaves both, red at both `#expect`s in the stale
+    /// arm, value the standard text).
+    @Test(arguments: [true, false])
+    func bothSurfacesNameAnUnendedStaleTurn(stale: Bool) async throws {
+        let h = try await Harness.make()
+        defer { h.stop() }
+        let t = stale ? Date().addingTimeInterval(-1000) : Date()
+        h.clock.now = t
+        h.hook("UserPromptSubmit")
+        try #require(h.bert.attentionSignal.activePromptID == "p", "premise: turn p opened at T")
+        if stale {
+            h.clock.now = t.addingTimeInterval(901)
+            h.hook(HookEvent(hookEventName: "SessionStart"))
+            try #require(h.bert.attentionSignal.unendedStaleTurn == UnendedStaleTurn(promptID: "p", setAt: t), "premise: S8 recorded (p, T)")
+            h.clock.now = t.addingTimeInterval(1000)
+        }
+        let m1 = try h.queue()
+        try #require(h.live() == nil, "premise: toggle off, no wake")
+        try #require(h.workspace.peerReleaseGate(paneID: h.bert.id) == .closed(.working), "premise: the gate is closed .working")
+        let expected = stale ? Self.unendedTurnText : Self.workingText
+
+        let rail = h.workspace.railModel(inWindow: h.fixture.window)
+        #expect(rail.waitingBlockedReasons[h.bert.id] == expected, "the rail's blocked reason is wrong")
+        let row = try #require(h.workspace.peerMessageLog(forWorkstream: h.fixture.alpha, inWindow: h.fixture.window).first { $0.id == m1 }, "the log lists m1")
+        #expect(row.releaseBlockedReason == expected, "the log row's blocked reason is wrong")
+    }
+
+    /// **Row AL4 (D14(b)), a pin: green at the stub by design (the stub
+    /// carries the literal).** `PaneWorkspace.peerUnendedTurnReason` is D14's
+    /// text exactly.
+    ///
+    /// Production edit that makes this fail: reword the constant (it then
+    /// drifts from the operator text the amendment and the docs carry).
+    @Test func theUnendedTurnReasonIsTheAmendmentsText() {
+        #expect(PaneWorkspace.peerUnendedTurnReason == "KlassTerm did not see this pane's last turn end. Send a prompt in the pane to resume delivery.")
+    }
 }

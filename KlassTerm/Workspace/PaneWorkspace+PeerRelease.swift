@@ -879,6 +879,21 @@ extension PaneWorkspace {
         }
     }
 
+    /// Idle Reconcile Delivery, Amendment 2 (D14(b)): the reason an operator
+    /// reads when a stale unended Claude turn closes the gate.
+    static let peerUnendedTurnReason: String = "KlassTerm did not see this pane's last turn end. Send a prompt in the pane to resume delivery."
+
+    /// Idle Reconcile Delivery, Amendment 2 (D14(b)): the blocked reason the
+    /// message log row and the rail show. `peerUnendedTurnReason` for
+    /// `.working` whose `releaseWorkingCause(at:)` starts with `staleTurn`,
+    /// otherwise `block.userFacingReason`.
+    ///
+    /// Test-first stub (I10): always `block.userFacingReason`. Step B4
+    /// implements the stale-turn case and uses it at both surfaces.
+    func peerReleaseBlockedReason(_ block: PeerReleaseBlock, paneID: PaneID, at now: Date) -> String {
+        block.userFacingReason
+    }
+
     /// Amendment 1 (D11): the suffix a `block=` or `gate=` refusal log line
     /// appends when the block is `.working`: ` cause=<clause> age=<s>` from
     /// `PaneSession.releaseWorkingCause(at:)`, otherwise empty.

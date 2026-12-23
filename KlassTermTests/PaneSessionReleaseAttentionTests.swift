@@ -378,17 +378,41 @@ struct PaneSessionReleaseAttentionTests {
         #expect(session.attention(at: Fx.at(901)) == .idle, "the rail's 900 s backstop changed")
     }
 
-    /// **Row AR6 (RA8).** AR4's state on a Claude session (UPS p@0,
-    /// SessionStart@901, so p is dropped and recorded in S8): the release read
-    /// is `.working`. A lone Esc clears S8 (the interrupt guard now accepts S8
-    /// alone), the release read is `.idle`, and, as with today's interrupt,
-    /// nothing calls back.
+    /// Amendment 2 (D12): the interrupt forms a Claude pane recognises, as
+    /// literal bytes. Provenance: SwiftTerm 1.20.0 at `5d14406`
+    /// (`KittyKeyboardEncoder.encodeCsiU`, modifier field = bits + 1, Ctrl 4,
+    /// Caps Lock 64; see `InterruptKeystrokeTests`' header for the full
+    /// derivation). The two legacy forms come first.
+    nonisolated static let interruptForms: [[UInt8]] = [
+        [0x1b],                                                             // legacy Esc
+        [0x03],                                                             // legacy Ctrl-C
+        [0x1b, 0x5b, 0x32, 0x37, 0x75],                                     // ESC[27u
+        [0x1b, 0x5b, 0x32, 0x37, 0x3b, 0x36, 0x35, 0x75],                   // ESC[27;65u
+        [0x1b, 0x5b, 0x39, 0x39, 0x3b, 0x35, 0x75],                         // ESC[99;5u
+        [0x1b, 0x5b, 0x39, 0x39, 0x3b, 0x36, 0x39, 0x75],                   // ESC[99;69u
+        [0x1b, 0x5b, 0x39, 0x39, 0x3a, 0x3a, 0x31, 0x30, 0x35, 0x3b, 0x35, 0x75],       // ESC[99::105;5u
+        [0x1b, 0x5b, 0x39, 0x39, 0x3a, 0x3a, 0x31, 0x32, 0x36, 0x3b, 0x36, 0x39, 0x75], // ESC[99::126;69u
+    ]
+
+    /// Kitty Esc, `ESC [ 2 7 u` (SwiftTerm `encodeCsiU(overrideKeyCode: 27)`).
+    nonisolated static let kittyEsc: [UInt8] = [0x1b, 0x5b, 0x32, 0x37, 0x75]
+
+    /// **Row AR6 (RA8), parameterised by Amendment 2 as row AK2 (RK1).** AR4's
+    /// state on a Claude session (UPS p@0, SessionStart@901, so p is dropped
+    /// and recorded in S8): the release read is `.working`. A lone interrupt
+    /// key in any D12 form clears S8, the release read is `.idle`, and, as
+    /// with today's interrupt, nothing calls back. Renamed from
+    /// `aLoneEscEndsAnUnendedStaleTurn` (it now covers Ctrl-C forms too);
+    /// the legacy `[0x1b]` arm is the original test, unchanged. Before: Esc
+    /// `0x1b` only. After: every D12 accept form.
     ///
-    /// Production edit that makes this fail: leave `noteInterruptKeystroke`'s
-    /// guard at `activePromptID != nil` (the Esc is ignored and S8 stays); or
-    /// leave S8 untouched in `interrupted()`. On the stub, red at the S8
-    /// premise.
-    @Test func aLoneEscEndsAnUnendedStaleTurn() throws {
+    /// Production edit that makes this fail: leave `isInterruptKeystroke`
+    /// matching one byte only (every kitty arm: S8 kept, red at the first
+    /// `#expect`, value `UnendedStaleTurn(p, t0)`); leave
+    /// `noteInterruptKeystroke`'s guard at `activePromptID != nil`; or leave
+    /// S8 untouched in `interrupted()`.
+    @Test(arguments: Self.interruptForms)
+    func aLoneInterruptKeystrokeEndsAnUnendedStaleTurn(slice: [UInt8]) throws {
         let (session, _) = try makeRunningSession()
         session.applyHookEvent(Fx.ups("p"), at: Fx.at(0))
         session.applyHookEvent(HookEvent(hookEventName: "SessionStart"), at: Fx.at(901))
@@ -397,9 +421,9 @@ struct PaneSessionReleaseAttentionTests {
         #expect(session.releaseAttention(at: Fx.at(902)) == .working, "positive: S8 alone does not close the release read")
 
         let counter = installCounter(on: session)
-        session.sendFromKeyboard([0x1b])
-        #expect(session.attentionSignal.unendedStaleTurn == nil, "a lone Esc left the unended stale turn set")
-        #expect(session.releaseAttention(at: Fx.at(902)) == .idle, "the release read stayed closed after a lone Esc")
+        session.sendFromKeyboard(slice[...])
+        #expect(session.attentionSignal.unendedStaleTurn == nil, "a lone interrupt key left the unended stale turn set")
+        #expect(session.releaseAttention(at: Fx.at(902)) == .idle, "the release read stayed closed after a lone interrupt key")
         #expect(counter.value == 0, "the interrupt called back")
     }
 
@@ -568,5 +592,263 @@ struct PaneSessionReleaseAttentionTests {
         }
         try #require(session.releaseAttention(at: readAt) == expectedRead, "premise: the release read is not the state the cause describes")
         #expect(session.releaseWorkingCause(at: readAt) == arm.expectedCause, "the working cause is wrong")
+    }
+
+    // MARK: - Amendment 2, batch B11: D12 on the session (AK3, AK5), D13 (AE1-AE7)
+
+    /// **Row AK3 (RK1).** A fresh Claude turn p (UPS at t0) and a kitty Esc
+    /// `ESC[27u`: the turn is cleared, the rail and the release read are both
+    /// `.idle` at t0+5. Premise: the rail read `.working` at t0+5 before the
+    /// key.
+    ///
+    /// Production edit that makes this fail: leave `isInterruptKeystroke`
+    /// matching one byte only (red at the first `#expect`, value `"p"`).
+    @Test func aKittyEscEndsAFreshClaudeTurn() throws {
+        let (session, _) = try makeRunningSession()
+        session.applyHookEvent(Fx.ups("p"), at: Fx.at(0))
+        try #require(session.attentionSignal.activePromptID == "p", "premise: turn p is open")
+        try #require(session.attention(at: Fx.at(5)) == .working, "premise: the rail reads the fresh turn as working")
+
+        session.sendFromKeyboard(Self.kittyEsc[...])
+        #expect(session.attentionSignal.activePromptID == nil, "a kitty Esc did not end the Claude turn")
+        #expect(session.attention(at: Fx.at(5)) == .idle, "the rail still reads working after a kitty Esc")
+        #expect(session.releaseAttention(at: Fx.at(5)) == .idle, "the release read still reads working after a kitty Esc")
+    }
+
+    /// **Row AK5 (RK4), guard: green at the stub by design.** A Codex turn p
+    /// (UPS at t0) is unchanged by every D12 form: `activePromptID` stays p
+    /// and the rail reads `.working` at t0+5. The paired positive is AK3 (the
+    /// same key ends a Claude turn).
+    ///
+    /// Production edit that makes this fail: drop the `cli == .claude` guard
+    /// from `noteInterruptKeystroke`.
+    @Test(arguments: Self.interruptForms)
+    func aCodexTurnIgnoresEveryInterruptForm(slice: [UInt8]) throws {
+        let (session, _) = try makeRunningSession(cli: .codex)
+        session.applyHookEvent(Fx.ups("p"), at: Fx.at(0))
+        try #require(session.attentionSignal.activePromptID == "p", "premise: Codex turn p is open")
+
+        session.sendFromKeyboard(slice[...])
+        #expect(session.attentionSignal.activePromptID == "p", "an interrupt key ended a Codex turn")
+        #expect(session.attention(at: Fx.at(5)) == .working, "an interrupt key moved a Codex pane's rail")
+    }
+
+    /// A `/hook` `Notification`. `idle_prompt` by default, which is in
+    /// `nonRaisingNotificationTypes`, so it never raises needs-you.
+    static func idlePrompt(sessionID: UUID?, agentID: String? = nil, type: String = "idle_prompt") -> HookEvent {
+        HookEvent(hookEventName: "Notification", sessionID: sessionID, agentID: agentID, notificationType: type, message: "Claude is waiting for your input")
+    }
+
+    /// The shared "ignored" expectation for AE3's under-skew arm and AE4-AE7:
+    /// the gate-ended ring is still empty, the release read is still
+    /// `.working` at `readAt`, and nothing called back. Then the paired
+    /// positive: a main `/hook` `Stop` for `promptID` at `stopAt` is busy to
+    /// open and calls back exactly once, which proves the turn was open and
+    /// the counter wired.
+    private func expectIgnoredThenStopCountsOne(_ session: PaneSession, _ counter: Counter, promptID: String, readAt: Date, stopAt: Date) {
+        #expect(session.deliverStoppedPromptIDs.isEmpty, "the notification put an id into the gate-ended ring")
+        #expect(session.releaseAttention(at: readAt) == .working, "the notification opened the release read")
+        #expect(counter.value == 0, "the notification called back")
+        session.applyHookEvent(Fx.stop(promptID, []), at: stopAt)
+        #expect(counter.value == 1, "positive: the main Stop did not call back once (the turn was not open, or the counter is not wired)")
+    }
+
+    /// **Row AE1 (RK6, SPB7).** A Claude turn p (UPS at t0) and a main
+    /// `idle_prompt` carrying the pane's own session id at t0+70 (70 >= 10):
+    /// p enters the gate-ended ring, the release read at t0+71 is `.idle`, the
+    /// rail still reads `.working` (gate only), the signal keeps p, and the
+    /// busy-to-open change calls back once.
+    ///
+    /// Production edit that makes this fail: leave `idlePromptEndedTurnID`
+    /// returning nil, or never call it from `applyHookEvent(_:at:)` (the
+    /// stub: red at the ring, value `[]`); append outside
+    /// `assignAttentionSignal`'s before and after reads (SPB7: counter 0); or
+    /// clear the signal's turn (the rail moves).
+    @Test func aMainIdlePromptEndsTheOpenTurnForTheGateOnly() throws {
+        let (session, _) = try makeRunningSession()
+        let sid = try #require(session.claudeSessionID, "premise: the Claude spawn minted a main session id")
+        session.applyHookEvent(Fx.ups("p"), at: Fx.at(0))
+        try #require(session.releaseAttention(at: Fx.at(70)) == .working, "premise: turn p closes the release read before the notification")
+        let counter = installCounter(on: session)
+
+        session.applyHookEvent(Self.idlePrompt(sessionID: sid), at: Fx.at(70))
+        #expect(session.deliverStoppedPromptIDs == ["p"], "the idle_prompt did not put p into the gate-ended ring")
+        #expect(session.releaseAttention(at: Fx.at(71)) == .idle, "the idle_prompt did not open the release read")
+        #expect(session.attention(at: Fx.at(71)) == .working, "the idle_prompt moved the rail")
+        #expect(session.attentionSignal.activePromptID == "p", "the idle_prompt ended the signal's main turn")
+        #expect(counter.value == 1, "the idle_prompt's busy-to-open change did not call back once")
+    }
+
+    /// **Row AE2 (RK6).** UPS p at t0, `SessionStart` at t0+901 (the stored
+    /// backstop drops p into S8), then the main `idle_prompt` at t0+961
+    /// (961 - 0 >= 10): the S8 turn p enters the ring, the release read at
+    /// t0+962 is `.idle`, and it calls back once.
+    ///
+    /// Production edit that makes this fail: read only `activePromptID`
+    /// instead of `unendedMainPromptID` in `idlePromptEndedTurnID` (S8 is
+    /// missed); or measure from `activePromptSetAt` instead of
+    /// `openMainTurnSetAt`; or the stub (red at the ring, value `[]`).
+    @Test func aMainIdlePromptEndsAnUnendedStaleTurnForTheGate() throws {
+        let (session, _) = try makeRunningSession()
+        let sid = try #require(session.claudeSessionID, "premise: the Claude spawn minted a main session id")
+        session.applyHookEvent(Fx.ups("p"), at: Fx.at(0))
+        session.applyHookEvent(HookEvent(hookEventName: "SessionStart"), at: Fx.at(901))
+        try #require(session.attentionSignal.activePromptID == nil, "premise: the stored backstop dropped p at t0+901")
+        try #require(session.attentionSignal.unendedStaleTurn == UnendedStaleTurn(promptID: "p", setAt: Fx.at(0)), "premise: S8 recorded (p, t0)")
+        try #require(session.releaseAttention(at: Fx.at(961)) == .working, "premise: S8 closes the release read before the notification")
+        let counter = installCounter(on: session)
+
+        session.applyHookEvent(Self.idlePrompt(sessionID: sid), at: Fx.at(961))
+        #expect(session.deliverStoppedPromptIDs == ["p"], "the idle_prompt did not put the S8 turn into the gate-ended ring")
+        #expect(session.releaseAttention(at: Fx.at(962)) == .idle, "the idle_prompt did not open the release read over S8")
+        #expect(counter.value == 1, "the idle_prompt's busy-to-open change did not call back once")
+    }
+
+    /// AE3's arms: received 9.999 s after `setAt` (under the 10 s skew) or
+    /// exactly 10.0 s after it.
+    nonisolated enum SkewArm: String, Sendable, CaseIterable {
+        case justUnder, atSkew
+
+        var offset: TimeInterval {
+            switch self {
+            case .justUnder: return 9.999
+            case .atSkew: return 10.0
+            }
+        }
+    }
+
+    /// **Row AE3 (RK8, SPB4).** UPS p at t0. An `idle_prompt` at t0+9.999
+    /// (9.999 < 10) is ignored (with the `Stop` positive); one at t0+10.0
+    /// (10.0 >= 10, inclusive) ends p for the gate and calls back once. Each
+    /// arm is its own session.
+    ///
+    /// Production edit that makes this fail: drop the skew (SPB4: the
+    /// `justUnder` arm ends p); compare with `>` instead of `>=` (the
+    /// `atSkew` arm stays open); or the stub (red on the `atSkew` arm at the
+    /// ring, value `[]`; `justUnder` green).
+    @Test(arguments: SkewArm.allCases)
+    func theIdlePromptHonoursTheTenSecondSkew(arm: SkewArm) throws {
+        let (session, _) = try makeRunningSession()
+        let sid = try #require(session.claudeSessionID, "premise: the Claude spawn minted a main session id")
+        session.applyHookEvent(Fx.ups("p"), at: Fx.at(0))
+        try #require(session.attentionSignal.openMainTurnSetAt == Fx.at(0), "premise: turn p's setAt is t0")
+        let counter = installCounter(on: session)
+
+        session.applyHookEvent(Self.idlePrompt(sessionID: sid), at: Fx.at(arm.offset))
+        switch arm {
+        case .justUnder:
+            expectIgnoredThenStopCountsOne(session, counter, promptID: "p", readAt: Fx.at(11), stopAt: Fx.at(12))
+        case .atSkew:
+            #expect(session.deliverStoppedPromptIDs == ["p"], "an idle_prompt exactly 10 s after setAt did not end the turn")
+            #expect(session.releaseAttention(at: Fx.at(11)) == .idle, "an idle_prompt exactly 10 s after setAt did not open the release read")
+            #expect(counter.value == 1, "an idle_prompt exactly 10 s after setAt did not call back once")
+        }
+    }
+
+    /// AE4's arms: each changes one input from AE1's ending shape.
+    nonisolated enum IgnoredNotificationArm: String, Sendable, CaseIterable {
+        case agentID, nilSessionID, otherSessionID, codex, agentCompleted, authSuccess
+    }
+
+    /// **Row AE4 (RK9, SPB5), guard: green at the stub by design.** UPS p at
+    /// t0, then at t0+70 a `Notification` that differs from AE1's in one
+    /// input: an agent id; a nil session id; another session id; a Codex
+    /// pane (with its own session id); or a non-raising type other than
+    /// `idle_prompt` (`agent_completed`, `auth_success`). Each is ignored:
+    /// ring empty, release read `.working`, no callback; then the `Stop`
+    /// positive. The paired ending positive is AE1.
+    ///
+    /// Production edit that makes this fail: drop the agent-id check;
+    /// accept a nil or mismatched session id (SPB5); drop the
+    /// `kind == .claude` check; or match any non-raising notification type.
+    @Test(arguments: IgnoredNotificationArm.allCases)
+    func anIdlePromptThatIsNotMainSessionEvidenceIsIgnored(arm: IgnoredNotificationArm) throws {
+        let (session, _) = try makeRunningSession(cli: arm == .codex ? .codex : .claude)
+        if arm == .codex {
+            _ = session.noteDiscoveredSessionID(UUID())
+        }
+        let sid = try #require(session.claudeSessionID, "premise: the pane has a main session id")
+        session.applyHookEvent(Fx.ups("p"), at: Fx.at(0))
+        try #require(session.releaseAttention(at: Fx.at(70)) == .working, "premise: turn p closes the release read before the notification")
+        let counter = installCounter(on: session)
+
+        let event: HookEvent
+        switch arm {
+        case .agentID: event = Self.idlePrompt(sessionID: sid, agentID: Self.a1)
+        case .nilSessionID: event = Self.idlePrompt(sessionID: nil)
+        case .otherSessionID:
+            let other = UUID()
+            try #require(other != sid, "premise: the other session id differs from the pane's")
+            event = Self.idlePrompt(sessionID: other)
+        case .codex: event = Self.idlePrompt(sessionID: sid)
+        case .agentCompleted: event = Self.idlePrompt(sessionID: sid, type: "agent_completed")
+        case .authSuccess: event = Self.idlePrompt(sessionID: sid, type: "auth_success")
+        }
+        session.applyHookEvent(event, at: Fx.at(70))
+        expectIgnoredThenStopCountsOne(session, counter, promptID: "p", readAt: Fx.at(71), stopAt: Fx.at(80))
+    }
+
+    /// **Row AE5 (RK10), guard: green at the stub by design.** UPS p at t0,
+    /// `/hook` `Stop` p at t0+5 (no open turn), then the main `idle_prompt`
+    /// at t0+70: the ring stays empty and nothing calls back. Paired
+    /// positive: a new turn q (UPS t0+80, `Stop` t0+85) calls back once.
+    ///
+    /// Production edit that makes this fail: end the last stopped or last
+    /// seen prompt id when no turn is open (anything but
+    /// `unendedMainPromptID`); call back on evidence with no open turn.
+    @Test func anIdlePromptWithNoOpenTurnIsIgnored() throws {
+        let (session, _) = try makeRunningSession()
+        let sid = try #require(session.claudeSessionID, "premise: the Claude spawn minted a main session id")
+        session.applyHookEvent(Fx.ups("p"), at: Fx.at(0))
+        session.applyHookEvent(Fx.stop("p", []), at: Fx.at(5))
+        try #require(session.attentionSignal.unendedMainPromptID == nil, "premise: no main turn is open")
+        let counter = installCounter(on: session)
+
+        session.applyHookEvent(Self.idlePrompt(sessionID: sid), at: Fx.at(70))
+        #expect(session.deliverStoppedPromptIDs.isEmpty, "an idle_prompt with no open turn put an id into the ring")
+        #expect(counter.value == 0, "an idle_prompt with no open turn called back")
+
+        session.applyHookEvent(Fx.ups("q"), at: Fx.at(80))
+        session.applyHookEvent(Fx.stop("q", []), at: Fx.at(85))
+        #expect(counter.value == 1, "positive: turn q's Stop did not call back once")
+    }
+
+    /// **Row AE6 (RK8), guard: green at the stub by design.** Turn p0 ends
+    /// (UPS t0, `Stop` t0+5); turn q opens at t0+100; a late `idle_prompt`
+    /// (generated before q's submit) arrives at t0+103 (103 - 100 = 3 < 10):
+    /// q is not ended and still reads `.working` on both reads. Then the
+    /// `Stop` positive.
+    ///
+    /// Production edit that makes this fail: drop the skew (SPB4); or
+    /// measure from the previous turn's setAt.
+    @Test func aLateIdlePromptDoesNotEndTheNextTurn() throws {
+        let (session, _) = try makeRunningSession()
+        let sid = try #require(session.claudeSessionID, "premise: the Claude spawn minted a main session id")
+        session.applyHookEvent(Fx.ups("p0"), at: Fx.at(0))
+        session.applyHookEvent(Fx.stop("p0", []), at: Fx.at(5))
+        session.applyHookEvent(Fx.ups("q"), at: Fx.at(100))
+        try #require(session.attentionSignal.activePromptID == "q", "premise: turn q opened at t0+100")
+        let counter = installCounter(on: session)
+
+        session.applyHookEvent(Self.idlePrompt(sessionID: sid), at: Fx.at(103))
+        #expect(session.attention(at: Fx.at(104)) == .working, "a late idle_prompt moved the rail")
+        expectIgnoredThenStopCountsOne(session, counter, promptID: "q", readAt: Fx.at(104), stopAt: Fx.at(110))
+    }
+
+    /// **Row AE7 (RK11), guard: green at the stub by design.** UPS p at
+    /// t0+100, then an `idle_prompt` received at t0 (a clock step back:
+    /// elapsed 0 - 100 = -100 s): p is not ended. Then the `Stop` positive.
+    ///
+    /// Production edit that makes this fail: compare the absolute elapsed
+    /// time (`abs(...) >= 10`); or drop the skew.
+    @Test func anIdlePromptReceivedBeforeTheTurnStartedIsIgnored() throws {
+        let (session, _) = try makeRunningSession()
+        let sid = try #require(session.claudeSessionID, "premise: the Claude spawn minted a main session id")
+        session.applyHookEvent(Fx.ups("p"), at: Fx.at(100))
+        try #require(session.attentionSignal.openMainTurnSetAt == Fx.at(100), "premise: turn p's setAt is t0+100")
+        let counter = installCounter(on: session)
+
+        session.applyHookEvent(Self.idlePrompt(sessionID: sid), at: Fx.at(0))
+        expectIgnoredThenStopCountsOne(session, counter, promptID: "p", readAt: Fx.at(101), stopAt: Fx.at(110))
     }
 }

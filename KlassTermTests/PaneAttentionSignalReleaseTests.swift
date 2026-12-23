@@ -713,6 +713,106 @@ struct PaneAttentionSignalReleaseTests {
         #expect(stopped.pendingBackgroundPrompts[Self.a1] == nil, "an agent's StopFailure left its prompt pending")
         #expect(stopped.lastBackgroundAgentStopAt == Fx.at(15), "a started agent's StopFailure set no hold")
     }
+
+    // MARK: - Amendment 2, D13: the idle_prompt evidence contract (pure)
+
+    /// The main session id every contract arm uses unless the arm changes it.
+    nonisolated static let mainSession = UUID(uuidString: "00000002-abcd-4000-8000-000000000002") ?? UUID()
+
+    /// One arm of `idlePromptEndedTurnID`'s contract: each changes one input
+    /// from the `ending` shape (Claude, `Notification` `idle_prompt`, no agent
+    /// id, `sessionID == mainSessionID`, open turn p set at t0, received at
+    /// t0+70).
+    nonisolated enum EvidenceArm: String, Sendable, CaseIterable {
+        case ending, emptyAgentID, staleRecorded, atSkew
+        case justUnder, negativeElapsed, codex, otherEventName, otherType, nilType, agentID
+        case nilEventSession, nilMainSession, bothSessionsNil, mismatchedSession, noOpenTurn
+
+        /// The id the contract returns: p for the four ending arms, nil for
+        /// every other.
+        var expected: String? {
+            switch self {
+            case .ending, .emptyAgentID, .staleRecorded, .atSkew: return "p"
+            default: return nil
+            }
+        }
+    }
+
+    /// **Amendment 2 signature contract for `idlePromptEndedTurnID` (rows
+    /// AE1-AE7, pure half).** The function returns `unendedMainPromptID`
+    /// exactly when kind is Claude, the event is a `Notification` of type
+    /// `idle_prompt`, the agent id is nil or empty, the event's session id is
+    /// non-nil and equals `mainSessionID`, an open turn has a setAt, and
+    /// `now - setAt >= 10`; nil otherwise. Evaluated on the post-event
+    /// signal, as step B3 calls it. Arithmetic: `ending` 70 - 0 = 70;
+    /// `staleRecorded` S8 (p, t0) read at 961 - 0 = 961; `atSkew` 10.0 - 0 =
+    /// 10.0 (inclusive); `justUnder` 9.999 < 10; `negativeElapsed` turn at
+    /// t0+100, received at t0, -100. The constant is pinned at 10.
+    ///
+    /// Production edit that makes this fail: the I10 stub (every ending arm
+    /// returns nil: red on `ending`, `emptyAgentID`, `staleRecorded`,
+    /// `atSkew`, value `nil`); treat an empty agent id as an agent; read
+    /// `activePromptID` instead of `unendedMainPromptID`; use `>`; drop any
+    /// one guard (the matching nil arm returns p); let `nil == nil` count as
+    /// a session match (`bothSessionsNil`).
+    @Test(arguments: EvidenceArm.allCases)
+    func theIdlePromptEvidenceContract(arm: EvidenceArm) throws {
+        #expect(PaneAttentionSignal.idlePromptEvidenceSkew == 10, "the idle_prompt evidence skew is not 10 s")
+        var signal = PaneAttentionSignal()
+        var kind: CLIKind = .claude
+        var name = "Notification"
+        var type: String? = "idle_prompt"
+        var agentID: String?
+        var promptID: String?
+        var eventSession: UUID? = Self.mainSession
+        var mainSession: UUID? = Self.mainSession
+        var receivedAt: TimeInterval = 70
+        switch arm {
+        case .ending: break
+        case .emptyAgentID: agentID = ""
+        case .staleRecorded:
+            signal = signal.then(Fx.ups("p"), at: 0).then(HookEvent(hookEventName: "SessionStart"), at: 901)
+            try #require(signal.activePromptID == nil, "premise: the stored backstop dropped p")
+            try #require(signal.unendedStaleTurn == UnendedStaleTurn(promptID: "p", setAt: Fx.at(0)), "premise: S8 recorded (p, t0)")
+            receivedAt = 961
+        case .atSkew: receivedAt = 10.0
+        case .justUnder: receivedAt = 9.999
+        case .negativeElapsed:
+            signal = signal.then(Fx.ups("p"), at: 100)
+            receivedAt = 0
+        case .codex: kind = .codex
+        case .otherEventName:
+            // Same prompt id, so the post-event signal keeps turn p open and
+            // only the event-name check can return nil.
+            name = "PreToolUse"
+            promptID = "p"
+        case .otherType: type = "agent_completed"
+        case .nilType: type = nil
+        case .agentID: agentID = Self.a1
+        case .nilEventSession: eventSession = nil
+        case .nilMainSession: mainSession = nil
+        case .bothSessionsNil:
+            eventSession = nil
+            mainSession = nil
+        case .mismatchedSession: eventSession = UUID(uuidString: "00000003-abcd-4000-8000-000000000003")
+        case .noOpenTurn:
+            signal = signal.then(Fx.ups("p"), at: 0).then(Fx.stop("p", []), at: 5)
+            try #require(signal.unendedMainPromptID == nil, "premise: no main turn is open")
+        }
+        if arm != .staleRecorded && arm != .negativeElapsed && arm != .noOpenTurn {
+            signal = signal.then(Fx.ups("p"), at: 0, kind: kind)
+        }
+        if arm != .noOpenTurn {
+            try #require(signal.unendedMainPromptID == "p", "premise: turn p is open")
+            try #require(signal.openMainTurnSetAt != nil, "premise: the open turn has a setAt")
+        }
+        let event = HookEvent(hookEventName: name, sessionID: eventSession, promptID: promptID, agentID: agentID, notificationType: type)
+        let post = signal.applying(event, kind: kind, at: Fx.at(receivedAt))
+        if arm != .noOpenTurn {
+            try #require(post.unendedMainPromptID == "p", "premise: the event itself did not end turn p")
+        }
+        #expect(post.idlePromptEndedTurnID(for: event, kind: kind, mainSessionID: mainSession, at: Fx.at(receivedAt)) == arm.expected, "idlePromptEndedTurnID broke its contract")
+    }
 }
 
 extension PaneAttentionSignal {

@@ -14,6 +14,10 @@ import Testing
 ///   never `isWorking(` (main turn OR a fresh running agent).
 /// - AR18 (Amendment 1, D11): every `block=`/`gate=` log line in
 ///   `PaneWorkspace+PeerRelease.swift` appends the `workingCause(` helper.
+///   Amendment 2 (D14(a)) raises its floor from 8 to 10.
+/// - AL3 (Amendment 2, D14(a)): `releasePeerMessages` and
+///   `runScheduledAutoDeliver` each log their refusal with the block and the
+///   cause.
 ///
 /// IR60 and IR62 read red on the plan's test-first stubs: the five call
 /// sites still passed `attention(at:` and the stub `releaseAttention` body
@@ -138,18 +142,21 @@ struct IdleReconcileSourceScanTests {
     /// `Workspace/PaneWorkspace+PeerRelease.swift`, every
     /// `Log.attention.notice(` argument list that carries `block=` or `gate=`
     /// also calls `workingCause(` (the step A5 helper that appends
-    /// ` cause=<clause> age=<s>`); at least eight such lines exist (two in the
-    /// CR and resume paths, six in `deferClaudePeerWake`); and the helper's
-    /// body reads `releaseWorkingCause(at:` and carries the ` cause=` literal.
+    /// ` cause=<clause> age=<s>`); at least ten such lines exist (two in the
+    /// CR and resume paths, six in `deferClaudePeerWake`, and Amendment 2's
+    /// two D14(a) refusal lines; at 551ee4f there are eight, so the raised
+    /// floor is red until step B4); and the helper's body reads
+    /// `releaseWorkingCause(at:` and carries the ` cause=` literal.
     ///
     /// This pins the helper call rather than the literal `cause=` in each log
     /// line: under step A5 the ` cause=` text lives in the helper's return
     /// value, not in the log literal, so the amendment's "also has `cause=`"
     /// wording would fail a correct implementation.
     ///
-    /// Production edit that makes this fail: leave any one of the eight log
-    /// lines without the helper (the stub leaves all eight); delete the
-    /// helper; or have it build the cause without `releaseWorkingCause(at:`.
+    /// Production edit that makes this fail: leave any one of the ten log
+    /// lines without the helper; drop either D14(a) refusal line (the floor,
+    /// value 8 at the I10 stub); delete the helper; or have it build the
+    /// cause without `releaseWorkingCause(at:`.
     @Test func everyWorkingRefusalLogNamesItsCause() throws {
         let file = try #require(try klasstermFiles().first { $0.path == "Workspace/PaneWorkspace+PeerRelease.swift" }, "Workspace/PaneWorkspace+PeerRelease.swift exists")
         let text = file.stripped
@@ -163,7 +170,7 @@ struct IdleReconcileSourceScanTests {
             }
             searchStart = range.upperBound
         }
-        #expect(sites.count >= 8, "fewer than eight block= or gate= log lines were found in PaneWorkspace+PeerRelease.swift")
+        #expect(sites.count >= 10, "fewer than ten block= or gate= log lines were found in PaneWorkspace+PeerRelease.swift")
         for site in sites {
             #expect(Self.containsToken("workingCause(", in: site), "a block= or gate= log line does not append workingCause(")
         }
@@ -172,5 +179,65 @@ struct IdleReconcileSourceScanTests {
         let body = try #require(Self.balanced(text, open: open, opener: "{", closer: "}"), "workingCause('s body is not balanced")
         #expect(body.contains("releaseWorkingCause(at:"), "workingCause( does not read releaseWorkingCause(at:)")
         #expect(body.contains(" cause="), "workingCause( does not carry the cause= literal")
+    }
+
+    /// The `Log.attention.notice(` argument lists inside the body of the
+    /// function whose declaration starts with `declaration`. Premise: the body
+    /// is found, balanced, and holds a literal `PeerReleaseGate.evaluate(`
+    /// call, so the scan reads the real gate function and not an empty span.
+    private static func noticeArguments(inBodyOf declaration: String, in text: String) throws -> [Substring] {
+        let signature = try #require(text.range(of: declaration), "the function is not declared with the expected signature")
+        let open = try #require(text[signature.upperBound...].firstIndex(of: "{"), "the function has no body")
+        let body = try #require(balanced(text, open: open, opener: "{", closer: "}"), "the function's body is not balanced")
+        try #require(body.contains("PeerReleaseGate.evaluate("), "premise: the scanned body holds the gate call")
+        var sites: [Substring] = []
+        var searchStart = body.startIndex
+        while let range = body.range(of: "Log.attention.notice(", range: searchStart..<body.endIndex) {
+            let callOpen = body.index(before: range.upperBound)
+            let arguments = try #require(balanced(text, open: callOpen, opener: "(", closer: ")"), "a Log.attention.notice( call has no closing parenthesis")
+            sites.append(arguments)
+            searchStart = range.upperBound
+        }
+        return sites
+    }
+
+    /// **Row AL3 (D14(a), finding 16).** In the comment-stripped
+    /// `Workspace/PaneWorkspace+PeerRelease.swift`, the body of
+    /// `releasePeerMessages(to:inWindow:at:)` has a `Log.attention.notice(`
+    /// whose arguments contain `deliver now refused`, `block=` and a
+    /// `workingCause(` call; the body of `runScheduledAutoDeliver(paneID:
+    /// scheduleID:)` has one containing `scheduled refused`, `block=` and
+    /// `workingCause(`. Red at the I10 stub: neither body logs a refusal.
+    ///
+    /// Production edit that makes this fail: return `.blocked(block)` from
+    /// Deliver now without logging, or return silently from a scheduled
+    /// prompt's closed gate (today's code); log without the block or without
+    /// the cause helper.
+    @Test func bothRefusalsLogTheBlockAndItsCause() throws {
+        let file = try #require(try klasstermFiles().first { $0.path == "Workspace/PaneWorkspace+PeerRelease.swift" }, "Workspace/PaneWorkspace+PeerRelease.swift exists")
+        let human = try Self.noticeArguments(inBodyOf: "func releasePeerMessages(to paneID: PaneID", in: file.stripped)
+        #expect(human.contains { $0.contains("deliver now refused") && $0.contains("block=") && Self.containsToken("workingCause(", in: $0) }, "Deliver now's refusal is not logged with its block and cause")
+        let scheduled = try Self.noticeArguments(inBodyOf: "func runScheduledAutoDeliver(paneID: PaneID", in: file.stripped)
+        #expect(scheduled.contains { $0.contains("scheduled refused") && $0.contains("block=") && Self.containsToken("workingCause(", in: $0) }, "the scheduled prompt's refusal is not logged with its block and cause")
+    }
+
+    /// The AL3 scanner's own guard: it finds the one notice in a body that
+    /// has one, and none in a body that has none even when the next function
+    /// (`c`) has one.
+    ///
+    /// Production edit that makes this fail: none (a test-helper guard); it
+    /// fails if `noticeArguments` scans outside the body or returns nothing,
+    /// which would make AL3 vacuous in either direction.
+    @Test func theRefusalScannerReadsTheBodyOnly() throws {
+        let sample = """
+        func a(x: Int) { let g = PeerReleaseGate.evaluate(state: 1); Log.attention.notice("deliver now refused block=\\(g)\\(self.workingCause(s, b, at: n))") }
+        func b(x: Int) { let g = PeerReleaseGate.evaluate(state: 1) }
+        func c() { Log.attention.notice("scheduled refused block=") }
+        """
+        let inA = try Self.noticeArguments(inBodyOf: "func a(x: Int", in: sample)
+        #expect(inA.count == 1, "the scanner did not find the one notice in a body")
+        #expect(inA.first?.contains("deliver now refused") == true, "the scanner returned the wrong span")
+        let inB = try Self.noticeArguments(inBodyOf: "func b(x: Int", in: sample)
+        #expect(inB.isEmpty, "the scanner read a notice outside the body")
     }
 }

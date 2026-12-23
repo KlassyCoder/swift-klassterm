@@ -372,16 +372,35 @@ struct PeerDraftStallTests {
 
     // MARK: - R110
 
-    /// **Row R110, the D4 residual pinned.** An Esc interrupt with a message
-    /// queued mid-turn: the interrupt ends the turn, but the Esc is a draft,
-    /// so past the quiet period the port holds only the Esc, the gate reads
+    /// R110's key forms (Idle Reconcile Delivery Amendment 2, row AK4): the
+    /// original legacy Esc, then the kitty Esc `ESC [ 2 7 u` and kitty Ctrl-C
+    /// `ESC [ 9 9 ; 5 u` that SwiftTerm 1.20.0 (`5d14406`) sends under Claude
+    /// Code's kitty flags (`encodeCsiU(overrideKeyCode: 27)` and `(99)`, Ctrl
+    /// bit 4 + 1 = field 5). Literal bytes, the same values
+    /// `ComposerKeystrokeTests` R5 pins as drafts.
+    nonisolated static let interruptKeys: [[UInt8]] = [
+        [0x1b],
+        [0x1b, 0x5b, 0x32, 0x37, 0x75],
+        [0x1b, 0x5b, 0x39, 0x39, 0x3b, 0x35, 0x75],
+    ]
+
+    /// **Row R110, the D4 residual pinned; Amendment 2 row AK4 (RK2,
+    /// SPB1).** An interrupt with a message queued mid-turn: the interrupt
+    /// ends the turn, but the key is a draft, so past the quiet period the
+    /// port holds only the key's bytes, the gate reads
     /// `.closed(.possibleDraft)`, and no retry is scheduled. Premises: the
-    /// message was queued during the turn, the Esc ended it, and a wake was
-    /// scheduled.
+    /// message was queued during the turn, the key ended it, and a wake was
+    /// scheduled. Renamed from `anEscInterruptWithAMessageQueuedStillStalls`
+    /// (it now covers kitty Ctrl-C too). Before: legacy Esc only. After: the
+    /// legacy arm unchanged plus the two kitty arms, which are red at the
+    /// "interrupt ended the turn" premise until step B1 (value `.busy(.working)`).
     ///
-    /// Production edit that makes this fail: exempt Esc (a nudge follows
-    /// it); retry a `possibleDraft` refusal.
-    @Test func anEscInterruptWithAMessageQueuedStillStalls() async throws {
+    /// Production edit that makes this fail: exempt Esc or Ctrl-C in any
+    /// form from the draft classifier (SPB1: a nudge follows the key); retry
+    /// a `possibleDraft` refusal; or (kitty arms) leave
+    /// `isInterruptKeystroke` one byte only.
+    @Test(arguments: Self.interruptKeys)
+    func anInterruptWithAMessageQueuedStillStalls(key: [UInt8]) async throws {
         let fixture = try await P.make()
         defer { fixture.stop() }
         let bert = fixture.bert
@@ -392,11 +411,11 @@ struct PeerDraftStallTests {
         let id = try fixture.queue(from: fixture.alice, to: bert, body: "queued before the interrupt")
         try #require(fixture.workspace.messages.record(id)?.state == .queued, "premise: the message is queued")
         try #require(fixture.workspace.scheduledAutoDelivers[bert.id] != nil, "premise: the send scheduled a wake")
-        bert.sendFromKeyboard([0x1b])
+        bert.sendFromKeyboard(key[...])
         try #require(PeerReleaseGate.classify(bert.attention) == .atInputPrompt, "premise: the interrupt ended the turn")
         try passQuietPeriod(fixture, bert)
         fixture.workspace.performScheduledAutoDeliverForTesting(paneID: bert.id)
-        #expect(try fixture.bytes(bert) == [0x1b])
+        #expect(try fixture.bytes(bert) == key)
         #expect(gate(fixture, bert) == .closed(.possibleDraft))
         #expect(fixture.workspace.scheduledAutoDelivers[bert.id] == nil)
     }
