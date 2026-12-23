@@ -100,12 +100,16 @@ nonisolated struct PaneAttentionSignal: Equatable, Sendable {
         return !(stoppedPromptIDs.contains(promptID) || startedPromptIDs.contains(promptID))
     }
 
-    /// STUB (merge fix M9, test-first): returns true for every id, the
-    /// behaviour before the fix (every main Stop acts on S1 and S8). The real
-    /// predicate is `activePromptID ?? unendedStaleTurn?.promptID` as the
-    /// active id, with `mainStopBelongsToActiveTurn`'s rule.
+    /// Merge fix M9: whether a main `Stop`/`StopFailure` carrying `promptID`
+    /// belongs to the turn the pane's S1 and S8 state is about. Pure and
+    /// read-only, and `mainStopBelongsToActiveTurn`'s rule read against
+    /// `activePromptID ?? unendedStaleTurn?.promptID`: `false` only for a
+    /// non-nil id that differs from that turn and is a known older prompt.
+    /// Must be read before the `Stop` branch records the id as stopped.
     func mainStopBelongsToUnendedTurn(promptID: String?) -> Bool {
-        true
+        guard let active = activePromptID ?? unendedStaleTurn?.promptID,
+              let promptID, promptID != active else { return true }
+        return !(stoppedPromptIDs.contains(promptID) || startedPromptIDs.contains(promptID))
     }
 
     private mutating func noteStartedPrompt(_ promptID: String) {
@@ -369,6 +373,11 @@ nonisolated struct PaneAttentionSignal: Equatable, Sendable {
         let upsIgnoredByD13 = event.hookEventName == "UserPromptSubmit"
             && event.promptID.map { next.stoppedPromptIDs.contains($0) } == true
 
+        // Merge fix M9: read before the switch, whose stale `Stop` branch
+        // records the id as stopped. A stale main `Stop` must not clear S1
+        // snapshot entries or the unended stale turn.
+        let mainStopBelongs = next.mainStopBelongsToUnendedTurn(promptID: event.promptID)
+
         // Background Agent Attention, step 1: prune agents that have gone
         // stale (a running entry silent past `workingStaleInterval`, same
         // backstop as the main turn's above - A25/A26/SP4), whose never-
@@ -582,6 +591,7 @@ nonisolated struct PaneAttentionSignal: Equatable, Sendable {
                 agentID: agentID,
                 backgroundTasks: backgroundTasks,
                 agentWasStartedAndRunning: agentWasStartedAndRunning,
+                mainStopBelongs: mainStopBelongs,
                 at: now
             )
         }
@@ -592,7 +602,7 @@ nonisolated struct PaneAttentionSignal: Equatable, Sendable {
         if next.unendedStaleTurn != nil {
             let isMainEvent = agentID == nil
             let endsOrReplaces = next.activePromptID != nil
-                || (isMainEvent && (event.hookEventName == "Stop" || event.hookEventName == "StopFailure"))
+                || (isMainEvent && mainStopBelongs && (event.hookEventName == "Stop" || event.hookEventName == "StopFailure"))
                 || (isMainEvent && event.hookEventName == "UserPromptSubmit" && !upsIgnoredByD13)
             if endsOrReplaces {
                 next.unendedStaleTurn = nil
@@ -876,6 +886,7 @@ nonisolated struct PaneAttentionSignal: Equatable, Sendable {
         agentID: String?,
         backgroundTasks: [HookBackgroundTask]?,
         agentWasStartedAndRunning: Bool,
+        mainStopBelongs: Bool,
         at now: Date
     ) {
         let name = event.hookEventName
@@ -899,7 +910,7 @@ nonisolated struct PaneAttentionSignal: Equatable, Sendable {
             }
         }
 
-        let isMainStop = agentID == nil && (name == "Stop" || name == "StopFailure")
+        let isMainStop = agentID == nil && mainStopBelongs && (name == "Stop" || name == "StopFailure")
         if !pendingBackgroundPrompts.isEmpty, isAgentStop || isMainStop,
            let snapshot = Self.subagentSnapshot(backgroundTasks, excluding: isAgentStop ? agentID : nil) {
             let stale = pendingBackgroundPrompts.filter { key, since in

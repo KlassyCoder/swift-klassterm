@@ -587,6 +587,7 @@ extension PaneWorkspace {
         session.sendProgrammatically([0x0d][...])
         unsentNudgeSetAt[paneID] = nil
         nudgePendingSince[paneID] = PeerGenerationStamp(generation: session.generation, at: now)
+        nudgePendingOrigin[paneID] = .terminal
         withheldReturns[paneID] = nil
         Log.attention.notice("peer release: withheld return resumed: pane=\(paneUUID, privacy: .public)")
     }
