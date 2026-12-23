@@ -1120,6 +1120,45 @@ struct IdleReconcileDeliveryTests {
         #expect(h.workspace.withheldReturns[h.bert.id] == nil, "the record survived the resume")
     }
 
+    /// **Row AM18, M18 (merged tree), IR45's shape on the human-origin
+    /// withhold.** After the withhold and before the resume release, a
+    /// labelled fixture write sets `nudgePendingOrigin[bert]` to nil, or to
+    /// `.nativeQueue` (an earlier native dispatch in the same generation),
+    /// modelling the stale-value dependency. The premise before the write is
+    /// `.terminal` (the terminal nudge write set it). The resume then writes
+    /// the CR (bytes nb + 0x0d) and the pending stamp, and the origin must
+    /// read `.terminal` again.
+    ///
+    /// Predicted red at b22033e: the final `#expect` fails with `nil` (arm 1)
+    /// and `.nativeQueue` (arm 2) instead of `.terminal`, because
+    /// `runWithheldReturnResume` writes `nudgePendingSince` without the
+    /// origin. The CR and stamp `#require`s are green at the head.
+    ///
+    /// Production edit that makes this fail: drop
+    /// `nudgePendingOrigin[paneID] = .terminal` from the
+    /// `nudgePendingSince` write in `runWithheldReturnResume`, or write
+    /// `.nativeQueue` there.
+    @Test(arguments: [nil, PeerNudgeOrigin.nativeQueue] as [PeerNudgeOrigin?])
+    func theWithheldReturnResumeRecordsATerminalNudgeOrigin(staleOrigin: PeerNudgeOrigin?) async throws {
+        let h = try await Harness.make()
+        defer { h.stop() }
+        _ = try await h.withholdByATurnInTheGap(automatic: false)
+        try h.requireRecord(origin: .human)
+        try #require(h.workspace.nudgePendingOrigin[h.bert.id] == .terminal, "premise: the terminal nudge write recorded its origin")
+        try h.endGapTurn()
+        let resume = try await h.resumeEntry()
+
+        // Fixture write (labelled): a stale origin, as a prior native
+        // dispatch or a cleared entry would leave behind.
+        h.workspace.nudgePendingOrigin[h.bert.id] = staleOrigin
+        try #require(h.workspace.nudgePendingOrigin[h.bert.id] == staleOrigin, "premise: the fixture write took")
+
+        await h.release(resume)
+        try #require(try h.bytes() == P.nudgeBytes + [0x0d], "premise: the resume wrote the CR")
+        try #require(h.workspace.nudgePendingSince[h.bert.id] != nil, "premise: the resume stamped the nudge pending")
+        #expect(h.workspace.nudgePendingOrigin[h.bert.id] == .terminal, "the resume's pending stamp left a stale nudge origin")
+    }
+
     /// **Row IR47.** After the withhold, the nudge's own `UserPromptSubmit`
     /// clears the unsent mark, on the main session or (the attribution-free
     /// clearer) with an unintroduced session id: the record is stale, the

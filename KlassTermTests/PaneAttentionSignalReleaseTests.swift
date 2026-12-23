@@ -813,6 +813,99 @@ struct PaneAttentionSignalReleaseTests {
         }
         #expect(post.idlePromptEndedTurnID(for: event, kind: kind, mainSessionID: mainSession, at: Fx.at(receivedAt)) == arm.expected, "idlePromptEndedTurnID broke its contract")
     }
+
+    // MARK: - Merge fix M9 (row AR26): a stale main Stop touches neither S1 nor S8
+
+    /// **Row AR26 arm (a), M9 (merged tree).** Turn q is active (UPS o@0,
+    /// Stop o@1, UPS q@2), a1 starts at t0+3 and raises a `PermissionRequest`
+    /// at t0+4, then a delayed main `Stop o` with snapshot `[]` arrives at
+    /// t0+20. o is a known older prompt, so Delivery Input Safety's branch
+    /// treats the Stop as stale; the S1 snapshot clear must skip it too.
+    /// Expected `pendingBackgroundPrompts[a1] == at(4)`. Arithmetic: 20 - 4
+    /// = 16 s, at least the 10 s skew, and a1 is absent from `[]`, so
+    /// without the fix the entry is cleared (observed value nil).
+    ///
+    /// Predicted red at b22033e: the final `#expect` on
+    /// `pendingBackgroundPrompts[a1]` fails with `nil` instead of `at(4)`;
+    /// the stub predicate `#expect(!...)` also fails (stub returns true).
+    ///
+    /// Production edit that makes this fail: run the snapshot clear in
+    /// `applyBackgroundPromptStep` for every main Stop, without the
+    /// `mainStopBelongsToUnendedTurn` gate computed before the switch.
+    @Test func aStaleMainStopSnapshotDoesNotClearAPendingAgentPrompt() throws {
+        let before = PaneAttentionSignal()
+            .then(Fx.ups("o"), at: 0)
+            .then(Fx.stop("o", nil), at: 1)
+            .then(Fx.ups("q"), at: 2)
+            .then(Fx.start(Self.a1), at: 3)
+            .then(Self.agentPermission(Self.a1), at: 4)
+        try #require(before.activePromptID == "q", "premise: turn q is active")
+        try #require(before.stoppedPromptIDs.contains("o"), "premise: o is a known older prompt")
+        try #require(before.pendingBackgroundPrompts[Self.a1] == Fx.at(4), "premise: the raise recorded a pending prompt for a1 at t0+4")
+        try #require(!before.mainStopBelongsToActiveTurn(promptID: "o"), "premise: Delivery Input Safety's predicate calls the Stop for o stale")
+        #expect(!before.mainStopBelongsToUnendedTurn(promptID: "o"), "the merged predicate counted the Stop for o as belonging to the open turn q")
+
+        let after = before.then(Fx.stop("o", []), at: 20)
+        try #require(after.activePromptID == "q", "premise: the stale Stop left turn q active")
+        #expect(after.pendingBackgroundPrompts[Self.a1] == Fx.at(4), "a stale main Stop's snapshot cleared a1's pending prompt")
+    }
+
+    /// **Row AR26 arm (b), M9 (merged tree).** UPS o@0, Stop o@1, UPS p@2,
+    /// then a `SessionStart` at t0+903 (903 - 2 = 901, at least 900) drops p
+    /// into S8 as (p, t0+2). A delayed main `Stop o` at t0+904 must leave S8
+    /// as it was: o is known older than the open turn p
+    /// (`activePromptID ?? unendedStaleTurn?.promptID`). Predicate premises:
+    /// o does not belong, p, nil and a never-seen id do.
+    ///
+    /// Predicted red at b22033e: the `unendedStaleTurn` `#expect` fails with
+    /// `nil` instead of `UnendedStaleTurn(p, t0+2)` (step A1 clears S8 on any
+    /// main Stop); the stub predicate `#expect(!...)` also fails.
+    ///
+    /// Production edit that makes this fail: clear S8 on every main
+    /// `Stop`/`StopFailure` regardless of `mainStopBelongsToUnendedTurn`; or
+    /// compute the predicate after the switch (o is then in
+    /// `stoppedPromptIDs` and the answer flips); or compare against
+    /// `activePromptID` alone (nil here, so o would belong).
+    @Test func aStaleMainStopDoesNotClearTheUnendedStaleTurn() throws {
+        let before = PaneAttentionSignal()
+            .then(Fx.ups("o"), at: 0)
+            .then(Fx.stop("o", nil), at: 1)
+            .then(Fx.ups("p"), at: 2)
+            .then(Self.sessionStart(), at: 903)
+        let s8 = UnendedStaleTurn(promptID: "p", setAt: Fx.at(2))
+        try #require(before.activePromptID == nil, "premise: the stored backstop dropped p")
+        try #require(before.unendedStaleTurn == s8, "premise: S8 holds (p, t0+2)")
+        try #require(before.stoppedPromptIDs.contains("o"), "premise: o is recorded stopped")
+        #expect(!before.mainStopBelongsToUnendedTurn(promptID: "o"), "the Stop for o was counted as belonging to the unended turn p")
+        #expect(before.mainStopBelongsToUnendedTurn(promptID: "p"), "the Stop for p was counted as stale")
+        #expect(before.mainStopBelongsToUnendedTurn(promptID: nil), "a Stop with no prompt id was counted as stale")
+        #expect(before.mainStopBelongsToUnendedTurn(promptID: "never-seen"), "a Stop for an unseen id was counted as stale")
+
+        let after = before.then(Fx.stop("o", nil), at: 904)
+        #expect(after.unendedStaleTurn == s8, "a stale main Stop cleared the unended stale turn")
+    }
+
+    /// **Row AR26 arm (c), the positive.** The same pre-state as arm (b): a
+    /// main `Stop p` at t0+904 ends the unended turn and clears S8; so does
+    /// a `Stop` with no prompt id (liveness, the permit for the refusal).
+    ///
+    /// Green by design at b22033e: the current step A1 clears S8 on every
+    /// main Stop. It proves the setup in arm (b) can clear, and fails if a
+    /// fix over-skips.
+    ///
+    /// Production edit that makes this fail: skip the S8 clear for every
+    /// main Stop (the over-fix), or treat the matching id as stale.
+    @Test func aMainStopForTheUnendedTurnOrWithNoIdClearsIt() throws {
+        let before = PaneAttentionSignal()
+            .then(Fx.ups("o"), at: 0)
+            .then(Fx.stop("o", nil), at: 1)
+            .then(Fx.ups("p"), at: 2)
+            .then(Self.sessionStart(), at: 903)
+        try #require(before.unendedStaleTurn == UnendedStaleTurn(promptID: "p", setAt: Fx.at(2)), "premise: S8 holds (p, t0+2)")
+        #expect(before.then(Fx.stop("p", nil), at: 904).unendedStaleTurn == nil, "a main Stop for p left S8 set")
+        let noID = before.then(HookEvent(hookEventName: "Stop"), at: 904)
+        #expect(noID.unendedStaleTurn == nil, "a main Stop with no prompt id left S8 set")
+    }
 }
 
 extension PaneAttentionSignal {

@@ -100,6 +100,14 @@ nonisolated struct PaneAttentionSignal: Equatable, Sendable {
         return !(stoppedPromptIDs.contains(promptID) || startedPromptIDs.contains(promptID))
     }
 
+    /// STUB (merge fix M9, test-first): returns true for every id, the
+    /// behaviour before the fix (every main Stop acts on S1 and S8). The real
+    /// predicate is `activePromptID ?? unendedStaleTurn?.promptID` as the
+    /// active id, with `mainStopBelongsToActiveTurn`'s rule.
+    func mainStopBelongsToUnendedTurn(promptID: String?) -> Bool {
+        true
+    }
+
     private mutating func noteStartedPrompt(_ promptID: String) {
         guard !startedPromptIDs.contains(promptID) else { return }
         startedPromptIDs.append(promptID)
