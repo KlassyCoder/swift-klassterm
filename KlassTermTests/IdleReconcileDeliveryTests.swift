@@ -2403,7 +2403,7 @@ struct IdleReconcileDeliveryTests {
 
     /// D14(b)'s stale-turn text, written out here (independent of
     /// `PaneWorkspace.peerUnendedTurnReason`).
-    private static let unendedTurnText = "KlassTerm did not see this pane's last turn end. Send a prompt in the pane to resume delivery."
+    private static let unendedTurnText = "KlassTerm has not seen this pane's turn end in over 15 minutes. If the pane is idle, send a prompt there to resume delivery."
 
     /// A main `/hook` `Notification` of type `idle_prompt` carrying
     /// `sessionID`, no agent id.
@@ -2567,13 +2567,13 @@ struct IdleReconcileDeliveryTests {
         #expect(row.releaseBlockedReason == expected, "the log row's blocked reason is wrong")
     }
 
-    /// **Row AL4 (D14(b)), a pin: green at the stub by design (the stub
-    /// carries the literal).** `PaneWorkspace.peerUnendedTurnReason` is D14's
+    /// **Row AL4 (D14(b)), a pin: red until the implementer rewords the constant
+    /// (row 22; the stub still carries the old literal).** `PaneWorkspace.peerUnendedTurnReason` is D14's
     /// text exactly.
     ///
     /// Production edit that makes this fail: reword the constant (it then
     /// drifts from the operator text the amendment and the docs carry).
     @Test func theUnendedTurnReasonIsTheAmendmentsText() {
-        #expect(PaneWorkspace.peerUnendedTurnReason == "KlassTerm did not see this pane's last turn end. Send a prompt in the pane to resume delivery.")
+        #expect(PaneWorkspace.peerUnendedTurnReason == "KlassTerm has not seen this pane's turn end in over 15 minutes. If the pane is idle, send a prompt there to resume delivery.")
     }
 }

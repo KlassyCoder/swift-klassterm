@@ -139,6 +139,11 @@ struct InterruptKeystrokeTests {
         Form(name: "leading junk aESC[27u", bytes: [0x61, 0x1b, 0x5b, 0x32, 0x37, 0x75]),
         // Extra: two legacy Ctrl-C bytes in one slice
         Form(name: "Ctrl-C Ctrl-C", bytes: [0x03, 0x03]),
+        // Row 23: `;6` is Shift plus Ctrl (1 + 1 + 4); on Esc only `;65` is
+        // accepted, so a `;6` whose `5` is missing must not pass. ESC [ 2 7 ; 6 u
+        Form(name: "Esc with modifier 6 ESC[27;6u", bytes: [0x1b, 0x5b, 0x32, 0x37, 0x3b, 0x36, 0x75]),
+        // Row 23: ESC [ 2 7 ; 6  (modifier cut short, no final byte)
+        Form(name: "Esc modifier 6 with no final byte ESC[27;6", bytes: [0x1b, 0x5b, 0x32, 0x37, 0x3b, 0x36]),
     ]
 
     /// **Fixture premise, green by design.** The two length-cap arms have the

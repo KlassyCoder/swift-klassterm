@@ -841,7 +841,9 @@ final class PaneSession: ChildProcessPortDelegate, Identifiable {
 
     /// Writes `newSignal` and calls `onReleaseAttentionOpened` exactly when
     /// the release read goes from busy to at-input-prompt across the write.
-    /// Only called where the signal changed, so unchanged events cost nothing.
+    /// Called where the signal changed, so unchanged events cost nothing, and
+    /// also with `endingForGate` set (an `idle_prompt` ending the open turn),
+    /// where the signal itself may be unchanged.
     /// `endingForGate` (Amendment 2, D13) appends a turn id to the gate-ended
     /// ring between the two reads, so the evidence can itself be the busy-to-
     /// open change that runs the callback.

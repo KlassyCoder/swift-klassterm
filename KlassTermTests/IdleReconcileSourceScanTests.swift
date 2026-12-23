@@ -240,4 +240,57 @@ struct IdleReconcileSourceScanTests {
         let inB = try Self.noticeArguments(inBodyOf: "func b(x: Int", in: sample)
         #expect(inB.isEmpty, "the scanner read a notice outside the body")
     }
+
+    /// The comment-stripped `Session/PaneSession.swift` text and the
+    /// balanced `{...}` body of the function whose declaration starts with
+    /// `declaration` (a slice of that text, so its indices are the text's).
+    /// Premise: the body is found, balanced and longer than the braces.
+    private func paneSessionBody(of declaration: String) throws -> (text: String, body: Substring) {
+        let file = try #require(try klasstermFiles().first { $0.path == "Session/PaneSession.swift" }, "Session/PaneSession.swift exists")
+        let text = file.stripped
+        let signature = try #require(text.range(of: declaration), "the function is not declared with the expected signature")
+        let open = try #require(text[signature.upperBound...].firstIndex(of: "{"), "the function has no body")
+        let body = try #require(Self.balanced(text, open: open, opener: "{", closer: "}"), "the function's body is not balanced")
+        try #require(body.count > 2, "the function's body is empty")
+        return (text, body)
+    }
+
+    /// The balanced `(...)` or `{...}` span that opens at the first
+    /// `marker` (whose last character is the opener) inside `body`.
+    private static func span(after marker: String, in body: Substring, of text: String, opener: Character, closer: Character) throws -> Substring {
+        let range = try #require(body.range(of: marker), "the marker is not in the body")
+        let open = text.index(before: range.upperBound)
+        return try #require(balanced(text, open: open, opener: opener, closer: closer), "the span is not balanced")
+    }
+
+    /// **Row 24 (review finding 24), in the AL3 shape.** In comment-stripped
+    /// `Session/PaneSession.swift`: the body of `applyHookEvent(_:at:)` calls
+    /// `logIdlePromptEndedTurn()` inside the block that the `idleEnded`
+    /// condition (`if let idleEnded`) opens; the body of
+    /// `logIdlePromptEndedTurn()` has a `.notice(` whose arguments contain
+    /// `turn ended for delivery by idle notification`; the body of
+    /// `noteInterruptKeystroke(_:)` has a `.debug(` whose arguments contain
+    /// `interrupt form`. Green by design at e2fe576 (a guard on the three
+    /// operator-visible diagnostics, which no behavioural test observes).
+    ///
+    /// Production edit that makes this fail: delete the
+    /// `logIdlePromptEndedTurn()` call in `applyHookEvent` (or move it out of
+    /// the `if let idleEnded` block); change the helper's `.notice` to
+    /// `.info` or reword its literal; change the interrupt-form `.debug` to
+    /// another level or reword its literal.
+    @Test func theThreeDiagnosticsAreLogged() throws {
+        let apply = try paneSessionBody(of: "func applyHookEvent(_ event: HookEvent, at now: Date)")
+        let conditionStart = try #require(apply.body.range(of: "if let idleEnded"), "applyHookEvent has no idleEnded condition")
+        let conditionOpen = try #require(apply.text[conditionStart.upperBound...].firstIndex(of: "{"), "the idleEnded condition has no block")
+        let conditionBlock = try #require(Self.balanced(apply.text, open: conditionOpen, opener: "{", closer: "}"), "the idleEnded block is not balanced")
+        #expect(conditionBlock.contains("logIdlePromptEndedTurn()"), "applyHookEvent does not call logIdlePromptEndedTurn() under the idleEnded condition")
+
+        let helper = try paneSessionBody(of: "func logIdlePromptEndedTurn()")
+        let notice = try Self.span(after: ".notice(", in: helper.body, of: helper.text, opener: "(", closer: ")")
+        #expect(notice.contains("turn ended for delivery by idle notification"), "the helper's notice does not carry the idle notification literal")
+
+        let note = try paneSessionBody(of: "func noteInterruptKeystroke(_ slice: ArraySlice<UInt8>)")
+        let debug = try Self.span(after: ".debug(", in: note.body, of: note.text, opener: "(", closer: ")")
+        #expect(debug.contains("interrupt form"), "the interrupt debug line does not carry the interrupt form literal")
+    }
 }

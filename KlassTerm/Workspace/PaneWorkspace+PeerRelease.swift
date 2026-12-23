@@ -886,7 +886,7 @@ extension PaneWorkspace {
 
     /// Idle Reconcile Delivery, Amendment 2 (D14(b)): the reason an operator
     /// reads when a stale unended Claude turn closes the gate.
-    static let peerUnendedTurnReason: String = "KlassTerm did not see this pane's last turn end. Send a prompt in the pane to resume delivery."
+    static let peerUnendedTurnReason: String = "KlassTerm has not seen this pane's turn end in over 15 minutes. If the pane is idle, send a prompt there to resume delivery."
 
     /// Idle Reconcile Delivery, Amendment 2 (D14(b)): the blocked reason the
     /// message log row and the rail show. `peerUnendedTurnReason` for
