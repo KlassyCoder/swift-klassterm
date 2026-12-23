@@ -340,6 +340,11 @@ extension PaneWorkspace {
             self.unsentNudgeSetAt[paneID] = nil
             self.nudgePendingSince[paneID] = nil
         }
+        // Amendment 1 (D10): a human main prompt on a Claude pane may clear
+        // stale pending background prompts once its `/hook` turn is open.
+        if event.hookEventName == "UserPromptSubmit", promptKind == .human, event.agentID == nil, session.cli == .claude {
+            session.noteHumanMainPromptSubmit(promptID: event.promptID, acceptedAt: acceptedAt)
+        }
         self.peerTurnState[paneID] = resolvedState
         reconcileWeeklyUsagePrompt(paneID: paneID)
 
@@ -535,7 +540,7 @@ extension PaneWorkspace {
         )
         guard case .open = gate else {
             if case .closed(let block) = gate {
-                Log.attention.notice("peer release: resume kept: pane=\(paneUUID, privacy: .public) gate=\(String(describing: block), privacy: .public)")
+                Log.attention.notice("peer release: resume kept: pane=\(paneUUID, privacy: .public) gate=\(String(describing: block), privacy: .public)\(workingCause(session, block, at: now), privacy: .public)")
             }
             return
         }
@@ -774,7 +779,7 @@ extension PaneWorkspace {
                 self.unsentNudgeSetAt[paneID] = stamp
                 self.nudgePendingSince[paneID] = nil
                 recordWithheldReturn(paneID: paneID, session: session, pending: pending, unsentStamp: stamp)
-                Log.attention.notice("peer release: return withheld: pane=\(paneID.rawValue.uuidString, privacy: .public) block=\(String(describing: block), privacy: .public)")
+                Log.attention.notice("peer release: return withheld: pane=\(paneID.rawValue.uuidString, privacy: .public) block=\(String(describing: block), privacy: .public)\(workingCause(session, block, at: now), privacy: .public)")
             }
             return
         }
@@ -869,6 +874,14 @@ extension PaneWorkspace {
         }
     }
 
+    /// Amendment 1 (D11): the suffix a `block=` or `gate=` refusal log line
+    /// appends when the block is `.working`: ` cause=<clause> age=<s>` from
+    /// `PaneSession.releaseWorkingCause(at:)`, otherwise empty.
+    private func workingCause(_ session: PaneSession, _ block: PeerReleaseBlock?, at now: Date) -> String {
+        guard block == .working, let cause = session.releaseWorkingCause(at: now) else { return "" }
+        return " cause=" + cause
+    }
+
     /// A Claude peer-message wake was refused, by the quiet period
     /// (`block == nil`, `quietRemaining` set) or by the gate. Never writes:
     /// it logs exactly one line naming the block (no message content) and,
@@ -882,9 +895,10 @@ extension PaneWorkspace {
     private func deferClaudePeerWake(paneID: PaneID, session: PaneSession, scheduled: PeerAutoDeliverSchedule, block: PeerReleaseBlock?, quietRemaining: Duration?) {
         let pane = paneID.rawValue.uuidString
         let name = block.map { String(describing: $0) } ?? "quietPeriod"
+        let now = automaticWakeNow(scheduled.wakeReason)
         let transient = block.map { PeerAutoDeliverRetry.isRetryable($0) } ?? (quietRemaining != nil)
         guard transient else {
-            Log.attention.notice("peer auto-deliver: not retried pane=\(pane, privacy: .public) block=\(name, privacy: .public)")
+            Log.attention.notice("peer auto-deliver: not retried pane=\(pane, privacy: .public) block=\(name, privacy: .public)\(workingCause(session, block, at: now), privacy: .public)")
             return
         }
         let outstanding: String?
@@ -896,13 +910,13 @@ extension PaneWorkspace {
             outstanding = nil
         }
         if let outstanding {
-            Log.attention.notice("peer auto-deliver: not retried pane=\(pane, privacy: .public) block=\(name, privacy: .public) outstanding=\(outstanding, privacy: .public)")
+            Log.attention.notice("peer auto-deliver: not retried pane=\(pane, privacy: .public) block=\(name, privacy: .public)\(workingCause(session, block, at: now), privacy: .public) outstanding=\(outstanding, privacy: .public)")
             return
         }
         // Overflow-safe: compare before adding, so any stored attempt is safe.
         let attempt = scheduled.retryAttempt
         guard attempt >= 0, attempt < PeerMessageLimits.autoDeliverRetryDelays.count else {
-            Log.attention.notice("peer auto-deliver: retries exhausted pane=\(pane, privacy: .public) block=\(name, privacy: .public)")
+            Log.attention.notice("peer auto-deliver: retries exhausted pane=\(pane, privacy: .public) block=\(name, privacy: .public)\(workingCause(session, block, at: now), privacy: .public)")
             return
         }
         let next = attempt + 1
@@ -912,14 +926,14 @@ extension PaneWorkspace {
         } else if let tableDelay = PeerAutoDeliverRetry.delay(forAttempt: next) {
             delay = tableDelay
         } else {
-            Log.attention.notice("peer auto-deliver: retries exhausted pane=\(pane, privacy: .public) block=\(name, privacy: .public)")
+            Log.attention.notice("peer auto-deliver: retries exhausted pane=\(pane, privacy: .public) block=\(name, privacy: .public)\(workingCause(session, block, at: now), privacy: .public)")
             return
         }
         scheduleAutoDeliverIfNeeded(paneID: paneID, delay: delay, peerRetryAttempt: next)
         if scheduledAutoDelivers[paneID]?.retryAttempt == next {
-            Log.attention.notice("peer auto-deliver: deferred pane=\(pane, privacy: .public) block=\(name, privacy: .public) retry=\(next, privacy: .public)/\(PeerMessageLimits.autoDeliverRetryDelays.count, privacy: .public) delay=\(delay.components.seconds, privacy: .public)s")
+            Log.attention.notice("peer auto-deliver: deferred pane=\(pane, privacy: .public) block=\(name, privacy: .public)\(workingCause(session, block, at: now), privacy: .public) retry=\(next, privacy: .public)/\(PeerMessageLimits.autoDeliverRetryDelays.count, privacy: .public) delay=\(delay.components.seconds, privacy: .public)s")
         } else {
-            Log.attention.notice("peer auto-deliver: not retried pane=\(pane, privacy: .public) block=\(name, privacy: .public) scheduler=declined")
+            Log.attention.notice("peer auto-deliver: not retried pane=\(pane, privacy: .public) block=\(name, privacy: .public)\(workingCause(session, block, at: now), privacy: .public) scheduler=declined")
         }
     }
 

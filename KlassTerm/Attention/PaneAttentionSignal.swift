@@ -598,9 +598,34 @@ nonisolated struct PaneAttentionSignal: Equatable, Sendable {
     /// Idle Reconcile Delivery, Amendment 1 (D10, step A3): removes every
     /// keyed pending background prompt raised at least
     /// `backgroundPromptClearSkew` before `submittedAt`, never the
-    /// unattributed entry or the hold. Test-first stub (I6): returns `self`.
+    /// unattributed entry or the hold. A negative elapsed (an entry raised
+    /// after `submittedAt`) never clears.
     func clearingKeyedBackgroundPrompts(submittedAt: Date) -> PaneAttentionSignal {
-        self
+        var next = self
+        for (key, since) in pendingBackgroundPrompts
+        where key != Self.unattributedBackgroundPromptKey
+            && submittedAt.timeIntervalSince(since) >= Self.backgroundPromptClearSkew {
+            next.pendingBackgroundPrompts.removeValue(forKey: key)
+        }
+        return next
+    }
+
+    /// When the open main turn (the active one, else the unended stale one)
+    /// was set; `nil` with no such turn. Read by the refusal-cause log.
+    var openMainTurnSetAt: Date? {
+        activePromptID != nil ? activePromptSetAt : unendedStaleTurn?.setAt
+    }
+
+    /// The pending background prompts that currently block the release read:
+    /// every keyed entry, plus the unattributed one while a tracked agent has
+    /// a stored running flag. `nil` when none block. Counts and ages only.
+    var blockingBackgroundPrompts: (oldest: Date, count: Int)? {
+        let agentRunning = agents.values.contains { $0.isRunning }
+        let blocking = pendingBackgroundPrompts.filter { key, _ in
+            key != Self.unattributedBackgroundPromptKey || agentRunning
+        }
+        guard let oldest = blocking.values.min() else { return nil }
+        return (oldest, blocking.count)
     }
 
     /// Idle Reconcile Delivery: whether a background prompt may still be on

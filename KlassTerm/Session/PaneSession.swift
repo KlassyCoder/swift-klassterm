@@ -750,22 +750,66 @@ final class PaneSession: ChildProcessPortDelegate, Identifiable {
         let acceptedAt: Date
     }
 
-    /// Idle Reconcile Delivery, Amendment 1 (S9, D10). Test-first stub (I6):
-    /// never written.
+    /// Idle Reconcile Delivery, Amendment 1 (S9, D10): set by
+    /// `noteHumanMainPromptSubmit` until the matching `/hook` turn opens, a
+    /// replacement, or respawn.
     @ObservationIgnored private(set) var pendingHumanPrompt: PendingHumanPrompt?
 
     /// Idle Reconcile Delivery, Amendment 1 (D10, step A4): joins a human main
     /// prompt's `/deliver` request to its `/hook` turn by `prompt_id` and then
     /// clears keyed pending background prompts raised at least
-    /// `backgroundPromptClearSkew` before `acceptedAt`. Test-first stub (I6):
-    /// does nothing.
-    func noteHumanMainPromptSubmit(promptID: String?, acceptedAt: Date) {}
+    /// `backgroundPromptClearSkew` before `acceptedAt`. Claude only, and only
+    /// with a `prompt_id`. If that turn is already open on `/hook` the clear
+    /// runs now, otherwise the prompt waits in `pendingHumanPrompt` and
+    /// `applyHookEvent(_:at:)` clears in the write that opens the turn, so the
+    /// clear is never a busy-to-open change by itself.
+    func noteHumanMainPromptSubmit(promptID: String?, acceptedAt: Date) {
+        guard cli == .claude, let promptID else { return }
+        if attentionSignal.activePromptID == promptID {
+            pendingHumanPrompt = nil
+            let cleared = attentionSignal.clearingKeyedBackgroundPrompts(submittedAt: acceptedAt)
+            logHumanPromptClear(from: attentionSignal, to: cleared)
+            if cleared != attentionSignal {
+                assignAttentionSignal(cleared, at: acceptedAt)
+            }
+        } else {
+            pendingHumanPrompt = PendingHumanPrompt(promptID: promptID, acceptedAt: acceptedAt)
+        }
+    }
+
+    /// One `.notice` line with the cleared count only.
+    private func logHumanPromptClear(from old: PaneAttentionSignal, to new: PaneAttentionSignal) {
+        let count = old.pendingBackgroundPrompts.count - new.pendingBackgroundPrompts.count
+        if count > 0 {
+            Log.attention.notice("PaneSession: human prompt cleared \(count, privacy: .public) pending background prompt(s) pane=\(self.id.rawValue.uuidString, privacy: .public)")
+        }
+    }
 
     /// Idle Reconcile Delivery, Amendment 1 (D11): the release read's first
     /// closing clause and its age, `nil` unless `releaseAttention(at:)` is
-    /// `.working`. Test-first stub (I6): returns `nil`.
+    /// `.working`. Checked in the order `releaseAttention(at:)` reads. The
+    /// string is exactly one of `mainTurn age=<s>`, `staleTurn age=<s>`
+    /// (Claude only, the unended turn once 900 s old), `backgroundPrompt
+    /// age=<s> entries=<n>` or `taskNotificationHold age=<s>`. Counts and
+    /// ages only, never ids.
     func releaseWorkingCause(at now: Date) -> String? {
-        nil
+        guard releaseAttention(at: now) == .working else { return nil }
+        func age(_ since: Date) -> Int { max(0, Int(now.timeIntervalSince(since).rounded(.down))) }
+        let openID: String? = cli == .claude
+            ? attentionSignal.unendedMainPromptID
+            : (attentionSignal.isMainTurnWorking(at: now) ? attentionSignal.activePromptID : nil)
+        if let openID, !deliverStoppedPromptIDs.contains(openID) {
+            let setAt = attentionSignal.openMainTurnSetAt ?? now
+            let isStale = cli == .claude && now.timeIntervalSince(setAt) >= PaneAttentionSignal.workingStaleInterval
+            return "\(isStale ? "staleTurn" : "mainTurn") age=\(age(setAt))"
+        }
+        if let blocking = attentionSignal.blockingBackgroundPrompts {
+            return "backgroundPrompt age=\(age(blocking.oldest)) entries=\(blocking.count)"
+        }
+        if attentionSignal.isAwaitingTaskNotification(at: now), let stoppedAt = attentionSignal.lastBackgroundAgentStopAt {
+            return "taskNotificationHold age=\(age(stoppedAt))"
+        }
+        return nil
     }
 
     /// Plan D2: records a main `/deliver` `Stop`/`StopFailure`'s
@@ -824,7 +868,17 @@ final class PaneSession: ChildProcessPortDelegate, Identifiable {
         hookHandshakeTask = nil
         hookChannelState = .live
 
-        let next = attentionSignal.applying(event, kind: cli, at: now)
+        var next = attentionSignal.applying(event, kind: cli, at: now)
+        // Amendment 1 (D10): the human prompt's `/deliver` request arrived
+        // first; clear in the same write that opens its main turn.
+        if cli == .claude, event.hookEventName == "UserPromptSubmit", (event.agentID ?? "").isEmpty,
+           let pending = pendingHumanPrompt, pending.promptID == event.promptID,
+           next.activePromptID == event.promptID {
+            pendingHumanPrompt = nil
+            let cleared = next.clearingKeyedBackgroundPrompts(submittedAt: pending.acceptedAt)
+            logHumanPromptClear(from: next, to: cleared)
+            next = cleared
+        }
         if next != attentionSignal {
             assignAttentionSignal(next, at: now)
         }
@@ -1732,6 +1786,7 @@ final class PaneSession: ChildProcessPortDelegate, Identifiable {
             attentionSignal = PaneAttentionSignal()
         }
         deliverStoppedPromptIDs = []
+        pendingHumanPrompt = nil
 
         // SP-N12: a pending clear never survives its generation - a respawn
         // (restart, or a resume/fresh-session attempt) starts a fresh
