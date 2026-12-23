@@ -728,11 +728,14 @@ final class PaneSession: ChildProcessPortDelegate, Identifiable {
         if attentionSignal.needsYouSince != nil {
             return .needsYou
         }
-        if attentionSignal.isMainTurnWorking(at: now) {
-            let endedOnDeliver = attentionSignal.activePromptID.map { deliverStoppedPromptIDs.contains($0) } ?? false
-            if !endedOnDeliver {
-                return .working
-            }
+        // Amendment 1 (D9): a Claude main turn KlassTerm saw start and has no
+        // evidence of ending reads as working at any age; staleness only
+        // drives the rail. Codex keeps the 900 s read.
+        let openID: String? = cli == .claude
+            ? attentionSignal.unendedMainPromptID
+            : (attentionSignal.isMainTurnWorking(at: now) ? attentionSignal.activePromptID : nil)
+        if let openID, !deliverStoppedPromptIDs.contains(openID) {
+            return .working
         }
         if attentionSignal.hasPendingBackgroundPrompt || attentionSignal.isAwaitingTaskNotification(at: now) {
             return .working
@@ -2424,7 +2427,8 @@ final class PaneSession: ChildProcessPortDelegate, Identifiable {
     }
 
     private func noteInterruptKeystroke(_ slice: ArraySlice<UInt8>) {
-        guard cli == .claude, Self.isInterruptKeystroke(slice), attentionSignal.activePromptID != nil else { return }
+        guard cli == .claude, Self.isInterruptKeystroke(slice),
+              attentionSignal.activePromptID != nil || attentionSignal.unendedStaleTurn != nil else { return }
         // Background Agent Attention, A21 (UNVERIFIED survival, [I] - the
         // plan carries this as an inference, not a measured fact): a
         // background agent this signal already tracks is NOT cleared here.

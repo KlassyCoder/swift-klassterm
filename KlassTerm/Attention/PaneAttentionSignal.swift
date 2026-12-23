@@ -171,7 +171,10 @@ nonisolated struct PaneAttentionSignal: Equatable, Sendable {
 
     /// Idle Reconcile Delivery, Amendment 1 (S8, D9): a Claude main turn the
     /// stored staleness backstop dropped with no evidence that it ended,
-    /// kept for the release gate only. Test-first stub (I6): never written.
+    /// kept for the release gate only. Recorded at the stored backstop drop
+    /// (Claude only), cleared by `clearingUnendedStaleTurnIfEnded(...)`, and
+    /// non-nil only while `activePromptID` is nil. The rail's 900 s backstop
+    /// is unchanged.
     private(set) var unendedStaleTurn: UnendedStaleTurn?
 
     /// `notification_type` values (measured fact D) that RAISE needs-you.
@@ -306,9 +309,17 @@ nonisolated struct PaneAttentionSignal: Equatable, Sendable {
         // may never come.
         if let setAt = next.activePromptSetAt, now.timeIntervalSince(setAt) >= Self.workingStaleInterval {
             Log.attention.error("PaneAttentionSignal: activePromptID \(next.activePromptID ?? "?", privacy: .public) has been stale for >= \(Self.workingStaleInterval, privacy: .public)s with no Stop; dropping to idle")
+            if kind == .claude, let droppedID = next.activePromptID {
+                next.unendedStaleTurn = UnendedStaleTurn(promptID: droppedID, setAt: setAt)
+            }
             next.activePromptID = nil
             next.activePromptSetAt = nil
         }
+
+        // Amendment 1 (S8): whether D13 ignores this prompt, read before the
+        // switch so the post-switch clear sees the same answer the switch did.
+        let upsIgnoredByD13 = event.hookEventName == "UserPromptSubmit"
+            && event.promptID.map { next.stoppedPromptIDs.contains($0) } == true
 
         // Background Agent Attention, step 1: prune agents that have gone
         // stale (a running entry silent past `workingStaleInterval`, same
@@ -514,6 +525,19 @@ nonisolated struct PaneAttentionSignal: Equatable, Sendable {
             )
         }
 
+        // Amendment 1 (S8): evidence that the unended stale turn ended, or
+        // that a turn is open again, clears it. An ignored (D13) prompt, an
+        // agent's event, a visit and a Done acknowledgement are not evidence.
+        if next.unendedStaleTurn != nil {
+            let isMainEvent = agentID == nil
+            let endsOrReplaces = next.activePromptID != nil
+                || (isMainEvent && (event.hookEventName == "Stop" || event.hookEventName == "StopFailure"))
+                || (isMainEvent && event.hookEventName == "UserPromptSubmit" && !upsIgnoredByD13)
+            if endsOrReplaces {
+                next.unendedStaleTurn = nil
+            }
+        }
+
         // Step 3: the pane working again - via its own main turn OR any
         // tracked agent - clears Done (SP6's second named falsifier is
         // dropping this step entirely). Checked last, after every branch
@@ -566,10 +590,9 @@ nonisolated struct PaneAttentionSignal: Equatable, Sendable {
 
     /// Idle Reconcile Delivery, Amendment 1 (D9): the Claude main turn
     /// KlassTerm saw start and has no evidence of ending, at any age
-    /// (`activePromptID ?? unendedStaleTurn?.promptID`). Test-first stub
-    /// (I6): returns `nil`.
+    /// (`activePromptID ?? unendedStaleTurn?.promptID`).
     var unendedMainPromptID: String? {
-        nil
+        activePromptID ?? unendedStaleTurn?.promptID
     }
 
     /// Idle Reconcile Delivery, Amendment 1 (D10, step A3): removes every
@@ -1119,6 +1142,7 @@ nonisolated struct PaneAttentionSignal: Equatable, Sendable {
         var next = self
         next.activePromptID = nil
         next.activePromptSetAt = nil
+        next.unendedStaleTurn = nil
         return next
     }
 
