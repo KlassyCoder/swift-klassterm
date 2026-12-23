@@ -1030,6 +1030,13 @@ struct IdleReconcileDeliveryTests {
     /// transition; or omit the stamp or the unsent clear in
     /// `runWithheldReturnResume`; or delete the hold clause from
     /// `releaseAttention(at:)` (the CR is written inside the gap, SP3b).
+    ///
+    /// Amendment 1 (AR24) adds requires before the resume release: bert's one
+    /// peer message is `.delivered` with `offeredAt == c+3`, and the record's
+    /// `nudgeWrittenAt == c+2`. The outcome is unchanged under D5' (c+3 is
+    /// at or after c+2). Further edit that makes this fail: store any value
+    /// other than the write's clock in `nudgeWrittenAt` (for example the
+    /// withhold's c+2.05).
     @Test func aTaskNotificationInsideTheReturnGapResumesTheReturn() async throws {
         let h = try await Harness.make()
         defer { h.stop() }
@@ -1046,7 +1053,7 @@ struct IdleReconcileDeliveryTests {
         try #require(h.bert.attentionSignal.agents[Self.a1]?.isRunning == false, "premise: a1 stopped inside the gap")
         h.workspace.performPendingReleaseReturnForTesting(paneID: h.bert.id)
         try #require(try h.bytes() == P.nudgeBytes, "premise: the hold withheld the CR")
-        try h.requireRecord(origin: .autoDeliver)
+        let record = try h.requireRecord(origin: .autoDeliver)
 
         h.clock.now = c.addingTimeInterval(3)
         h.hook("UserPromptSubmit", "tn")
@@ -1057,6 +1064,16 @@ struct IdleReconcileDeliveryTests {
         try h.deliver("Stop", promptID: "tn")
         let resume = try await h.resumeEntry()
         #expect(resume.entry.request.duration == .seconds(2), "the resume does not sleep 2 s")
+
+        // Amendment 1, row AR24 (D5'): the message the resume relies on was
+        // offered at c+3 by the tn prompt, after the nudge write at c+2, so
+        // D5' authorizes it.
+        let bertPeerRecords = h.workspace.messages.records.values.filter { $0.origin == .peer && $0.recipientPaneID == h.bert.id }
+        try #require(bertPeerRecords.count == 1, "premise: bert has exactly one peer message")
+        let only = try #require(bertPeerRecords.first, "premise: bert's one peer message")
+        try #require(only.state == .delivered, "premise: the tn turn's Stop confirmed the message delivered")
+        try #require(only.offeredAt == c.addingTimeInterval(3), "premise: the tn prompt offered the message at c+3")
+        try #require(record.nudgeWrittenAt == c.addingTimeInterval(2), "premise: the record carries the nudge write at c+2")
 
         h.clock.now = c.addingTimeInterval(7)
         await h.release(resume)
@@ -1578,5 +1595,745 @@ struct IdleReconcileDeliveryTests {
         #expect(try h.bytes() == P.nudgeBytes, "a resume typed into a background agent's permission prompt")
         #expect(h.workspace.withheldReturns[h.bert.id] != nil, "the refused resume dropped the record")
         #expect(h.workspace.withheldReturnResumes[h.bert.id] == nil, "the refused resume did not release its slot")
+    }
+
+    // MARK: - Amendment 1, batch B8: D9 (the release read ignores staleness for Claude)
+
+    /// The `<task-notification>` prompt body (classified `.taskNotification`).
+    private static let taskNotificationPrompt = "<task-notification>x</task-notification>"
+
+    /// Amendment 1's `staleTurnSetup(V)`. Two production reads use the wall
+    /// clock (`dischargeAttention`'s transition and `peerReleaseGate`), so
+    /// `T = Date() - v`, where `v` is the row's visit offset; the harness
+    /// clock is then moved to `T + v` before the visit. Steps: the human
+    /// prompt p on `/deliver` and `/hook` at `T`; the toggle on; m1 queued at
+    /// `T + 1`; the ladder exhausted at `T + 1` (the fresh turn reads
+    /// `.working`: six refusals, no schedule, nothing written). Readiness (a
+    /// completed turn this generation) comes from the fixture's own `Stop`,
+    /// so the amendment's `p0` turn is not repeated.
+    private func staleTurnSetup(_ h: Harness, visitOffset v: TimeInterval) async throws -> Date {
+        let t = Date().addingTimeInterval(-v)
+        h.clock.now = t
+        try h.deliver("UserPromptSubmit", promptID: "p")
+        h.hook("UserPromptSubmit")
+        try #require(h.bert.attentionSignal.activePromptID == "p", "premise: main turn p opened at T")
+        h.workspace.setAutoDeliverPeerMessages(paneID: h.bert.id, enabled: true)
+        h.clock.now = t.addingTimeInterval(1)
+        _ = try h.queue()
+        try await h.exhaustLadder()
+        return t
+    }
+
+    /// The AR1 expectations after the visit at `T + v`: no schedule, the gate
+    /// closed `.working`, and then m2's own wake (queued at `T + v`, released
+    /// at `T + v + 2`) writes nothing. On a build that opens the gate, the
+    /// visit's own attempt-0 schedule is the live wake here and writes nb.
+    private func expectTheVisitOpenedNothing(_ h: Harness, t: Date, v: TimeInterval) async throws {
+        #expect(h.live() == nil, "the visit scheduled a wake over an unended Claude turn")
+        #expect(h.workspace.peerReleaseGate(paneID: h.bert.id) == .closed(.working), "the gate is not closed .working after the visit")
+        h.clock.now = t.addingTimeInterval(v)
+        _ = try h.queue("second message")
+        let wake = try #require(h.live(), "premise: a wake exists once m2 is queued")
+        let entry = try await h.wakeEntry(wake)
+        h.clock.now = t.addingTimeInterval(v + 2)
+        await h.release(entry, of: wake)
+        #expect(try h.bytes().isEmpty, "a wake typed into an unended Claude turn")
+    }
+
+    /// **Row AR1b, the amendment's positive control (SPA1).** A main
+    /// `PermissionRequest` p at T+800 (still under 900 s, so nothing drops
+    /// it) raises needs-you; the visit at T+902 discharges it. The turn has
+    /// no evidence of ending, so the release read stays `.working`: no
+    /// schedule, the gate `.closed(.working)`, and m2's wake at T+904 writes
+    /// nothing.
+    ///
+    /// Production edit that makes this fail: in `releaseAttention(at:)`'s
+    /// Claude branch, read `isMainTurnWorking(at:)` instead of
+    /// `unendedMainPromptID` (the visit's wall-clock read is stale, so the
+    /// read opens: an attempt-0 schedule and nb). A callback-only guard still
+    /// fails the m2 half (its wake reads the stale-open gate).
+    @Test func aVisitAfterAStaleTurnsPermissionRaiseOpensNothing() async throws {
+        let h = try await Harness.make()
+        defer { h.stop() }
+        let t = try await staleTurnSetup(h, visitOffset: 902)
+        h.clock.now = t.addingTimeInterval(800)
+        h.hook("PermissionRequest")
+        try #require(h.bert.attentionSignal.needsYouSince != nil, "premise: the main PermissionRequest raised needs-you")
+        try #require(h.bert.attentionSignal.activePromptID == "p", "premise: 800 s is under the backstop, so p is still stored")
+        h.clock.now = t.addingTimeInterval(902)
+        h.workspace.selectPane(id: h.bert.id)
+        try #require(h.bert.attentionSignal.needsYouSince == nil, "premise: the visit discharged needs-you")
+        try await expectTheVisitOpenedNothing(h, t: t, v: 902)
+    }
+
+    /// **Row AR1c (SPA1b, SPA2).** As AR1b, plus agent a2 started at T+850
+    /// and a2's `PreToolUse` at T+901, which runs the stored backstop and
+    /// drops p (`activePromptID == nil`). The visit at T+902 opens nothing.
+    ///
+    /// Production edit that makes this fail: do not record S8 at the stored
+    /// drop (SPA1b: `unendedMainPromptID` is nil after the drop); or keep the
+    /// stale-open read with only a callback guard on `activePromptID == nil`
+    /// (SPA2, finding 1's minimal fix: `activePromptID` is nil, so it calls
+    /// back).
+    @Test func aVisitAfterAStoredStaleDropByAnAgentEventOpensNothing() async throws {
+        let h = try await Harness.make()
+        defer { h.stop() }
+        let t = try await staleTurnSetup(h, visitOffset: 902)
+        h.clock.now = t.addingTimeInterval(800)
+        h.hook("PermissionRequest")
+        try #require(h.bert.attentionSignal.needsYouSince != nil, "premise: the main PermissionRequest raised needs-you")
+        h.clock.now = t.addingTimeInterval(850)
+        h.hook(Fx.start(Fx.b))
+        h.clock.now = t.addingTimeInterval(901)
+        h.hook(Fx.tool(Fx.b))
+        try #require(h.bert.attentionSignal.activePromptID == nil, "premise: a2's event at T+901 ran the stored backstop")
+        h.clock.now = t.addingTimeInterval(902)
+        h.workspace.selectPane(id: h.bert.id)
+        try #require(h.bert.attentionSignal.needsYouSince == nil, "premise: the visit discharged needs-you")
+        try await expectTheVisitOpenedNothing(h, t: t, v: 902)
+    }
+
+    /// **Row AR1d (SPA1b, SPA2).** A main `PermissionRequest` p at T+897, then
+    /// the `Notification permission_prompt` backstop at T+903, which drops p
+    /// (`activePromptID == nil`) and re-raises; the visit at T+910 opens
+    /// nothing.
+    ///
+    /// Production edit that makes this fail: do not record S8 at the stored
+    /// drop (SPA1b); or the callback-only guard (SPA2).
+    @Test func aVisitAfterTheNotificationBackstopDropsTheTurnOpensNothing() async throws {
+        let h = try await Harness.make()
+        defer { h.stop() }
+        let t = try await staleTurnSetup(h, visitOffset: 910)
+        h.clock.now = t.addingTimeInterval(897)
+        h.hook("PermissionRequest")
+        try #require(h.bert.attentionSignal.needsYouSince != nil, "premise: the main PermissionRequest raised needs-you")
+        h.clock.now = t.addingTimeInterval(903)
+        h.hook(HookEvent(hookEventName: "Notification", notificationType: "permission_prompt"))
+        try #require(h.bert.attentionSignal.activePromptID == nil, "premise: the Notification at T+903 ran the stored backstop")
+        h.clock.now = t.addingTimeInterval(910)
+        h.workspace.selectPane(id: h.bert.id)
+        try #require(h.bert.attentionSignal.needsYouSince == nil, "premise: the visit discharged needs-you")
+        try await expectTheVisitOpenedNothing(h, t: t, v: 910)
+    }
+
+    /// **Row AR1a, characterisation (RA3): green on the stub by design.** A
+    /// main `PreToolUse` p and `PermissionRequest` p at T+901: the first drops
+    /// the stale turn and re-adopts p fresh (Signal.swift's adopt branch), so
+    /// the visit at T+902 reads a fresh turn and opens nothing.
+    ///
+    /// Production edit that makes this fail: stop re-adopting a main
+    /// `PreToolUse` after the stored drop while keeping the stale-open read;
+    /// or clear S8 without re-adopting.
+    @Test func aReAdoptedTurnIsFreshAtTheVisit() async throws {
+        let h = try await Harness.make()
+        defer { h.stop() }
+        let t = try await staleTurnSetup(h, visitOffset: 902)
+        h.clock.now = t.addingTimeInterval(901)
+        h.hook("PreToolUse")
+        h.hook("PermissionRequest")
+        try #require(h.bert.attentionSignal.activePromptID == "p", "premise: the main PreToolUse re-adopted p")
+        try #require(h.bert.attentionSignal.needsYouSince != nil, "premise: the main PermissionRequest raised needs-you")
+        h.clock.now = t.addingTimeInterval(902)
+        h.workspace.selectPane(id: h.bert.id)
+        try #require(h.bert.attentionSignal.needsYouSince == nil, "premise: the visit discharged needs-you")
+        #expect(h.live() == nil, "the visit scheduled a wake over a re-adopted turn")
+        #expect(try h.bytes().isEmpty)
+    }
+
+    /// **Row AR2 (SPA2).** A stale turn p (T = now - 1000) with agent a1
+    /// started at T+1; a1's own `PermissionRequest` at T+600 and a visit. Then
+    /// a1's `PreToolUse` at T+1000: 1000 - 600 = 400 s >= 10 clears a1's
+    /// pending prompt, and the stored backstop drops p. The release read must
+    /// stay `.working` (busy to busy): counter 0, no schedule, and m2's wake
+    /// at T+1002 writes nothing. a1 is not pruned (its `lastEventAt` T+600 is
+    /// 400 s old).
+    ///
+    /// Production edit that makes this fail: read `isMainTurnWorking(at:)` in
+    /// the Claude branch (S1 clearing in a stale turn is then busy to open:
+    /// counter 1 and nb); or do not record S8 at the stored drop.
+    @Test func aBackgroundPromptClearingInAStaleTurnOpensNothing() async throws {
+        let h = try await Harness.make()
+        defer { h.stop() }
+        let t = Date().addingTimeInterval(-1000)
+        h.clock.now = t
+        try h.deliver("UserPromptSubmit", promptID: "p")
+        h.hook("UserPromptSubmit")
+        h.clock.now = t.addingTimeInterval(1)
+        h.hook(Fx.start(Self.a1))
+        h.workspace.setAutoDeliverPeerMessages(paneID: h.bert.id, enabled: true)
+        h.clock.now = t.addingTimeInterval(2)
+        _ = try h.queue()
+        try await h.exhaustLadder()
+
+        h.clock.now = t.addingTimeInterval(600)
+        h.hook(HookEvent(hookEventName: "PermissionRequest", promptID: "p", agentID: Self.a1, toolName: "Bash"))
+        try #require(h.bert.attentionSignal.pendingBackgroundPrompts[Self.a1] == t.addingTimeInterval(600), "premise: a1's raise is pending at T+600")
+        h.workspace.selectPane(id: h.bert.id)
+        try #require(h.bert.attentionSignal.needsYouSince == nil, "premise: the visit discharged needs-you")
+        let counter = try h.countTransitions()
+
+        h.clock.now = t.addingTimeInterval(1000)
+        h.hook(Fx.tool(Self.a1))
+        try #require(h.bert.attentionSignal.pendingBackgroundPrompts[Self.a1] == nil, "premise: a1's PreToolUse 400 s after its raise cleared the pending prompt")
+        try #require(h.bert.attentionSignal.activePromptID == nil, "premise: the event at T+1000 ran the stored backstop")
+        try #require(h.bert.attentionSignal.agents[Self.a1]?.isRunning == true, "premise: a1 still runs")
+        #expect(counter.value == 0, "a background prompt clearing in a stale turn was a busy-to-open transition")
+        try await expectTheVisitOpenedNothing(h, t: t, v: 1000)
+    }
+
+    /// **Row AR8, arms a and b (SPA4), guard: green on the stub by design.**
+    /// Turn p opened at T; the `/hook` `Stop` is lost; the `/deliver` `Stop`
+    /// p arrives at T+1000 and its wake, released at T+1002, writes nb. Arm b
+    /// first runs the stored backstop with agent a2's `SubagentStart` at
+    /// T+950 (`activePromptID == nil`), so only S8 holds p. Clock only: no
+    /// visit, no wall-clock read.
+    ///
+    /// Production edit that makes this fail: check the `/deliver` ring
+    /// against `activePromptID` only (SPA4, arm b: S8's p then reads
+    /// `.working`); or let the Claude branch ignore the ring (both arms).
+    @Test(arguments: [false, true])
+    func aDeliverStopEndsAnUnendedTurnForTheGateAtAnyAge(afterStoredDrop: Bool) async throws {
+        let h = try await Harness.make()
+        defer { h.stop() }
+        let t = h.clock.now
+        try h.deliver("UserPromptSubmit", promptID: "p")
+        h.hook("UserPromptSubmit")
+        h.workspace.setAutoDeliverPeerMessages(paneID: h.bert.id, enabled: true)
+        h.clock.now = t.addingTimeInterval(1)
+        _ = try h.queue()
+        try await h.exhaustLadder()
+        if afterStoredDrop {
+            h.clock.now = t.addingTimeInterval(950)
+            h.hook(Fx.start(Fx.b))
+            try #require(h.bert.attentionSignal.activePromptID == nil, "premise: a2's SubagentStart at T+950 ran the stored backstop")
+        } else {
+            try #require(h.bert.attentionSignal.activePromptID == "p", "premise: p is still stored")
+        }
+        h.clock.now = t.addingTimeInterval(1000)
+        try h.deliver("Stop", promptID: "p")
+        let wake = try #require(h.live(), "premise: the /deliver Stop scheduled the replacing wake")
+        let entry = try await h.wakeEntry(wake)
+        try #require(entry.request.duration == .seconds(2), "premise: the Stop wake sleeps 2 s")
+        h.clock.now = t.addingTimeInterval(1002)
+        await h.release(entry, of: wake)
+        #expect(try h.bytes() == P.nudgeBytes, "a /deliver Stop for the unended turn did not open the gate")
+    }
+
+    // MARK: - Amendment 1, batch B8: D10 (a human prompt clears a ghost background prompt)
+
+    /// AR10-AR14's shared state, returning `r`. Main turn p ends on both
+    /// routes while a1 runs; a1's own `PermissionRequest` at `r` (one second
+    /// later) records S1; a visit discharges needs-you; the toggle goes on and
+    /// m1 is queued; its ladder is exhausted at `r` (`.working` by S1 alone).
+    private func ghostPromptSetup(_ h: Harness) async throws -> Date {
+        try h.deliver("UserPromptSubmit", promptID: "p")
+        h.hook("UserPromptSubmit")
+        h.hook(Fx.start(Self.a1))
+        h.hook(Fx.stop("p", [Fx.run(Self.a1)]))
+        try h.deliver("Stop", promptID: "p")
+        h.clock.now = h.clock.now.addingTimeInterval(1)
+        let r = h.clock.now
+        h.hook(HookEvent(hookEventName: "PermissionRequest", promptID: "p", agentID: Self.a1, toolName: "Bash"))
+        try #require(h.bert.attentionSignal.pendingBackgroundPrompts[Self.a1] == r, "premise: a1's raise is pending at r")
+        h.workspace.selectPane(id: h.bert.id)
+        try #require(h.bert.attentionSignal.needsYouSince == nil, "premise: the visit discharged needs-you")
+        h.workspace.setAutoDeliverPeerMessages(paneID: h.bert.id, enabled: true)
+        _ = try h.queue()
+        try await h.exhaustLadder()
+        try #require(h.bert.attentionSignal.activePromptID == nil, "premise: no main turn is open")
+        try #require(h.bert.releaseAttention(at: r) == .working, "premise: S1 alone closes the release read")
+        return r
+    }
+
+    /// The literal a human main prompt h noted at `acceptedAt` is stored as.
+    private static func pending(_ promptID: String, _ acceptedAt: Date) -> PaneSession.PendingHumanPrompt {
+        PaneSession.PendingHumanPrompt(promptID: promptID, acceptedAt: acceptedAt)
+    }
+
+    /// **Row AR10 (RB1 order A, RB2 order B, D10).** From the ghost state, the
+    /// human prompt "carry on" (`prompt_id` h) at r+20 clears a1's pending
+    /// prompt (raised 20 s before acceptance) at whichever route arrives
+    /// second. Order A (`/deliver` first): the slot holds h and S1 stays
+    /// until the `/hook` UPS h opens the turn, which clears it and empties the
+    /// slot. Order B (`/hook` first): the `/deliver` request clears it and the
+    /// slot stays empty. Then m2 is queued in turn h, h ends at r+25 on both
+    /// routes (the `/hook` Stop still lists a1 running, so its snapshot cannot
+    /// clear a1), and the Stop wake at r+27 writes nb.
+    ///
+    /// m2, not m1, is the message the wake delivers: the human prompt's own
+    /// `/deliver` request offers m1 and h's `Stop` confirms it, so nothing
+    /// else would be waiting (the amendment's literal fixture expected m1's nb,
+    /// which cannot happen).
+    ///
+    /// Production edit that makes this fail: never call
+    /// `noteHumanMainPromptSubmit` from the main `UserPromptSubmit` block of
+    /// `handlePeerReleaseSideEffects`; drop the `applyHookEvent` join (order
+    /// A); drop the immediate clear when turn h is already active (order B);
+    /// or make `clearingKeyedBackgroundPrompts` a no-op. Each leaves S1 set:
+    /// the wake reads `.working` and writes nothing.
+    @Test(arguments: [true, false])
+    func aHumanPromptClearsAGhostBackgroundPrompt(deliverFirst: Bool) async throws {
+        let h = try await Harness.make()
+        defer { h.stop() }
+        let r = try await ghostPromptSetup(h)
+        h.clock.now = r.addingTimeInterval(20)
+        if deliverFirst {
+            try h.deliver("UserPromptSubmit", prompt: "carry on", promptID: "h")
+            #expect(h.bert.pendingHumanPrompt == Self.pending("h", r.addingTimeInterval(20)), "the /deliver human prompt was not held for its /hook turn")
+            #expect(h.bert.attentionSignal.pendingBackgroundPrompts[Self.a1] == r, "the /deliver request cleared S1 before the /hook turn opened")
+            h.hook("UserPromptSubmit", "h")
+            try #require(h.bert.attentionSignal.activePromptID == "h", "premise: the /hook UPS h opened turn h")
+        } else {
+            h.hook("UserPromptSubmit", "h")
+            try #require(h.bert.attentionSignal.activePromptID == "h", "premise: the /hook UPS h opened turn h")
+            try #require(h.bert.attentionSignal.pendingBackgroundPrompts[Self.a1] == r, "premise: the /hook UPS alone left S1 set")
+            try h.deliver("UserPromptSubmit", prompt: "carry on", promptID: "h")
+        }
+        #expect(h.bert.attentionSignal.pendingBackgroundPrompts[Self.a1] == nil, "a human main prompt did not clear the ghost background prompt")
+        #expect(h.bert.pendingHumanPrompt == nil, "the slot was not emptied once the clear ran")
+
+        _ = try h.queue("asked during turn h")
+        h.clock.now = r.addingTimeInterval(25)
+        h.hook(Fx.stop("h", [Fx.run(Self.a1)]))
+        try h.deliver("Stop", promptID: "h")
+        let wake = try #require(h.live(), "premise: the /deliver Stop scheduled a wake")
+        let entry = try await h.wakeEntry(wake)
+        h.clock.now = r.addingTimeInterval(27)
+        await h.release(entry, of: wake)
+        #expect(try h.bytes() == P.nudgeBytes, "the ghost background prompt still closed the gate after the human prompt")
+    }
+
+    /// AR11's arms: the `/deliver` request's `acceptedAt`, and the clock the
+    /// two events are processed at (order B).
+    nonisolated enum SkewArm: String, Sendable, CaseIterable {
+        case justUnder, atSkew, lateProcessing, clockBack
+
+        /// Seconds after r.
+        var acceptedOffset: TimeInterval {
+            switch self {
+            case .justUnder: return 9.999
+            case .atSkew: return 10
+            case .lateProcessing: return 5
+            case .clockBack: return -100
+            }
+        }
+
+        var processedOffset: TimeInterval {
+            switch self {
+            case .justUnder: return 9.999
+            case .atSkew: return 10
+            case .lateProcessing: return 30
+            case .clockBack: return 20
+            }
+        }
+
+        var clears: Bool { self == .atSkew }
+    }
+
+    /// **Row AR11 (RB3, RB4, RB5, SPA5, SPA5d), range guard.** Order B with
+    /// the raise at r. Accepted at r+9.999 (9.999 < 10): kept. At r+10.0
+    /// (10 >= 10): cleared. Accepted at r+5 but processed at r+30: kept (the
+    /// anchor is `acceptedAt`, 5 s). Accepted at r-100, processed at r+20
+    /// (negative elapsed): kept. Only the r+10.0 arm is red on the stub; the
+    /// kept arms are guards.
+    ///
+    /// Production edit that makes this fail: drop the skew (SPA5: the
+    /// 9.999 arm); use `>` (the 10.0 arm); use the processing clock instead
+    /// of `acceptedAt` (SPA5d: the late arm, 30 s, and the clock-back arm,
+    /// 20 s); use `abs` of the elapsed (the clock-back arm); or never clear
+    /// (the 10.0 arm).
+    @Test(arguments: SkewArm.allCases)
+    func theHumanPromptClearHonoursTheSkewFromAcceptance(arm: SkewArm) async throws {
+        let h = try await Harness.make()
+        defer { h.stop() }
+        let r = try await ghostPromptSetup(h)
+        h.clock.now = r.addingTimeInterval(arm.processedOffset)
+        h.hook("UserPromptSubmit", "h")
+        try #require(h.bert.attentionSignal.activePromptID == "h", "premise: turn h is open")
+        try #require(h.bert.attentionSignal.pendingBackgroundPrompts[Self.a1] == r, "premise: a1's pending prompt is set before the human prompt")
+        try h.fixture.deliver("UserPromptSubmit", from: h.bert, prompt: "carry on", acceptedAt: r.addingTimeInterval(arm.acceptedOffset), promptID: "h")
+        if arm.clears {
+            #expect(h.bert.attentionSignal.pendingBackgroundPrompts[Self.a1] == nil, "a human prompt accepted exactly 10 s after the raise kept it")
+        } else {
+            #expect(h.bert.attentionSignal.pendingBackgroundPrompts[Self.a1] == r, "a human prompt accepted under 10 s after the raise (or before it) cleared it")
+        }
+    }
+
+    /// AR12's non-human prompt kinds, each with the `/deliver` body that
+    /// classifies as it.
+    nonisolated enum OtherKindArm: String, Sendable, CaseIterable {
+        case taskNotification, klasstermNudge, scheduledPrompt, unknown
+    }
+
+    /// **Row AR12 (RB6, SPA5b), guard: green on the stub by design.** From
+    /// the ghost state, a main `/deliver` UPS h of each non-human kind at
+    /// r+20, then the `/hook` UPS h: S1 is kept and the slot stays empty. The
+    /// paired positive is AR10 (the same sequence with a human prompt clears
+    /// it). Premise: each body classifies as the arm names.
+    ///
+    /// Production edit that makes this fail: call
+    /// `noteHumanMainPromptSubmit` for any prompt kind (SPA5b).
+    @Test(arguments: OtherKindArm.allCases)
+    func onlyAHumanPromptClearsAGhostBackgroundPrompt(arm: OtherKindArm) async throws {
+        let h = try await Harness.make()
+        defer { h.stop() }
+        let r = try await ghostPromptSetup(h)
+        h.clock.now = r.addingTimeInterval(20)
+        switch arm {
+        case .taskNotification:
+            let body = try JSONEncoder().encode(["prompt": Self.taskNotificationPrompt])
+            try #require(DeliveryPromptClassifier.kind(ofUserPromptSubmitBody: body) == .taskNotification, "premise: the body classifies as a task notification")
+            try h.deliver("UserPromptSubmit", prompt: Self.taskNotificationPrompt, promptID: "h")
+        case .klasstermNudge:
+            let body = try JSONEncoder().encode(["prompt": P.nudgeLine])
+            try #require(DeliveryPromptClassifier.kind(ofUserPromptSubmitBody: body) == .klasstermNudge, "premise: the body classifies as a KlassTerm nudge")
+            try h.deliver("UserPromptSubmit", prompt: P.nudgeLine, promptID: "h")
+        case .scheduledPrompt:
+            let id = UUID()
+            let text = "KlassTerm has a user-scheduled prompt waiting (message \(id.uuidString)). Read the attached scheduled request."
+            let body = try JSONEncoder().encode(["prompt": text])
+            try #require(DeliveryPromptClassifier.kind(ofUserPromptSubmitBody: body) == .scheduledPrompt(PeerMessageID(rawValue: id)), "premise: the body classifies as a scheduled prompt")
+            try h.deliver("UserPromptSubmit", prompt: text, promptID: "h")
+        case .unknown:
+            let raw = Data(#"{"hook_event_name":"UserPromptSubmit","prompt":5}"#.utf8)
+            try #require(DeliveryPromptClassifier.kind(ofUserPromptSubmitBody: raw) == .unknown, "premise: the body is unclassifiable")
+            try h.fixture.deliver("UserPromptSubmit", from: h.bert, acceptedAt: h.clock.now, rawBody: raw, promptID: "h")
+        }
+        h.hook("UserPromptSubmit", "h")
+        try #require(h.bert.attentionSignal.activePromptID == "h", "premise: the /hook UPS h opened turn h")
+        #expect(h.bert.attentionSignal.pendingBackgroundPrompts[Self.a1] == r, "a non-human prompt cleared the ghost background prompt")
+        #expect(h.bert.pendingHumanPrompt == nil, "a non-human prompt was held as a human prompt")
+    }
+
+    /// AR13's arms.
+    nonisolated enum JoinRefusalArm: String, Sendable, CaseIterable {
+        case offMainSession, offMainAgent, noPromptID, hookIDMismatch, ignoredByD13
+    }
+
+    /// **Row AR13 (RB7, RB8, RB9).** From the ghost state at r+20: an off-main
+    /// human UPS (an unintroduced session id, or an agent id) and a human UPS
+    /// with no `prompt_id` store nothing; a human UPS h followed by a `/hook`
+    /// UPS k (a different id) keeps the slot at (h, r+20); a human UPS p (p
+    /// stopped in the setup) followed by the `/hook` UPS p, which D13 ignores
+    /// (no turn opens), keeps the slot at (p, r+20). S1 is kept in every arm
+    /// (green on the stub); the two "slot kept" arms are red on the stub,
+    /// which never stores.
+    ///
+    /// Production edit that makes this fail: note the human prompt before
+    /// the `isMainDelivery` guard or for an agent-carrying event (the
+    /// off-main arms); join on anything but the same `prompt_id` being the
+    /// open main turn (the mismatch and D13 arms, where S1 would clear); or
+    /// clear the slot on any `/hook` UPS (the two kept arms).
+    @Test(arguments: JoinRefusalArm.allCases)
+    func aHumanPromptThatCannotJoinItsTurnClearsNothing(arm: JoinRefusalArm) async throws {
+        let h = try await Harness.make()
+        defer { h.stop() }
+        let r = try await ghostPromptSetup(h)
+        h.clock.now = r.addingTimeInterval(20)
+        let expectedSlot: PaneSession.PendingHumanPrompt?
+        switch arm {
+        case .offMainSession:
+            try h.deliver("UserPromptSubmit", prompt: "carry on", promptID: "h", sessionID: UUID())
+            h.hook("UserPromptSubmit", "h")
+            try #require(h.bert.attentionSignal.activePromptID == "h", "premise: turn h opened on /hook")
+            expectedSlot = nil
+        case .offMainAgent:
+            try h.deliver("UserPromptSubmit", prompt: "carry on", promptID: "h", agentID: "agent-off-main")
+            h.hook("UserPromptSubmit", "h")
+            try #require(h.bert.attentionSignal.activePromptID == "h", "premise: turn h opened on /hook")
+            expectedSlot = nil
+        case .noPromptID:
+            try h.deliver("UserPromptSubmit", prompt: "carry on")
+            h.hook("UserPromptSubmit", "h")
+            try #require(h.bert.attentionSignal.activePromptID == "h", "premise: turn h opened on /hook")
+            expectedSlot = nil
+        case .hookIDMismatch:
+            try h.deliver("UserPromptSubmit", prompt: "carry on", promptID: "h")
+            h.hook("UserPromptSubmit", "k")
+            try #require(h.bert.attentionSignal.activePromptID == "k", "premise: turn k opened on /hook")
+            expectedSlot = Self.pending("h", r.addingTimeInterval(20))
+        case .ignoredByD13:
+            try #require(h.bert.attentionSignal.stoppedPromptIDs.contains("p"), "premise: p was stopped in the setup")
+            try h.deliver("UserPromptSubmit", prompt: "carry on", promptID: "p")
+            h.hook("UserPromptSubmit", "p")
+            try #require(h.bert.attentionSignal.activePromptID == nil, "premise: D13 ignored the /hook UPS for stopped p")
+            expectedSlot = Self.pending("p", r.addingTimeInterval(20))
+        }
+        #expect(h.bert.attentionSignal.pendingBackgroundPrompts[Self.a1] == r, "a human prompt that cannot join its turn cleared the ghost background prompt")
+        #expect(h.bert.pendingHumanPrompt == expectedSlot, "the pending human prompt slot is wrong")
+    }
+
+    /// **Row AR14 (RB10, SPA5c), guard: green on the stub by design.** Order
+    /// A with the transition counter installed before the `/deliver` UPS h:
+    /// the clear runs inside the write that opens turn h (busy by S1, then
+    /// busy by the main turn), so nothing calls back and nothing is
+    /// scheduled. Premise: S1 alone closes the read before the prompt. The
+    /// paired positive for the counter is AR2's and IR29's shape (a
+    /// busy-to-open write counts).
+    ///
+    /// Production edit that makes this fail: clear at the `/deliver` request
+    /// without waiting for the `/hook` turn (SPA5c: busy to open, counter 1).
+    @Test func theHumanPromptClearIsNeverABusyToOpenTransition() async throws {
+        let h = try await Harness.make()
+        defer { h.stop() }
+        let r = try await ghostPromptSetup(h)
+        let counter = try h.countTransitions()
+        h.clock.now = r.addingTimeInterval(20)
+        try h.deliver("UserPromptSubmit", prompt: "carry on", promptID: "h")
+        h.hook("UserPromptSubmit", "h")
+        try #require(h.bert.attentionSignal.activePromptID == "h", "premise: the /hook UPS h opened turn h")
+        #expect(counter.value == 0, "the human prompt clear called back")
+        #expect(h.live() == nil, "the human prompt clear scheduled a wake")
+    }
+
+    // MARK: - Amendment 1, batch B8: D5' (resume authority anchored at the nudge write)
+
+    /// AR19 and AR22's shared start. Toggle off; m0 queued; the human prompt
+    /// h0 on `/deliver` at `k` offers m0; the `/hook` UPS h0; at k+1 the
+    /// `/hook` `Stop` h0, plus the `/deliver` `Stop` h0 when `confirmM0`
+    /// (which confirms m0 delivered). At k+5, `withholdByATurnInTheGap(
+    /// automatic: true)` writes the nudge (for m1) at k+5 and withholds it.
+    /// Then `endGapTurn()` at k+6 (its `/deliver` `Stop` g confirms m0 when it
+    /// was still offered); m1 is still queued, never offered. Returns `k`,
+    /// m0, m1 and the record.
+    private func m0ConsumedAroundTheWrite(_ h: Harness, confirmM0: Bool) async throws -> (k: Date, m0: PeerMessageID, m1: PeerMessageID, record: PaneWorkspace.PeerWithheldReturn) {
+        let k = h.clock.now
+        let m0 = try h.queue("before the write")
+        try #require(h.live() == nil, "premise: toggle off, no wake")
+        try h.deliver("UserPromptSubmit", promptID: "h0")
+        try #require(h.workspace.messages.record(m0)?.state == .offered, "premise: the human prompt h0 offered m0")
+        try #require(h.workspace.messages.record(m0)?.offeredAt == k, "premise: m0 was offered at k")
+        h.hook("UserPromptSubmit", "h0")
+        h.clock.now = k.addingTimeInterval(1)
+        h.hook("Stop", "h0")
+        if confirmM0 {
+            try h.deliver("Stop", promptID: "h0")
+            try #require(h.workspace.messages.record(m0)?.state == .delivered, "premise: h0's /deliver Stop confirmed m0 delivered")
+            try #require(h.workspace.messages.record(m0)?.terminalAt == k.addingTimeInterval(1), "premise: m0 was delivered at k+1")
+        } else {
+            try #require(h.workspace.messages.record(m0)?.state == .offered, "premise: with no /deliver Stop, m0 is still offered")
+        }
+        h.clock.now = k.addingTimeInterval(5)
+        let m1 = try await h.withholdByATurnInTheGap(automatic: true)
+        let record = try h.requireRecord(origin: .autoDeliver)
+        try #require(record.nudgeWrittenAt == k.addingTimeInterval(5), "premise: the record carries the nudge write at k+5")
+        try h.endGapTurn()
+        try #require(h.workspace.messages.record(m0)?.state == .delivered, "premise: m0 is delivered by k+6")
+        try #require(h.workspace.messages.record(m1)?.state == .queued, "premise: m1 was never offered")
+        return (k, m0, m1, record)
+    }
+
+    /// **Row AR19 (RC1, SPA6).** m0 was offered at k and delivered at k+1,
+    /// before the nudge write at k+5; m1 (the nudge's own message) is then
+    /// dismissed. The resume at k+8 is refused: bytes stay nb, the record is
+    /// kept and the slot released. The paired positives (a message consumed
+    /// after the write authorizes the resume) are AR21, AR23 and IR45.
+    ///
+    /// Production edit that makes this fail: drop the nudge-write anchor
+    /// from `withheldResumeIsAuthorized` (SPA6; b7b6729's 7-day rule accepts
+    /// m0 and writes the CR, so red on b7b6729 and on the stub).
+    @Test func aMessageDeliveredBeforeTheWriteDoesNotAuthorizeTheResume() async throws {
+        let h = try await Harness.make()
+        defer { h.stop() }
+        let setup = try await m0ConsumedAroundTheWrite(h, confirmM0: true)
+        h.workspace.dismissPeerMessage(setup.m1)
+        try #require(h.workspace.messages.record(setup.m1)?.state == .dismissed, "premise: m1 is dismissed")
+        let resume = try await h.resumeEntry()
+        h.clock.now = setup.k.addingTimeInterval(8)
+        await h.release(resume)
+        #expect(try h.bytes() == P.nudgeBytes, "a message delivered before the nudge write authorized the resume")
+        #expect(h.workspace.withheldReturns[h.bert.id] != nil, "the refused resume dropped the record")
+        #expect(h.workspace.withheldReturnResumes[h.bert.id] == nil, "the refused resume did not release its slot")
+    }
+
+    /// **Row AR22 (RC4, RC6's shape, SPA6, SPA6d).** m0 was offered at k
+    /// (before the write at k+5) and delivered at k+6 (after it): `offeredAt`
+    /// wins, so it does not authorize the resume; m1 dismissed; no CR.
+    ///
+    /// Production edit that makes this fail: read `terminalAt ?? offeredAt`
+    /// (SPA6d: k+6 >= k+5 accepts); or drop the anchor (SPA6; red on
+    /// b7b6729 and on the stub).
+    @Test func aMessageOfferedBeforeTheWriteDoesNotAuthorizeTheResume() async throws {
+        let h = try await Harness.make()
+        defer { h.stop() }
+        let setup = try await m0ConsumedAroundTheWrite(h, confirmM0: false)
+        try #require(h.workspace.messages.record(setup.m0)?.offeredAt == setup.k, "premise: m0's offeredAt is k")
+        try #require(h.workspace.messages.record(setup.m0)?.terminalAt == setup.k.addingTimeInterval(6), "premise: m0's terminalAt is k+6, after the write")
+        h.workspace.dismissPeerMessage(setup.m1)
+        try #require(h.workspace.messages.record(setup.m1)?.state == .dismissed, "premise: m1 is dismissed")
+        let resume = try await h.resumeEntry()
+        h.clock.now = setup.k.addingTimeInterval(8)
+        await h.release(resume)
+        #expect(try h.bytes() == P.nudgeBytes, "a message offered before the nudge write authorized the resume")
+        #expect(h.workspace.withheldReturns[h.bert.id] != nil, "the refused resume dropped the record")
+    }
+
+    /// **Row AR20 (RC2, SPA6e), guard: green on the stub by design.** After
+    /// the nudge write at w, a message m0 to cleo is offered and delivered on
+    /// cleo at w+0.5; bert's m1 is dismissed. Nothing to bert was consumed, so
+    /// the resume is refused: bytes stay nb.
+    ///
+    /// Production edit that makes this fail: drop the recipient filter from
+    /// `withheldResumeIsAuthorized` (SPA6e: cleo's m0 authorizes bert's CR).
+    @Test func aMessageDeliveredToAnotherPaneDoesNotAuthorizeTheResume() async throws {
+        let h = try await Harness.make()
+        defer { h.stop() }
+        let w = h.clock.now
+        let m1 = try await h.withholdByATurnInTheGap(automatic: true)
+        let record = try h.requireRecord(origin: .autoDeliver)
+        try #require(record.nudgeWrittenAt == w, "premise: the record carries the nudge write at w")
+        let cleo = h.fixture.cleo
+        h.clock.now = w.addingTimeInterval(0.5)
+        let m0 = try h.queue(to: cleo, "for cleo")
+        try h.deliver("UserPromptSubmit", from: cleo, promptID: "c0")
+        try h.deliver("Stop", from: cleo, promptID: "c0")
+        try #require(h.workspace.messages.record(m0)?.state == .delivered, "premise: m0 was delivered on cleo")
+        try #require(h.workspace.messages.record(m0)?.offeredAt == w.addingTimeInterval(0.5), "premise: m0 was offered at w+0.5, after the write")
+        try h.endGapTurn()
+        h.workspace.dismissPeerMessage(m1)
+        try #require(h.workspace.messages.record(m1)?.state == .dismissed, "premise: m1 is dismissed")
+        let resume = try await h.resumeEntry()
+        h.clock.now = h.clock.now.addingTimeInterval(2)
+        await h.release(resume)
+        #expect(try h.bytes() == P.nudgeBytes, "a message delivered to another pane authorized bert's resume")
+        #expect(h.workspace.withheldReturns[h.bert.id] != nil, "the refused resume dropped the record")
+    }
+
+    /// **Row AR21, gap-offer X1 (RC3, SPA6b), guard: green on the stub by
+    /// design.** The Stop wake at c+2 writes nb for m1. At c+2.05, a1 stops,
+    /// and the task-notification turn tn's `/deliver` UPS offers m1 inside
+    /// the 150 ms gap. At c+2.1 the continuation withholds (m1 is offered, no
+    /// longer queued, so the authority check fails) with the stamp c+2.1,
+    /// while the record keeps the write at c+2. tn ends at c+3 on both routes
+    /// (m1 delivered); the resume at c+5 writes the CR: c+2.05 >= c+2.
+    ///
+    /// Production edit that makes this fail: anchor at `unsentStamp.at`
+    /// (SPA6b, finding 2's formula: c+2.05 < c+2.1 refuses); store the
+    /// withhold's clock in `nudgeWrittenAt` (the record premise); or delete
+    /// the authority-fail site's `recordWithheldReturn` call (no record).
+    @Test func aMessageOfferedInsideTheGapAuthorizesTheResume() async throws {
+        let h = try await Harness.make()
+        defer { h.stop() }
+        let setup = try h.endTurnWithA1RunningAndAMessageQueued()
+        let c = setup.c
+        let m1 = try #require(h.workspace.messages.records.values.first { $0.recipientPaneID == h.bert.id }?.id, "premise: bert's m1 exists")
+        let e0 = try await h.wakeEntry(setup.wake)
+        h.clock.now = c.addingTimeInterval(2)
+        await h.release(e0, of: setup.wake)
+        try #require(try h.bytes() == P.nudgeBytes, "premise: the Stop wake at c+2 wrote the nudge")
+        try #require(h.workspace.pendingReleaseReturns[h.bert.id] != nil, "premise: the CR is pending")
+
+        h.clock.now = c.addingTimeInterval(2.05)
+        h.hook(Fx.agentStop(Self.a1, [Fx.run(Self.a1)]))
+        try h.deliver("UserPromptSubmit", prompt: Self.taskNotificationPrompt, promptID: "tn")
+        try #require(h.workspace.messages.record(m1)?.state == .offered, "premise: the tn prompt offered m1 inside the gap")
+        try #require(h.workspace.messages.record(m1)?.offeredAt == c.addingTimeInterval(2.05), "premise: m1 was offered at c+2.05")
+        h.hook("UserPromptSubmit", "tn")
+
+        h.clock.now = c.addingTimeInterval(2.1)
+        h.workspace.performPendingReleaseReturnForTesting(paneID: h.bert.id)
+        try #require(try h.bytes() == P.nudgeBytes, "premise: the continuation withheld the CR")
+        let record = try h.requireRecord(origin: .autoDeliver)
+        try #require(record.unsentStamp.at == c.addingTimeInterval(2.1), "premise: the withhold stamped c+2.1")
+        try #require(record.nudgeWrittenAt == c.addingTimeInterval(2), "premise: the record carries the nudge write at c+2")
+
+        h.clock.now = c.addingTimeInterval(3)
+        h.hook(Fx.stop("tn", []))
+        try h.deliver("Stop", promptID: "tn")
+        try #require(h.workspace.messages.record(m1)?.state == .delivered, "premise: tn's Stop confirmed m1 delivered")
+        let resume = try await h.resumeEntry()
+        h.clock.now = c.addingTimeInterval(5)
+        await h.release(resume)
+        #expect(try h.bytes() == P.nudgeBytes + [0x0d], "a message offered inside the gap did not authorize the resume")
+    }
+
+    /// **Row AR23 (RC5, SPA6c), guard: green on the stub by design.** The
+    /// wake writes nb at w; with the clock unmoved, the task-notification
+    /// turn g's `/deliver` UPS offers m1 at exactly w; the `/hook` UPS g; the
+    /// continuation withholds (authority: m1 is offered). `endGapTurn()`
+    /// delivers m1; the resume writes the CR: w >= w.
+    ///
+    /// Production edit that makes this fail: compare with `>` instead of
+    /// `>=` in `withheldResumeIsAuthorized` (SPA6c).
+    @Test func aMessageOfferedAtTheWriteInstantAuthorizesTheResume() async throws {
+        let h = try await Harness.make()
+        defer { h.stop() }
+        h.workspace.setAutoDeliverPeerMessages(paneID: h.bert.id, enabled: true)
+        let m1 = try h.queue()
+        let wake = try #require(h.live(), "premise: the send scheduled a wake")
+        let entry = try await h.wakeEntry(wake)
+        await h.release(entry, of: wake)
+        let w = h.clock.now
+        try #require(try h.bytes() == P.nudgeBytes, "premise: the wake wrote the nudge at w")
+        try #require(h.workspace.pendingReleaseReturns[h.bert.id] != nil, "premise: the CR is pending")
+        try h.deliver("UserPromptSubmit", prompt: Self.taskNotificationPrompt, promptID: "g")
+        try #require(h.workspace.messages.record(m1)?.offeredAt == w, "premise: g's prompt offered m1 at exactly w")
+        h.hook("UserPromptSubmit", "g")
+        h.workspace.performPendingReleaseReturnForTesting(paneID: h.bert.id)
+        try #require(try h.bytes() == P.nudgeBytes, "premise: the continuation withheld the CR")
+        let record = try h.requireRecord(origin: .autoDeliver)
+        try #require(record.nudgeWrittenAt == w, "premise: the record carries the nudge write at w")
+        try h.endGapTurn()
+        try #require(h.workspace.messages.record(m1)?.state == .delivered, "premise: g's Stop confirmed m1 delivered")
+        let resume = try await h.resumeEntry()
+        h.clock.now = h.clock.now.addingTimeInterval(2)
+        await h.release(resume)
+        #expect(try h.bytes() == P.nudgeBytes + [0x0d], "a message offered at the write instant did not authorize the resume")
+    }
+
+    /// **Review finding 5 (R5): the authority-fail withhold site keeps a
+    /// record.** The send's wake writes nb at w; the toggle is turned off
+    /// inside the 150 ms gap, so the continuation's authority check fails
+    /// (first branch of `runPendingReleaseReturn`) and it withholds: the
+    /// record has origin `.autoDeliver`, the unsent stamp (bert's generation,
+    /// w) and `nudgeWrittenAt == w`. The toggle goes back on; a main
+    /// `/deliver` `Stop` at w+1 schedules the resume, which at w+3 writes the
+    /// CR alone (m1 is still queued, so `wakeIsAuthorized` passes) and
+    /// removes the record.
+    ///
+    /// Production edit that makes this fail (green on the stub by design; the
+    /// code exists): delete the `recordWithheldReturn` call at the
+    /// authority-fail site, or its `!codexPeerQueueIsQuitting` guard's body.
+    /// The exact mutation, unique in
+    /// `KlassTerm/Workspace/PaneWorkspace+PeerRelease.swift`:
+    ///
+    ///     before:
+    ///                 if !codexPeerQueueIsQuitting {
+    ///                     recordWithheldReturn(paneID: paneID, session: session, pending: pending, unsentStamp: stamp)
+    ///                 }
+    ///     after:
+    ///                 (the three lines removed)
+    @Test func anAuthorityFailInsideTheGapKeepsARecordThatAStopResumes() async throws {
+        let h = try await Harness.make()
+        defer { h.stop() }
+        h.workspace.setAutoDeliverPeerMessages(paneID: h.bert.id, enabled: true)
+        let m1 = try h.queue()
+        let wake = try #require(h.live(), "premise: the send scheduled a wake")
+        let entry = try await h.wakeEntry(wake)
+        await h.release(entry, of: wake)
+        let w = h.clock.now
+        try #require(try h.bytes() == P.nudgeBytes, "premise: the wake wrote the nudge at w")
+        try #require(h.workspace.pendingReleaseReturns[h.bert.id] != nil, "premise: the CR is pending")
+
+        h.workspace.setAutoDeliverPeerMessages(paneID: h.bert.id, enabled: false)
+        try #require(!h.workspace.autoDeliverPeerMessages(paneID: h.bert.id), "premise: the toggle is off inside the gap")
+        h.workspace.performPendingReleaseReturnForTesting(paneID: h.bert.id)
+        try #require(try h.bytes() == P.nudgeBytes, "premise: the authority failure withheld the CR")
+        let stamp = PeerGenerationStamp(generation: h.bert.generation, at: w)
+        try #require(h.workspace.unsentNudgeSetAt[h.bert.id] == stamp, "premise: the withhold marked the nudge unsent at w")
+        let record = try h.requireRecord(origin: .autoDeliver)
+        #expect(record.unsentStamp == stamp, "the record's unsent stamp is not (generation, w)")
+        #expect(record.nudgeWrittenAt == w, "the record's nudge write is not w")
+        try #require(h.workspace.withheldReturnResumes[h.bert.id] == nil, "premise: no trigger has scheduled a resume yet")
+
+        h.workspace.setAutoDeliverPeerMessages(paneID: h.bert.id, enabled: true)
+        try #require(h.workspace.messages.record(m1)?.state == .queued, "premise: m1 is still queued")
+        h.clock.now = w.addingTimeInterval(1)
+        try h.deliver("Stop")
+        let resume = try await h.resumeEntry()
+        h.clock.now = w.addingTimeInterval(3)
+        await h.release(resume)
+        #expect(try h.bytes() == P.nudgeBytes + [0x0d], "the record kept at the authority-fail site was not resumed")
+        #expect(h.workspace.withheldReturns[h.bert.id] == nil, "the resume kept its record after writing")
     }
 }

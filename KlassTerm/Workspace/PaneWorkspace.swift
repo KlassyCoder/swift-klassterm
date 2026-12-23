@@ -431,6 +431,9 @@ final class PaneWorkspace {
         /// `PaneSession.keystrokeCount` at the nudge write; the CR
         /// continuation writes nothing if the count has moved since.
         var keystrokeCountAtWrite: UInt64 = .max
+        /// Idle Reconcile Delivery, Amendment 1 (S10, D5'): when the nudge
+        /// was written, on the clock that stamped `nudgePendingSince`.
+        let nudgeWrittenAt: Date
     }
     var pendingReleaseReturns: [PaneID: PeerReleasePendingReturn] = [:]
 
@@ -474,6 +477,9 @@ final class PaneWorkspace {
         let wakeReason: PeerWakeReason
         let keystrokeCountAtWrite: UInt64
         let unsentStamp: PeerGenerationStamp
+        /// Idle Reconcile Delivery, Amendment 1 (S10, D5'): the nudge write
+        /// this record withheld, copied from the pending return.
+        let nudgeWrittenAt: Date
     }
     var withheldReturns: [PaneID: PeerWithheldReturn] = [:]
 
@@ -1117,7 +1123,7 @@ final class PaneWorkspace {
             // Inter-Session Messaging, Slice C: two side effects the release
             // feature needs off this same request, neither of which changes
             // `answer` itself - see `PaneWorkspace+PeerRelease.swift`.
-            self.handlePeerReleaseSideEffects(event: event, token: token, target: target, paneID: pane.id, promptKind: promptKind)
+            self.handlePeerReleaseSideEffects(event: event, token: token, target: target, paneID: pane.id, promptKind: promptKind, acceptedAt: acceptedAt)
             return answer
         }
         // Row D14: the listener reports a `/deliver` response's send

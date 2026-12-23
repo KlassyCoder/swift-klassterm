@@ -169,6 +169,11 @@ nonisolated struct PaneAttentionSignal: Equatable, Sendable {
     /// `taskNotificationHold`.
     private(set) var lastBackgroundAgentStopAt: Date?
 
+    /// Idle Reconcile Delivery, Amendment 1 (S8, D9): a Claude main turn the
+    /// stored staleness backstop dropped with no evidence that it ended,
+    /// kept for the release gate only. Test-first stub (I6): never written.
+    private(set) var unendedStaleTurn: UnendedStaleTurn?
+
     /// `notification_type` values (measured fact D) that RAISE needs-you.
     /// Matches plan section 1.2's raising set exactly, MINUS `idle_prompt`
     /// (Background Agent Attention, N1, decision 1): 14 of the last 3 days'
@@ -557,6 +562,22 @@ nonisolated struct PaneAttentionSignal: Equatable, Sendable {
     /// so a long-running agent no longer starves delivery.
     func isMainTurnWorking(at now: Date) -> Bool {
         activePromptID != nil && !isActivePromptStale(at: now)
+    }
+
+    /// Idle Reconcile Delivery, Amendment 1 (D9): the Claude main turn
+    /// KlassTerm saw start and has no evidence of ending, at any age
+    /// (`activePromptID ?? unendedStaleTurn?.promptID`). Test-first stub
+    /// (I6): returns `nil`.
+    var unendedMainPromptID: String? {
+        nil
+    }
+
+    /// Idle Reconcile Delivery, Amendment 1 (D10, step A3): removes every
+    /// keyed pending background prompt raised at least
+    /// `backgroundPromptClearSkew` before `submittedAt`, never the
+    /// unattributed entry or the hold. Test-first stub (I6): returns `self`.
+    func clearingKeyedBackgroundPrompts(submittedAt: Date) -> PaneAttentionSignal {
+        self
     }
 
     /// Idle Reconcile Delivery: whether a background prompt may still be on
@@ -1111,6 +1132,13 @@ nonisolated struct PaneAttentionSignal: Equatable, Sendable {
         next.needsYouReason = nil
         return next
     }
+}
+
+/// Idle Reconcile Delivery, Amendment 1 (S8): the dropped turn's
+/// `prompt_id` and when it was set.
+nonisolated struct UnendedStaleTurn: Equatable, Sendable {
+    let promptID: String
+    let setAt: Date
 }
 
 /// Background Agent Attention (2026-09-25): one subagent a Claude pane is

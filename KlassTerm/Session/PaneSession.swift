@@ -740,6 +740,31 @@ final class PaneSession: ChildProcessPortDelegate, Identifiable {
         return attentionSignal.doneSince != nil ? .done : .idle
     }
 
+    /// Idle Reconcile Delivery, Amendment 1 (S9): a main `/deliver`
+    /// `UserPromptSubmit` classified `.human`, waiting for its `/hook` turn.
+    struct PendingHumanPrompt: Equatable {
+        let promptID: String
+        let acceptedAt: Date
+    }
+
+    /// Idle Reconcile Delivery, Amendment 1 (S9, D10). Test-first stub (I6):
+    /// never written.
+    @ObservationIgnored private(set) var pendingHumanPrompt: PendingHumanPrompt?
+
+    /// Idle Reconcile Delivery, Amendment 1 (D10, step A4): joins a human main
+    /// prompt's `/deliver` request to its `/hook` turn by `prompt_id` and then
+    /// clears keyed pending background prompts raised at least
+    /// `backgroundPromptClearSkew` before `acceptedAt`. Test-first stub (I6):
+    /// does nothing.
+    func noteHumanMainPromptSubmit(promptID: String?, acceptedAt: Date) {}
+
+    /// Idle Reconcile Delivery, Amendment 1 (D11): the release read's first
+    /// closing clause and its age, `nil` unless `releaseAttention(at:)` is
+    /// `.working`. Test-first stub (I6): returns `nil`.
+    func releaseWorkingCause(at now: Date) -> String? {
+        nil
+    }
+
     /// Plan D2: records a main `/deliver` `Stop`/`StopFailure`'s
     /// `prompt_id` (nil records nothing) into a ring of
     /// `deliverStoppedPromptIDsCapacity`, oldest out. It ends the matching

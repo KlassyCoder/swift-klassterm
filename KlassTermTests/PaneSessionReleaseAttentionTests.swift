@@ -36,13 +36,14 @@ struct PaneSessionReleaseAttentionTests {
         return CLIExecutableLocator(defaults: defaults, candidatePaths: { _ in ["/bin/ls"] }, isExecutable: { _ in true })
     }
 
-    /// A `.running` Claude session. `generations` start outcomes are
-    /// scripted so a test can respawn.
-    private func makeRunningSession(generations: Int = 1) throws -> (session: PaneSession, port: FakeChildProcessPort) {
+    /// A `.running` session, Claude by default (Amendment 1 adds `cli:`,
+    /// additive). `generations` start outcomes are scripted so a test can
+    /// respawn.
+    private func makeRunningSession(cli: CLIKind = .claude, generations: Int = 1) throws -> (session: PaneSession, port: FakeChildProcessPort) {
         let fake = FakeChildProcessPort()
         fake.startOutcomes = (1...generations).map { ChildStartOutcome.started(generation: $0, pid: pid_t($0), childFileDescriptor: Int32(4 + $0)) }
         let identity = PaneIdentity(folderPath: TestScratch.root.path)
-        let session = PaneSession(identity: identity, port: fake, spawnPermitted: true, cli: .claude, locator: try Self.succeedingLocator())
+        let session = PaneSession(identity: identity, port: fake, spawnPermitted: true, cli: cli, locator: try Self.succeedingLocator())
         let container = NSView(frame: NSRect(x: 0, y: 0, width: 400, height: 300))
         session.attach(to: container)
         session.containerDidLayout(size: container.bounds.size)
@@ -352,5 +353,220 @@ struct PaneSessionReleaseAttentionTests {
         let raisedCounter = installCounter(on: raisedSession)
         raisedSession.dischargeAttention(reason: .selected)
         #expect(raisedCounter.value == 1, "positive: a visit that opened the read did not call back exactly once")
+    }
+
+    // MARK: - Amendment 1, batch B7: D9 on the session, the interrupt, S9, D11
+
+    /// **Row AR3 (RA1, SPA1's second line).** A Claude turn p opened at t0
+    /// with no event since: at t0+901 (901 >= 900) the release read is still
+    /// `.working` (D9: staleness never opens it for Claude), while the rail
+    /// reads `.idle` (the 900 s backstop is unchanged). Paired positive: at
+    /// t0+899 both read `.working`.
+    ///
+    /// Production edit that makes this fail: the amendment's positive-control
+    /// mutation, reading `isMainTurnWorking(at:)` in `releaseAttention(at:)`'s
+    /// Claude branch instead of `unendedMainPromptID`; or let the rail read
+    /// S8 / ignore staleness (the rail half).
+    @Test func aLongClaudeTurnStaysWorkingForTheGateWhileTheRailReadsIdle() throws {
+        let (session, _) = try makeRunningSession()
+        session.applyHookEvent(Fx.ups("p"), at: Fx.at(0))
+        try #require(session.attentionSignal.activePromptID == "p", "premise: turn p opened at t0")
+        #expect(session.releaseAttention(at: Fx.at(899)) == .working, "positive: a fresh turn does not close the release read")
+        #expect(session.attention(at: Fx.at(899)) == .working, "positive: the rail does not read a fresh turn as working")
+
+        #expect(session.releaseAttention(at: Fx.at(901)) == .working, "a Claude turn with no evidence of ending opened the release read at 901 s")
+        #expect(session.attention(at: Fx.at(901)) == .idle, "the rail's 900 s backstop changed")
+    }
+
+    /// **Row AR6 (RA8).** AR4's state on a Claude session (UPS p@0,
+    /// SessionStart@901, so p is dropped and recorded in S8): the release read
+    /// is `.working`. A lone Esc clears S8 (the interrupt guard now accepts S8
+    /// alone), the release read is `.idle`, and, as with today's interrupt,
+    /// nothing calls back.
+    ///
+    /// Production edit that makes this fail: leave `noteInterruptKeystroke`'s
+    /// guard at `activePromptID != nil` (the Esc is ignored and S8 stays); or
+    /// leave S8 untouched in `interrupted()`. On the stub, red at the S8
+    /// premise.
+    @Test func aLoneEscEndsAnUnendedStaleTurn() throws {
+        let (session, _) = try makeRunningSession()
+        session.applyHookEvent(Fx.ups("p"), at: Fx.at(0))
+        session.applyHookEvent(HookEvent(hookEventName: "SessionStart"), at: Fx.at(901))
+        try #require(session.attentionSignal.activePromptID == nil, "premise: the stored backstop dropped p at t0+901")
+        try #require(session.attentionSignal.unendedStaleTurn == UnendedStaleTurn(promptID: "p", setAt: Fx.at(0)), "premise: S8 recorded (p, t0)")
+        #expect(session.releaseAttention(at: Fx.at(902)) == .working, "positive: S8 alone does not close the release read")
+
+        let counter = installCounter(on: session)
+        session.sendFromKeyboard([0x1b])
+        #expect(session.attentionSignal.unendedStaleTurn == nil, "a lone Esc left the unended stale turn set")
+        #expect(session.releaseAttention(at: Fx.at(902)) == .idle, "the release read stayed closed after a lone Esc")
+        #expect(counter.value == 0, "the interrupt called back")
+    }
+
+    /// **Row AR7 (RA10, SPA3), guard: green on the stub by design.** A Codex
+    /// turn t opened at t0: the release read is `.working` at t0+899 (paired
+    /// positive) and `.idle` at t0+901 (Codex keeps the 900 s read). An event
+    /// at t0+901 drops the turn and records no S8; the release read stays
+    /// `.idle`.
+    ///
+    /// Production edit that makes this fail: apply the Claude branch of
+    /// `releaseAttention(at:)` to every CLI (SPA3); or record S8 for Codex.
+    @Test func aCodexTurnKeepsTheNineHundredSecondRead() throws {
+        let (session, _) = try makeRunningSession(cli: .codex)
+        session.applyHookEvent(Fx.ups("t"), at: Fx.at(0))
+        try #require(session.attentionSignal.activePromptID == "t", "premise: Codex turn t opened at t0")
+        #expect(session.releaseAttention(at: Fx.at(899)) == .working, "positive: a fresh Codex turn does not close the release read")
+        #expect(session.releaseAttention(at: Fx.at(901)) == .idle, "a stale Codex turn kept the release read closed")
+
+        session.applyHookEvent(HookEvent(hookEventName: "SessionStart"), at: Fx.at(901))
+        try #require(session.attentionSignal.activePromptID == nil, "premise: the Codex stored backstop dropped t")
+        #expect(session.attentionSignal.unendedStaleTurn == nil, "a Codex stored drop recorded S8")
+        #expect(session.releaseAttention(at: Fx.at(901)) == .idle, "a dropped Codex turn kept the release read closed")
+    }
+
+    /// **Row AR16 (RA9, S9 lifetime).** A human prompt h noted at t0+5 with
+    /// no turn h open is stored as (h, t0+5); a respawn resets the slot.
+    ///
+    /// Production edit that makes this fail: omit the `pendingHumanPrompt`
+    /// reset from `attemptSpawn()`; or (premise, red on the stub) never store
+    /// the prompt in `noteHumanMainPromptSubmit`.
+    @Test func aRespawnResetsThePendingHumanPrompt() throws {
+        let (session, port) = try makeRunningSession(generations: 2)
+        session.noteHumanMainPromptSubmit(promptID: "h", acceptedAt: Fx.at(5))
+        try #require(session.pendingHumanPrompt == PaneSession.PendingHumanPrompt(promptID: "h", acceptedAt: Fx.at(5)), "premise: the human prompt h was stored at t0+5")
+
+        port.simulateTermination(generation: 1, rawWaitStatus: 9)
+        session.restart()
+        try #require(session.state == .running, "fixture premise: the restart respawned")
+        #expect(session.pendingHumanPrompt == nil, "the pending human prompt survived the respawn")
+    }
+
+    /// **Guard beside AR16 (step A4's `cli == .claude`), green on the stub by
+    /// design.** A Codex session never stores a human prompt. The paired
+    /// positive is AR16's Claude premise.
+    ///
+    /// Production edit that makes this fail: store the human prompt for any
+    /// CLI in `noteHumanMainPromptSubmit`.
+    @Test func aCodexSessionNeverStoresAHumanPrompt() throws {
+        let (session, _) = try makeRunningSession(cli: .codex)
+        session.noteHumanMainPromptSubmit(promptID: "h", acceptedAt: Fx.at(5))
+        #expect(session.pendingHumanPrompt == nil, "a Codex session stored a human prompt")
+    }
+
+    /// AR17's arms. Each names the session state, the read time, the
+    /// expected release read, and the expected cause literal.
+    nonisolated enum CauseArm: String, Sendable, CaseIterable {
+        case freshTurn, claudeStaleActive, claudeStaleRecorded, backgroundPrompts, mainTurnBeforeBackgroundPrompt, hold, open, needsYou, codexFreshTurn, codexStaleTurn
+
+        var expectedCause: String? {
+            switch self {
+            // 5.9 - 0 = 5.9 s, floor 5.
+            case .freshTurn: return "mainTurn age=5"
+            // 901 - 0 = 901 s, the turn still stored but stale.
+            case .claudeStaleActive: return "staleTurn age=901"
+            // 905 - 0 = 905 s, measured from S8's setAt t0.
+            case .claudeStaleRecorded: return "staleTurn age=905"
+            // Entries a1@10 and b@20, read at 35: oldest 35 - 10 = 25, two entries.
+            case .backgroundPrompts: return "backgroundPrompt age=25 entries=2"
+            // Turn p@0 open, a1's raise at 2 pending, read at 7: the main turn is checked first, 7 - 0 = 7.
+            case .mainTurnBeforeBackgroundPrompt: return "mainTurn age=7"
+            // a1 stopped at 15, read at 18: 18 - 15 = 3.
+            case .hold: return "taskNotificationHold age=3"
+            case .open, .needsYou: return nil
+            // Any CLI: Codex turn t@0, read at 5.
+            case .codexFreshTurn: return "mainTurn age=5"
+            // Codex at 901 reads idle (the 900 s read), so no cause.
+            case .codexStaleTurn: return nil
+            }
+        }
+    }
+
+    /// **Row AR17 (D11).** `releaseWorkingCause(at:)` returns exactly one of
+    /// the four literals, from the release read's first closing clause in
+    /// `releaseAttention(at:)`'s order, with `age` floored, and `nil` whenever
+    /// the release read is not `.working` (open, needs-you, a stale Codex
+    /// turn). Each arm first requires the release read the cause describes.
+    ///
+    /// Production edit that makes this fail: return `nil` (the stub; the four
+    /// working arms); check S1 before the main turn (the
+    /// `mainTurnBeforeBackgroundPrompt` arm); round instead of floor (5.9);
+    /// count every S1 entry or measure from the newest (`backgroundPrompts`);
+    /// return a cause when the read is not `.working` (`open`, `needsYou`,
+    /// `codexStaleTurn`); or call a stale Claude turn `mainTurn`.
+    @Test(arguments: CauseArm.allCases)
+    func theWorkingCauseNamesTheFirstClosingClause(arm: CauseArm) throws {
+        let readAt: Date
+        let expectedRead: PaneAttention
+        let session: PaneSession
+        switch arm {
+        case .freshTurn:
+            session = try makeRunningSession().session
+            session.applyHookEvent(Fx.ups("p"), at: Fx.at(0))
+            readAt = Fx.at(5.9)
+            expectedRead = .working
+        case .claudeStaleActive:
+            session = try makeRunningSession().session
+            session.applyHookEvent(Fx.ups("p"), at: Fx.at(0))
+            readAt = Fx.at(901)
+            expectedRead = .working
+        case .claudeStaleRecorded:
+            session = try makeRunningSession().session
+            session.applyHookEvent(Fx.ups("p"), at: Fx.at(0))
+            session.applyHookEvent(HookEvent(hookEventName: "SessionStart"), at: Fx.at(901))
+            try #require(session.attentionSignal.unendedStaleTurn == UnendedStaleTurn(promptID: "p", setAt: Fx.at(0)), "premise: S8 recorded (p, t0)")
+            readAt = Fx.at(905)
+            expectedRead = .working
+        case .backgroundPrompts:
+            session = try makeRunningSession().session
+            session.applyHookEvent(Fx.ups("p1"), at: Fx.at(0))
+            session.applyHookEvent(Fx.start(Self.a1), at: Fx.at(1))
+            session.applyHookEvent(Fx.start(Fx.b), at: Fx.at(1.5))
+            session.applyHookEvent(Fx.stop("p1", [Fx.run(Self.a1), Fx.run(Fx.b)]), at: Fx.at(2))
+            session.applyHookEvent(Self.agentPermission(Self.a1), at: Fx.at(10))
+            session.applyHookEvent(Self.agentPermission(Fx.b), at: Fx.at(20))
+            session.dischargeAttention(reason: .selected)
+            try #require(session.attentionSignal.pendingBackgroundPrompts == [Self.a1: Fx.at(10), Fx.b: Fx.at(20)], "premise: two keyed entries at t0+10 and t0+20")
+            readAt = Fx.at(35)
+            expectedRead = .working
+        case .mainTurnBeforeBackgroundPrompt:
+            session = try makeRunningSession().session
+            session.applyHookEvent(Fx.ups("p"), at: Fx.at(0))
+            session.applyHookEvent(Fx.start(Self.a1), at: Fx.at(1))
+            session.applyHookEvent(Self.agentPermission(Self.a1), at: Fx.at(2))
+            session.dischargeAttention(reason: .selected)
+            try #require(session.attentionSignal.pendingBackgroundPrompts[Self.a1] == Fx.at(2), "premise: a1's raise is pending inside the open turn")
+            try #require(session.attentionSignal.activePromptID == "p", "premise: turn p is open")
+            readAt = Fx.at(7)
+            expectedRead = .working
+        case .hold:
+            session = try makeRunningSession().session
+            try endTurnWithA1Running(session)
+            session.applyHookEvent(Fx.agentStop(Self.a1, [Fx.run(Self.a1)]), at: Fx.at(15))
+            try #require(session.attentionSignal.lastBackgroundAgentStopAt == Fx.at(15), "premise: a1's stop set the hold at t0+15")
+            try #require(session.attentionSignal.pendingBackgroundPrompts.isEmpty, "premise: no background prompt is pending")
+            readAt = Fx.at(18)
+            expectedRead = .working
+        case .open:
+            session = try makeRunningSession().session
+            readAt = Fx.at(5)
+            expectedRead = .idle
+        case .needsYou:
+            session = try makeRunningSession().session
+            session.applyHookEvent(Self.permissionNotification(), at: Fx.at(0))
+            readAt = Fx.at(5)
+            expectedRead = .needsYou
+        case .codexFreshTurn:
+            session = try makeRunningSession(cli: .codex).session
+            session.applyHookEvent(Fx.ups("t"), at: Fx.at(0))
+            readAt = Fx.at(5)
+            expectedRead = .working
+        case .codexStaleTurn:
+            session = try makeRunningSession(cli: .codex).session
+            session.applyHookEvent(Fx.ups("t"), at: Fx.at(0))
+            readAt = Fx.at(901)
+            expectedRead = .idle
+        }
+        try #require(session.releaseAttention(at: readAt) == expectedRead, "premise: the release read is not the state the cause describes")
+        #expect(session.releaseWorkingCause(at: readAt) == arm.expectedCause, "the working cause is wrong")
     }
 }

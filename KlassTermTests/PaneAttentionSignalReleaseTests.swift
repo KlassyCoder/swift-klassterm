@@ -456,6 +456,215 @@ struct PaneAttentionSignalReleaseTests {
         try #require(held.lastBackgroundAgentStopAt == Fx.at(200), "premise: a1's stop stamped the hold at t0+200")
         #expect(held.isAwaitingTaskNotification(at: Fx.at(195)), "a hold read 5 s before its stamp does not hold")
     }
+
+    // MARK: - Amendment 1, batch B6: S8 (the unended stale turn) and the D10 clear
+
+    /// The stored backstop's trigger in the S8 rows: an event that never opens
+    /// or ends a turn (matrix row 11's default branch).
+    static func sessionStart() -> HookEvent {
+        HookEvent(hookEventName: "SessionStart")
+    }
+
+    /// AR5's shared state (AR4's Claude state plus a stopped id for the D13
+    /// arm): UPS(o)@-20, Stop(o)@-10, UPS(p)@0, SessionStart@901. 901 - 0 =
+    /// 901 s, at least `workingStaleInterval` 900, so the stored backstop
+    /// drops p at t0+901. Premises: the drop happened and o is recorded
+    /// stopped (both shipped behaviour), and S8 holds p set at t0+0 (the new
+    /// behaviour; red on the stub, which never writes S8).
+    static func claudeStaleDrop() throws -> PaneAttentionSignal {
+        let signal = PaneAttentionSignal()
+            .then(Fx.ups("o"), at: -20)
+            .then(Fx.stop("o", nil), at: -10)
+            .then(Fx.ups("p"), at: 0)
+            .then(sessionStart(), at: 901)
+        try #require(signal.activePromptID == nil, "premise: the stored backstop dropped p at t0+901")
+        try #require(signal.stoppedPromptIDs.contains("o"), "premise: o is recorded stopped")
+        try #require(signal.unendedStaleTurn == UnendedStaleTurn(promptID: "p", setAt: Fx.at(0)), "premise: the stored drop recorded p and its setAt t0+0 in S8")
+        return signal
+    }
+
+    /// **Row AR4 (RA2, RA10, SPA1b).** A Claude turn p set at t0 and dropped
+    /// by a `SessionStart` at t0+901 (901 >= 900) is recorded in S8 as
+    /// (p, t0), and `unendedMainPromptID` reads p. The same events on a Codex
+    /// pane record nothing and read `nil` (D9: Codex keeps the 900 s read).
+    /// Paired positive for the read: a fresh active turn reads its own id on
+    /// both CLIs (`activePromptID ?? ...`).
+    ///
+    /// Production edit that makes this fail: do not record S8 at the stored
+    /// drop in `applying(_:kind:at:)` (SPA1b); record it for every CLI (the
+    /// Codex half); or have `unendedMainPromptID` read anything other than
+    /// `activePromptID ?? unendedStaleTurn?.promptID`.
+    @Test func aClaudeStoredStaleDropRecordsTheUnendedTurn() throws {
+        let fresh = PaneAttentionSignal().then(Fx.ups("p"), at: 0)
+        try #require(fresh.activePromptID == "p", "premise: turn p opened at t0")
+        #expect(fresh.unendedMainPromptID == "p", "a fresh active turn does not read as the unended main prompt")
+        let freshCodex = PaneAttentionSignal().then(Fx.ups("p"), at: 0, kind: .codex)
+        #expect(freshCodex.unendedMainPromptID == "p", "a fresh active Codex turn does not read as the unended main prompt")
+
+        let claude = fresh.then(Self.sessionStart(), at: 901)
+        try #require(claude.activePromptID == nil, "premise: the stored backstop dropped p at t0+901")
+        #expect(claude.unendedStaleTurn == UnendedStaleTurn(promptID: "p", setAt: Fx.at(0)), "a Claude stored stale drop did not record (p, t0) in S8")
+        #expect(claude.unendedMainPromptID == "p", "a dropped but unended Claude turn does not read as the unended main prompt")
+
+        let codex = freshCodex.then(Self.sessionStart(), at: 901, kind: .codex)
+        try #require(codex.activePromptID == nil, "premise: the Codex stored backstop dropped p at t0+901")
+        #expect(codex.unendedStaleTurn == nil, "a Codex stored stale drop recorded S8")
+        #expect(codex.unendedMainPromptID == nil, "a dropped Codex turn reads as unended")
+    }
+
+    /// AR5's arms, applied at t0+902 to `claudeStaleDrop()`.
+    nonisolated enum S8Arm: String, Sendable, CaseIterable {
+        case newPrompt, nilPromptID, ignoredByD13, mainStop, mainReadopt, agentPrompt, agentStop, discharged, acknowledgedDone, interrupted, freshSignal
+
+        /// Whether S8 must survive the arm (RA5, RA12, RA13), or be cleared
+        /// (RA3, RA4, RA6, RA8, RA9).
+        var keepsS8: Bool {
+            switch self {
+            case .ignoredByD13, .agentPrompt, .agentStop, .discharged, .acknowledgedDone: return true
+            case .newPrompt, .nilPromptID, .mainStop, .mainReadopt, .interrupted, .freshSignal: return false
+            }
+        }
+
+        /// The main prompt that must read as unended after the arm.
+        var expectedUnendedID: String? {
+            switch self {
+            case .newPrompt: return "q"
+            case .mainReadopt: return "p"
+            case .ignoredByD13, .agentPrompt, .agentStop, .discharged, .acknowledgedDone: return "p"
+            case .nilPromptID, .mainStop, .interrupted, .freshSignal: return nil
+            }
+        }
+    }
+
+    /// One AR5 arm's event or method at t0+902.
+    static func apply(_ arm: S8Arm, to signal: PaneAttentionSignal) -> PaneAttentionSignal {
+        switch arm {
+        case .newPrompt:
+            return signal.then(Fx.ups("q"), at: 902)
+        case .nilPromptID:
+            return signal.then(HookEvent(hookEventName: "UserPromptSubmit"), at: 902)
+        case .ignoredByD13:
+            return signal.then(Fx.ups("o"), at: 902)
+        case .mainStop:
+            return signal.then(Fx.stop("z", nil), at: 902)
+        case .mainReadopt:
+            return signal.then(HookEvent(hookEventName: "PreToolUse", promptID: "p", toolName: "Bash"), at: 902)
+        case .agentPrompt:
+            // No prompt_id: the UserPromptSubmit branch adopts any carried
+            // prompt_id as the main turn whatever the agent id (an existing
+            // quirk this row does not test), so the arm carries none.
+            return signal.then(HookEvent(hookEventName: "UserPromptSubmit", agentID: a1), at: 902)
+        case .agentStop:
+            // The agent-carrying Stop shape (A31), named "Stop" so a clear
+            // that ignores the agent id would fire on it.
+            return signal.then(HookEvent(hookEventName: "Stop", agentID: a1), at: 902)
+        case .discharged:
+            return signal.discharged()
+        case .acknowledgedDone:
+            return signal.acknowledgingDone()
+        case .interrupted:
+            return signal.interrupted()
+        case .freshSignal:
+            return PaneAttentionSignal()
+        }
+    }
+
+    /// **Row AR5 (RA3-RA6, RA8, RA9, RA12, RA13, SPA1c).** From AR4's Claude
+    /// state, S8 is cleared by evidence the turn ended or a new one began: a
+    /// new main prompt q, a main prompt with no id, a main `Stop` (any id), a
+    /// main `PreToolUse` re-adopting p (p active again), `interrupted()`, and
+    /// a fresh signal (the respawn reset). It is kept by a main prompt D13
+    /// ignores (o was stopped earlier), an agent's prompt, an agent's `Stop`,
+    /// `discharged()` and `acknowledgingDone()`.
+    ///
+    /// Production edit that makes this fail: clear S8 on any event, or on any
+    /// UserPromptSubmit or Stop regardless of the agent id or D13 (SPA1c; the
+    /// kept arms); clear it only when `activePromptID` changes (the main
+    /// `Stop` z, nil-id and interrupt arms); or never clear it (every clearing
+    /// arm). On the stub every arm is red at the premise in
+    /// `claudeStaleDrop()`.
+    @Test(arguments: S8Arm.allCases)
+    func evidenceClearsTheUnendedTurnAndNothingElseDoes(arm: S8Arm) throws {
+        let stale = try Self.claudeStaleDrop()
+        let after = Self.apply(arm, to: stale)
+        if arm.keepsS8 {
+            #expect(after.unendedStaleTurn == UnendedStaleTurn(promptID: "p", setAt: Fx.at(0)), "an event that is not evidence of the turn ending cleared S8")
+        } else {
+            #expect(after.unendedStaleTurn == nil, "evidence that the turn ended or a new one began left S8 set")
+        }
+        #expect(after.unendedMainPromptID == arm.expectedUnendedID, "the unended main prompt after the arm is wrong")
+        if arm == .mainReadopt {
+            #expect(after.activePromptID == "p", "the main PreToolUse did not re-adopt p")
+        }
+    }
+
+    /// **Row AR9 (RA11), range guard.** Turn p set at t0. An event at
+    /// t0+899.999 (899.999 < 900) drops nothing and records nothing; one at
+    /// exactly t0+900.0 (900 >= 900) drops p and records (p, t0); one at
+    /// t0-100 (a clock stepped back, elapsed -100) drops nothing and records
+    /// nothing. The no-drop arms are green on the stub by design: they guard
+    /// against recording S8 without a drop.
+    ///
+    /// Production edit that makes this fail: record S8 anywhere other than at
+    /// the stored drop (the 899.999 and t0-100 arms); use `> 900` for the
+    /// drop (shipped `>=`; the 900.0 arm's premise); or never record S8 (the
+    /// 900.0 arm, red on the stub).
+    @Test func theUnendedTurnIsRecordedExactlyAtTheStoredDrop() throws {
+        let open = PaneAttentionSignal().then(Fx.ups("p"), at: 0)
+
+        let justUnder = open.then(Self.sessionStart(), at: 899.999)
+        try #require(justUnder.activePromptID == "p", "premise: an event 899.999 s after the turn started dropped it")
+        #expect(justUnder.unendedStaleTurn == nil, "S8 was recorded without a stored drop (899.999 s)")
+
+        let atEdge = open.then(Self.sessionStart(), at: 900)
+        try #require(atEdge.activePromptID == nil, "premise: an event exactly 900 s after the turn started did not drop it")
+        #expect(atEdge.unendedStaleTurn == UnendedStaleTurn(promptID: "p", setAt: Fx.at(0)), "the stored drop at exactly 900 s recorded no S8")
+
+        let stepBack = open.then(Self.sessionStart(), at: -100)
+        try #require(stepBack.activePromptID == "p", "premise: an event stamped before setAt dropped the turn")
+        #expect(stepBack.unendedStaleTurn == nil, "S8 was recorded for an event stamped before setAt")
+    }
+
+    /// **Row AR15 (D10, step A3).** `clearingKeyedBackgroundPrompts(
+    /// submittedAt:)` at t0+20 over keyed entries a1@0 (20 s old), a3@10
+    /// (exactly 10.0 s, meets `>= 10`) and a2@15 (5 s), the unattributed entry
+    /// @0, and a hold stamped at t0+16: a1 and a3 are removed; a2, the
+    /// unattributed entry, the hold, needs-you, the agent map and the main
+    /// turn are untouched.
+    ///
+    /// Production edit that makes this fail: return `self` (the stub); drop
+    /// the skew or use `> 10` (a2 or a3); clear the unattributed entry or the
+    /// hold; or clear anything else on the signal.
+    @Test func theHumanPromptClearRemovesOnlyOldKeyedEntries() throws {
+        let a2 = Fx.b
+        let a3 = "a3c0ffee000000003"
+        let stopper = "a4c0ffee000000004"
+        let tracked = [Fx.run(Self.a1), Fx.run(a2), Fx.run(a3), Fx.run(stopper)]
+        let signal = PaneAttentionSignal()
+            .then(Fx.ups("p1"), at: -10)
+            .then(Fx.start(Self.a1), at: -9)
+            .then(Fx.start(a2), at: -8)
+            .then(Fx.start(a3), at: -7)
+            .then(Fx.start(stopper), at: -6)
+            .then(Fx.stop("p1", tracked), at: -5)
+            .then(Self.permissionNotification(), at: 0)
+            .then(Self.agentPermission(Self.a1), at: 0)
+            .then(Self.agentPermission(a3), at: 10)
+            .then(Self.agentPermission(a2), at: 15)
+            .then(Fx.agentStop(stopper, tracked), at: 16)
+        let expectedBefore: [String: Date] = [Self.a1: Fx.at(0), a2: Fx.at(15), a3: Fx.at(10), PaneAttentionSignal.unattributedBackgroundPromptKey: Fx.at(0)]
+        try #require(signal.pendingBackgroundPrompts == expectedBefore, "premise: the four entries were recorded at their raise times")
+        try #require(signal.lastBackgroundAgentStopAt == Fx.at(16), "premise: the stopper's stop set the hold at t0+16")
+        try #require(signal.activePromptID == nil, "premise: no main turn is open")
+
+        let cleared = signal.clearingKeyedBackgroundPrompts(submittedAt: Fx.at(20))
+        let expectedAfter: [String: Date] = [a2: Fx.at(15), PaneAttentionSignal.unattributedBackgroundPromptKey: Fx.at(0)]
+        #expect(cleared.pendingBackgroundPrompts == expectedAfter, "the clear did not remove exactly the keyed entries at least 10 s old")
+        #expect(cleared.lastBackgroundAgentStopAt == Fx.at(16), "the clear touched the hold")
+        #expect(cleared.needsYouSince == signal.needsYouSince, "the clear touched needs-you")
+        #expect(cleared.agents == signal.agents, "the clear touched the agent map")
+        #expect(cleared.activePromptID == nil, "the clear opened a main turn")
+    }
 }
 
 extension PaneAttentionSignal {

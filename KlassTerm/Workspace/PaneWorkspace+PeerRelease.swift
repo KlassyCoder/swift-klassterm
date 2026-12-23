@@ -112,7 +112,7 @@ extension PaneWorkspace {
 
         session.sendProgrammatically(Array(PeerMessageText.releaseNudge.utf8)[...])
         self.nudgePendingSince[paneID] = PeerGenerationStamp(generation: session.generation, at: now)
-        schedulePendingReleaseReturn(paneID: paneID, session: session, origin: .human)
+        schedulePendingReleaseReturn(paneID: paneID, session: session, origin: .human, writtenAt: now)
         return .released
     }
 
@@ -287,7 +287,7 @@ extension PaneWorkspace {
     /// prompt clears the pending-nudge and unsent marks and does nothing
     /// else, so a future attribution fault degrades to delivery through
     /// `receive_messages` rather than a stall.
-    func handlePeerReleaseSideEffects(event: HookEvent, token: SpawnToken, target: PeerDeliveryTarget, paneID: PaneID, promptKind: DeliveryPromptKind) {
+    func handlePeerReleaseSideEffects(event: HookEvent, token: SpawnToken, target: PeerDeliveryTarget, paneID: PaneID, promptKind: DeliveryPromptKind, acceptedAt: Date) {
         guard messages.isMainDelivery(event: event, token: token, pane: target) else {
             // Worktree Main Session Delivery (point 3): a submitted
             // KlassTerm nudge is its own proof the composer was consumed,
@@ -463,7 +463,8 @@ extension PaneWorkspace {
             generation: pending.generation,
             wakeReason: pending.wakeReason,
             keystrokeCountAtWrite: pending.keystrokeCountAtWrite,
-            unsentStamp: unsentStamp
+            unsentStamp: unsentStamp,
+            nudgeWrittenAt: pending.nudgeWrittenAt
         )
     }
 
@@ -700,7 +701,7 @@ extension PaneWorkspace {
         return PeerReleaseGate.isPossibleDraft(lastKeystrokeAt: session.draftKeystrokeAt, spawnedAt: session.spawnedAt, lastHumanPromptAt: turnState?.lastHumanPromptAt)
     }
 
-    private func schedulePendingReleaseReturn(paneID: PaneID, session: PaneSession, origin: PeerReleasePendingReturn.Origin, wakeReason: PeerWakeReason = .peerMessages) {
+    private func schedulePendingReleaseReturn(paneID: PaneID, session: PaneSession, origin: PeerReleasePendingReturn.Origin, wakeReason: PeerWakeReason = .peerMessages, writtenAt: Date) {
         self.pendingReleaseReturns[paneID]?.task.cancel()
         let generation = session.generation
         let id = UUID()
@@ -712,7 +713,7 @@ extension PaneWorkspace {
             guard self?.pendingReleaseReturns[paneID]?.id == id else { return }
             self?.runPendingReleaseReturn(paneID: paneID)
         }
-        self.pendingReleaseReturns[paneID] = PeerReleasePendingReturn(origin: origin, generation: generation, task: task, id: id, wakeReason: wakeReason, keystrokeCountAtWrite: session.keystrokeCount)
+        self.pendingReleaseReturns[paneID] = PeerReleasePendingReturn(origin: origin, generation: generation, task: task, id: id, wakeReason: wakeReason, keystrokeCountAtWrite: session.keystrokeCount, nudgeWrittenAt: writtenAt)
     }
 
     /// Amendment 1, section 3.2 step 3, amended by Amendment 2's wider gate:
@@ -842,7 +843,7 @@ extension PaneWorkspace {
         case .claude:
             session.sendProgrammatically(Array(PeerMessageText.releaseNudge(for: scheduled.wakeReason).utf8)[...])
             self.nudgePendingSince[paneID] = PeerGenerationStamp(generation: session.generation, at: now)
-            schedulePendingReleaseReturn(paneID: paneID, session: session, origin: .autoDeliver, wakeReason: scheduled.wakeReason)
+            schedulePendingReleaseReturn(paneID: paneID, session: session, origin: .autoDeliver, wakeReason: scheduled.wakeReason, writtenAt: now)
         case .codex:
             guard !codexPeerQueueIsQuitting, codexPeerQueueFlights[paneID] == nil,
                   let liveRequest = session.codexPeerQueueRequest() else { return }

@@ -12,10 +12,13 @@ import Testing
 /// - IR62, the positive control's second line: `PaneSession
 ///   .releaseAttention(at:)` reads the main turn (`isMainTurnWorking(`),
 ///   never `isWorking(` (main turn OR a fresh running agent).
+/// - AR18 (Amendment 1, D11): every `block=`/`gate=` log line in
+///   `PaneWorkspace+PeerRelease.swift` appends the `workingCause(` helper.
 ///
-/// Both read red on the test-first stubs: the five call sites still pass
-/// `attention(at:` and the stub `releaseAttention` body is `attention(at:
-/// now)`.
+/// IR60 and IR62 read red on the plan's test-first stubs: the five call
+/// sites still passed `attention(at:` and the stub `releaseAttention` body
+/// was `attention(at: now)`. AR18 reads red on Amendment 1's stubs: no log
+/// line appends the helper yet.
 @Suite("Idle reconcile delivery source scans")
 struct IdleReconcileSourceScanTests {
     private struct ScannedFile {
@@ -129,5 +132,45 @@ struct IdleReconcileSourceScanTests {
         try #require(body.count > 2, "releaseAttention(at:)'s body is empty")
         #expect(Self.containsToken("isMainTurnWorking(", in: body), "releaseAttention(at:) does not read the main turn")
         #expect(!Self.containsToken("isWorking(", in: body), "releaseAttention(at:) reads isWorking(, which includes running background agents")
+    }
+
+    /// **Row AR18 (D11), Amendment 1 batch B9.** In the comment-stripped
+    /// `Workspace/PaneWorkspace+PeerRelease.swift`, every
+    /// `Log.attention.notice(` argument list that carries `block=` or `gate=`
+    /// also calls `workingCause(` (the step A5 helper that appends
+    /// ` cause=<clause> age=<s>`); at least eight such lines exist (two in the
+    /// CR and resume paths, six in `deferClaudePeerWake`); and the helper's
+    /// body reads `releaseWorkingCause(at:` and carries the ` cause=` literal.
+    ///
+    /// This pins the helper call rather than the literal `cause=` in each log
+    /// line: under step A5 the ` cause=` text lives in the helper's return
+    /// value, not in the log literal, so the amendment's "also has `cause=`"
+    /// wording would fail a correct implementation.
+    ///
+    /// Production edit that makes this fail: leave any one of the eight log
+    /// lines without the helper (the stub leaves all eight); delete the
+    /// helper; or have it build the cause without `releaseWorkingCause(at:`.
+    @Test func everyWorkingRefusalLogNamesItsCause() throws {
+        let file = try #require(try klasstermFiles().first { $0.path == "Workspace/PaneWorkspace+PeerRelease.swift" }, "Workspace/PaneWorkspace+PeerRelease.swift exists")
+        let text = file.stripped
+        var sites: [Substring] = []
+        var searchStart = text.startIndex
+        while let range = text.range(of: "Log.attention.notice(", range: searchStart..<text.endIndex) {
+            let open = text.index(before: range.upperBound)
+            let arguments = try #require(Self.balanced(text, open: open, opener: "(", closer: ")"), "a Log.attention.notice( call has no closing parenthesis")
+            if arguments.contains("block=") || arguments.contains("gate=") {
+                sites.append(arguments)
+            }
+            searchStart = range.upperBound
+        }
+        #expect(sites.count >= 8, "fewer than eight block= or gate= log lines were found in PaneWorkspace+PeerRelease.swift")
+        for site in sites {
+            #expect(Self.containsToken("workingCause(", in: site), "a block= or gate= log line does not append workingCause(")
+        }
+        let signature = try #require(text.range(of: "func workingCause("), "the workingCause( helper is not declared")
+        let open = try #require(text[signature.upperBound...].firstIndex(of: "{"), "workingCause( has no body")
+        let body = try #require(Self.balanced(text, open: open, opener: "{", closer: "}"), "workingCause('s body is not balanced")
+        #expect(body.contains("releaseWorkingCause(at:"), "workingCause( does not read releaseWorkingCause(at:)")
+        #expect(body.contains(" cause="), "workingCause( does not carry the cause= literal")
     }
 }
