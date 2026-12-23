@@ -100,7 +100,10 @@ extension PaneWorkspace {
             unsentNudge: isNudgeUnsent(paneID, session: session)
         )
         guard case .open = gate else {
-            if case .closed(let block) = gate { return .blocked(block) }
+            if case .closed(let block) = gate {
+                Log.attention.notice("peer release: deliver now refused: pane=\(paneID.rawValue.uuidString, privacy: .public) block=\(String(describing: block), privacy: .public)\(self.workingCause(session, block, at: now), privacy: .public)")
+                return .blocked(block)
+            }
             return .blocked(.notRunning)
         }
         guard (messages.waitingCounts(for: [paneID])[paneID] ?? 0) > 0 else { return .nothingWaiting }
@@ -602,7 +605,7 @@ extension PaneWorkspace {
             case .open:
                 canRelease = true
             case .closed(let block):
-                releaseBlockedReason = block.userFacingReason
+                releaseBlockedReason = peerReleaseBlockedReason(block, paneID: recipientID, at: Date())
             }
         }
         return PeerMessageLogRow(
@@ -846,6 +849,8 @@ extension PaneWorkspace {
         guard case .open = gate else {
             if case .closed(let block) = gate, session.cli == .claude, !isScheduled {
                 deferClaudePeerWake(paneID: paneID, session: session, scheduled: scheduled, block: block, quietRemaining: nil)
+            } else if case .closed(let block) = gate, isScheduled {
+                Log.attention.notice("peer auto-deliver: scheduled refused pane=\(paneID.rawValue.uuidString, privacy: .public) block=\(String(describing: block), privacy: .public)\(self.workingCause(session, block, at: now), privacy: .public)")
             }
             return
         }
@@ -887,11 +892,12 @@ extension PaneWorkspace {
     /// message log row and the rail show. `peerUnendedTurnReason` for
     /// `.working` whose `releaseWorkingCause(at:)` starts with `staleTurn`,
     /// otherwise `block.userFacingReason`.
-    ///
-    /// Test-first stub (I10): always `block.userFacingReason`. Step B4
-    /// implements the stale-turn case and uses it at both surfaces.
     func peerReleaseBlockedReason(_ block: PeerReleaseBlock, paneID: PaneID, at now: Date) -> String {
-        block.userFacingReason
+        guard block == .working, case .terminal(let session)? = runtime(id: paneID),
+              let cause = session.releaseWorkingCause(at: now), cause.hasPrefix("staleTurn") else {
+            return block.userFacingReason
+        }
+        return Self.peerUnendedTurnReason
     }
 
     /// Amendment 1 (D11): the suffix a `block=` or `gate=` refusal log line

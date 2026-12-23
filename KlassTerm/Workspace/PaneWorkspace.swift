@@ -3569,7 +3569,7 @@ final class PaneWorkspace {
                 // the gate's reason.
                 waitingBlockedReasons[paneID] = notice
             } else if case .closed(let block) = peerReleaseGate(paneID: paneID) {
-                waitingBlockedReasons[paneID] = block.userFacingReason
+                waitingBlockedReasons[paneID] = peerReleaseBlockedReason(block, paneID: paneID, at: attention.now())
             }
         }
         return RailModel(sections: sections, projectChoices: projectChoices, waitingMessages: waitingMessages, waitingBlockedReasons: waitingBlockedReasons)

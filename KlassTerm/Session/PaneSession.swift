@@ -818,6 +818,13 @@ final class PaneSession: ChildProcessPortDelegate, Identifiable {
     /// main turn for the release gate only; attention still comes from
     /// `/hook`.
     func noteMainDeliverStop(promptID: String?) {
+        appendDeliverStopped(promptID)
+    }
+
+    /// The ring append shared by `noteMainDeliverStop` and the `idle_prompt`
+    /// evidence: dedupe, capacity `deliverStoppedPromptIDsCapacity`, oldest
+    /// out.
+    private func appendDeliverStopped(_ promptID: String?) {
         guard let promptID, !deliverStoppedPromptIDs.contains(promptID) else { return }
         deliverStoppedPromptIDs.append(promptID)
         if deliverStoppedPromptIDs.count > Self.deliverStoppedPromptIDsCapacity {
@@ -828,9 +835,13 @@ final class PaneSession: ChildProcessPortDelegate, Identifiable {
     /// Writes `newSignal` and calls `onReleaseAttentionOpened` exactly when
     /// the release read goes from busy to at-input-prompt across the write.
     /// Only called where the signal changed, so unchanged events cost nothing.
-    private func assignAttentionSignal(_ newSignal: PaneAttentionSignal, at now: Date) {
+    /// `endingForGate` (Amendment 2, D13) appends a turn id to the gate-ended
+    /// ring between the two reads, so the evidence can itself be the busy-to-
+    /// open change that runs the callback.
+    private func assignAttentionSignal(_ newSignal: PaneAttentionSignal, at now: Date, endingForGate promptID: String? = nil) {
         let before = PeerReleaseGate.classify(releaseAttention(at: now))
         attentionSignal = newSignal
+        appendDeliverStopped(promptID)
         let after = PeerReleaseGate.classify(releaseAttention(at: now))
         if case .busy = before, after == .atInputPrompt {
             onReleaseAttentionOpened?()
@@ -879,8 +890,14 @@ final class PaneSession: ChildProcessPortDelegate, Identifiable {
             logHumanPromptClear(from: next, to: cleared)
             next = cleared
         }
-        if next != attentionSignal {
-            assignAttentionSignal(next, at: now)
+        // Amendment 2 (D13): a main-session `idle_prompt` ending the open
+        // turn for the gate only; the rail is unchanged.
+        let idleEnded = next.idlePromptEndedTurnID(for: event, kind: cli, mainSessionID: claudeSessionID, at: now)
+        if let idleEnded, !deliverStoppedPromptIDs.contains(idleEnded) {
+            Log.attention.notice("PaneSession: turn ended for delivery by idle notification pane=\(self.id.rawValue.uuidString, privacy: .public)")
+        }
+        if next != attentionSignal || idleEnded != nil {
+            assignAttentionSignal(next, at: now, endingForGate: idleEnded)
         }
 
         // Pane Actions slice 1: the diagnostic is gated on the shared
@@ -2473,12 +2490,55 @@ final class PaneSession: ChildProcessPortDelegate, Identifiable {
     /// mid-turn ends the turn for attention purposes: Claude Code fires no
     /// hook on an interrupt (measured, see `PaneAttentionSignal
     /// .interrupted()`). This reads the user's own keystroke, never the
-    /// child's output, so Rule 2 is untouched. Exactly one byte: an arrow
-    /// key or Option-chord also starts with `0x1b` but arrives as a longer
-    /// sequence in one slice. Codex and shell panes are excluded (Codex's
-    /// interrupt behaviour is unmeasured; a shell has no turns).
+    /// child's output, so Rule 2 is untouched. Amendment 2 (D12): one key
+    /// event per slice, in exactly these forms. Legacy: `0x1b`, `0x03`. Kitty
+    /// (what a pane sees under Claude Code's `>1u`/`>5u`): Esc `ESC[27u` or
+    /// with Caps Lock `ESC[27;65u`; Ctrl-C `ESC[99;5u` or with Caps Lock
+    /// `ESC[99;69u`, optionally with a base-layout alternate `99::B` where
+    /// `B` is 1 to 3 digits with no leading zero. Any other modifier, event
+    /// type, trailing byte or longer form is not an interrupt, so an arrow
+    /// key or Option-chord (also starting `0x1b`) never counts. Exact byte
+    /// matching, no allocation, at most 13 bytes. Codex and shell panes are
+    /// excluded (Codex's interrupt behaviour is unmeasured; a shell has no
+    /// turns).
     static func isInterruptKeystroke(_ slice: ArraySlice<UInt8>) -> Bool {
-        slice.count == 1 && (slice.first == 0x03 || slice.first == 0x1b)
+        if slice.count == 1 { return slice.first == 0x03 || slice.first == 0x1b }
+        guard slice.count <= 13 else { return false }
+        var index = slice.startIndex
+        let end = slice.endIndex
+        func take(_ byte: UInt8) -> Bool {
+            guard index < end, slice[index] == byte else { return false }
+            index += 1
+            return true
+        }
+        func isDigit(_ byte: UInt8) -> Bool { byte >= 0x30 && byte <= 0x39 }
+        guard take(0x1b), take(0x5b) else { return false }
+        if take(0x32) {
+            // Esc: 27, optionally `;65` (Caps Lock).
+            guard take(0x37) else { return false }
+            if take(0x3b) {
+                guard take(0x36), take(0x35) else { return false }
+            }
+        } else if take(0x39) {
+            // Ctrl-C: 99, optional `::B`, then `;5` or `;69`.
+            guard take(0x39) else { return false }
+            if take(0x3a) {
+                guard take(0x3a), index < end, slice[index] >= 0x31, slice[index] <= 0x39 else { return false }
+                index += 1
+                var digits = 1
+                while digits < 3, index < end, isDigit(slice[index]) {
+                    index += 1
+                    digits += 1
+                }
+            }
+            guard take(0x3b) else { return false }
+            if !take(0x35) {
+                guard take(0x36), take(0x39) else { return false }
+            }
+        } else {
+            return false
+        }
+        return take(0x75) && index == end
     }
 
     private func noteInterruptKeystroke(_ slice: ArraySlice<UInt8>) {
@@ -2493,6 +2553,8 @@ final class PaneSession: ChildProcessPortDelegate, Identifiable {
         // running is a no-op (the guard above requires `activePromptID !=
         // nil`, which the first interrupt already cleared).
         attentionSignal = attentionSignal.interrupted()
+        let form = slice.count == 1 ? "legacy" : "kitty"
+        Log.attention.debug("PaneSession: interrupt form \(form, privacy: .public) pane \(self.id.rawValue.uuidString, privacy: .public)")
         Log.attention.info("PaneSession: interrupt keystroke; turn no longer working for \(self.identity.folderPath, privacy: .public)")
     }
 

@@ -627,11 +627,17 @@ nonisolated struct PaneAttentionSignal: Equatable, Sendable {
     /// when `event` is a main-session `idle_prompt` that ends it for the
     /// release gate, `nil` otherwise. Pure; evaluated on the post-event
     /// signal.
-    ///
-    /// Test-first stub (I10): returns `nil`, so no `idle_prompt` ends a turn
-    /// yet. Step B2 implements the contract.
+    /// Requires a Claude `Notification` of type `idle_prompt` with no agent
+    /// id, a `session_id` equal to the pane's main session id (identity, never
+    /// folder), and an open main turn (`openMainTurnSetAt`) at least
+    /// `idlePromptEvidenceSkew` old at `now`. A negative elapsed never ends it.
     func idlePromptEndedTurnID(for event: HookEvent, kind: CLIKind, mainSessionID: UUID?, at now: Date) -> String? {
-        nil
+        guard kind == .claude, event.hookEventName == "Notification", event.notificationType == "idle_prompt",
+              (event.agentID ?? "").isEmpty,
+              let sessionID = event.sessionID, sessionID == mainSessionID,
+              let setAt = openMainTurnSetAt,
+              now.timeIntervalSince(setAt) >= Self.idlePromptEvidenceSkew else { return nil }
+        return unendedMainPromptID
     }
 
     /// The pending background prompts that currently block the release read:
