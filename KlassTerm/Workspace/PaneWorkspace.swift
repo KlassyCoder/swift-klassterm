@@ -443,7 +443,8 @@ final class PaneWorkspace {
 
     /// Delivery Input Safety, Amendment 1: the origin of the live
     /// `nudgePendingSince` stamp, written with every non-nil write of it.
-    /// STUB (A1-I1): declared, not yet written or read.
+    /// Not cleared with the stamp: it is read only while the stamp is live
+    /// in the session's generation.
     var nudgePendingOrigin: [PaneID: PeerNudgeOrigin] = [:]
 
     /// Amendment 1, section 3.2 step 3 / RG5: set when the CR continuation

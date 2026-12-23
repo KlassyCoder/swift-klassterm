@@ -90,12 +90,16 @@ nonisolated enum PeerReleaseGate {
 
     /// Delivery Input Safety, Amendment 1 (D3-A1): whether a main
     /// `.klasstermNudge` submit acknowledges draft keystrokes.
-    /// `pendingMarkInGeneration ? (pendingOrigin == .terminal) :
-    /// unsentMarkInGeneration`.
-    /// STUB (A1-I1): returns `true`, today's behaviour; a `Bool` has no
-    /// sentinel. Not yet called.
+    /// Only a nudge KlassTerm typed into the terminal was in the composer
+    /// with the human's keys. With a pending-nudge mark in this generation,
+    /// the mark's recorded origin decides: `.terminal` acknowledges, a
+    /// `.nativeQueue` or unrecorded origin does not (a native nudge never
+    /// touches the composer, and a live native mark outweighs an unsent
+    /// mark). With no pending mark, a raw unsent-nudge mark of this
+    /// generation acknowledges (the human's Return in the recovery path).
+    /// Both marks are read before the submit clears them.
     static func nudgeMayAcknowledge(unsentMarkInGeneration: Bool, pendingMarkInGeneration: Bool, pendingOrigin: PeerNudgeOrigin?) -> Bool {
-        true
+        pendingMarkInGeneration ? pendingOrigin == .terminal : unsentMarkInGeneration
     }
 
     /// Exhaustive over `PaneAttention` with NO `default:` - a new attention

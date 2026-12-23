@@ -59,8 +59,8 @@ nonisolated struct PeerPaneTurnState: Equatable, Sendable {
     let generation: Int
     var completedTurn: Bool
     var resumedCodexThreadID: UUID?
-    /// The draft-keystroke sequence this generation's submitted human or
-    /// nudge prompts have acknowledged (`PaneSession
+    /// The draft-keystroke sequence this generation's human prompts and
+    /// answers to terminal-typed nudges have acknowledged (`PaneSession
     /// .submitBoundaryDraftSequence` when the prompt was processed, never
     /// moved backwards). `nil` until one has.
     var acknowledgedDraftSequence: UInt64?
@@ -127,6 +127,7 @@ extension PaneWorkspace {
 
         session.sendProgrammatically(Array(PeerMessageText.releaseNudge.utf8)[...])
         self.nudgePendingSince[paneID] = PeerGenerationStamp(generation: session.generation, at: now)
+        self.nudgePendingOrigin[paneID] = .terminal
         schedulePendingReleaseReturn(paneID: paneID, session: session, origin: .human)
         return .released
     }
@@ -345,15 +346,27 @@ extension PaneWorkspace {
         let scheduledSubmit: Bool
         if case .scheduledPrompt = promptKind { scheduledSubmit = true } else { scheduledSubmit = false }
         if event.hookEventName == "UserPromptSubmit", promptKind == .human || promptKind == .klasstermNudge || scheduledSubmit {
-            // F5: a submitted human or nudge prompt is what lifts a
-            // possible draft. F7: the SAME submitted prompt also clears a
-            // pending nudge marker and an unsent one - a task-notification
-            // or unclassifiable prompt does neither. The acknowledgement
-            // covers draft keystrokes only up to the newest keyboard Return
-            // recorded now, so keys typed after that Return (this prompt's
-            // hook is processed later than its Return) stay a possible
-            // draft.
-            if !scheduledSubmit {
+            // F5: a submitted human prompt, or the answer to a nudge
+            // KlassTerm typed into the terminal, is what lifts a possible
+            // draft (Delivery Input Safety, Amendment 1). The nudge's
+            // evidence is read from both marks BEFORE the clears below, and
+            // raw (not through `isNudgeUnsent`, which a Codex recovery
+            // Return would already have erased). A Codex native-queue nudge
+            // never touches the composer, so it acknowledges nothing. F7:
+            // the SAME submitted prompt also clears a pending nudge marker
+            // and an unsent one - a task-notification or unclassifiable
+            // prompt does neither. The acknowledgement covers draft
+            // keystrokes only up to the newest keyboard Return recorded now,
+            // so keys typed after that Return (this prompt's hook is
+            // processed later than its Return) stay a possible draft.
+            let pendingInGeneration = self.nudgePendingSince[paneID]?.generation == generation
+            let unsentInGeneration = self.unsentNudgeSetAt[paneID]?.generation == generation
+            let acknowledges = promptKind == .human
+                || (promptKind == .klasstermNudge && PeerReleaseGate.nudgeMayAcknowledge(
+                    unsentMarkInGeneration: unsentInGeneration,
+                    pendingMarkInGeneration: pendingInGeneration,
+                    pendingOrigin: self.nudgePendingOrigin[paneID]))
+            if acknowledges {
                 resolvedState.acknowledgedDraftSequence = PeerReleaseGate.advancedAcknowledgement(
                     current: resolvedState.acknowledgedDraftSequence,
                     submitBoundary: session.submitBoundaryDraftSequence
@@ -571,7 +584,7 @@ extension PaneWorkspace {
 
     /// Amendment 2 (F5): the session's draft-keystroke sequence is past the
     /// later of this generation's spawn baseline and the sequence its
-    /// submitted human/nudge prompts have acknowledged - the human may have
+    /// human prompts and answers to terminal-typed nudges have acknowledged - the human may have
     /// typed something KlassTerm must never submit for them. Never typed
     /// (sequence 0) is never a draft.
     /// Amendment 3 (F5): decides entirely through `PeerReleaseGate
@@ -719,6 +732,7 @@ extension PaneWorkspace {
         case .claude:
             session.sendProgrammatically(Array(PeerMessageText.releaseNudge(for: scheduled.wakeReason).utf8)[...])
             self.nudgePendingSince[paneID] = PeerGenerationStamp(generation: session.generation, at: now)
+            self.nudgePendingOrigin[paneID] = .terminal
             schedulePendingReleaseReturn(paneID: paneID, session: session, origin: .autoDeliver, wakeReason: scheduled.wakeReason)
         case .codex:
             guard !codexPeerQueueIsQuitting, codexPeerQueueFlights[paneID] == nil,
@@ -917,6 +931,7 @@ extension PaneWorkspace {
         let stamp = PeerGenerationStamp(generation: request.generation, at: now)
         codexPeerQueueFlights[paneID]?.pendingStamp = stamp
         nudgePendingSince[paneID] = stamp
+        nudgePendingOrigin[paneID] = .nativeQueue
         let outcome = await codexPeerQueueRunner(request)
         finishCodexPeerQueue(paneID: paneID, flightID: flightID, outcome: outcome)
     }
