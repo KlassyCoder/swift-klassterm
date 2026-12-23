@@ -1598,8 +1598,12 @@ struct IdleReconcileDeliveryTests {
         _ = try h.queue(body + "2")
         _ = try h.queue(body + "3")
         try #require(h.waiting() == 3, "premise: three messages wait")
+        // The dropped wake's Task was cancelled before it ever ran; the held
+        // sleeper ignores cancellation, so that Task still registers its
+        // sleep late (during the yields below). Exclude it by timer id so
+        // only a sleep armed by the prompt itself is counted.
+        let droppedWakeID = try #require(h.live()?.id, "premise: the send armed a wake to drop")
         try h.dropLiveWake()
-        let sleepsBefore = h.sleeper.entries.count
 
         h.clock.now = h.clock.now.addingTimeInterval(5)
         h.hook("UserPromptSubmit", "q")
@@ -1608,7 +1612,7 @@ struct IdleReconcileDeliveryTests {
         try #require(h.waiting() >= 1, "premise: a message still waits after the prompt's own offer, so a schedule call would not be refused for emptiness")
         #expect(h.live() == nil, "a main UserPromptSubmit armed an auto-deliver schedule")
         for _ in 0..<10 { await Task.yield() }
-        #expect(h.sleeper.entries.count == sleepsBefore, "a main UserPromptSubmit started a held sleep")
+        #expect(h.sleeper.entries.filter { $0.request.timerID != droppedWakeID }.isEmpty, "a main UserPromptSubmit started a held sleep")
         #expect(h.workspace.withheldReturnResumes[h.bert.id] == nil, "a main UserPromptSubmit armed a resume")
     }
 
