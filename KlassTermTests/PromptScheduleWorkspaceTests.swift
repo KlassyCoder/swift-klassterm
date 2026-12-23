@@ -148,6 +148,12 @@ struct PromptScheduleWorkspaceTests {
         #expect(fixture.runner.requests.isEmpty)
         #expect(try fixture.base.bytes(fixture.session) == [0x61])
         try #require(fixture.workspace.messages.record(id)?.state == .queued)
+        // Delivery Input Safety rewrite: the human presses Return before the
+        // submit is processed, since a prompt acknowledges only keys up to
+        // the newest keyboard Return. The clock already sits at least 60 s
+        // past `typedAt`, so the Return (real time, milliseconds later)
+        // leaves the 10 s quiet period passed. Passes on base too.
+        fixture.session.sendFromKeyboard([0x0d])
         let submitted = try fixture.base.deliver("UserPromptSubmit", from: fixture.session, prompt: "I submit my draft", acceptedAt: fixture.clock.now)
         try #require(submitted.offered.isEmpty, "human submit must not offer the scheduled occurrence")
         try fixture.base.deliver("Stop", from: fixture.session, acceptedAt: fixture.clock.now)
@@ -162,10 +168,11 @@ struct PromptScheduleWorkspaceTests {
             _ = try #require(entered)
             fixture.runner.finish(.queued(hasWarnings: false)); await task.value
             #expect(fixture.runner.requests.count == 1)
-            #expect(try fixture.base.bytes(fixture.session) == [0x61])
+            #expect(try fixture.base.bytes(fixture.session) == [0x61, 0x0d])
         } else {
             fixture.workspace.performScheduledAutoDeliverForTesting(paneID: fixture.session.id)
-            #expect(try fixture.base.bytes(fixture.session) == [0x61] + Array(PromptScheduleDeliveryFixture.nudge(id).utf8))
+            let typed: [UInt8] = [0x61, 0x0d]
+            #expect(try fixture.base.bytes(fixture.session) == typed + Array(PromptScheduleDeliveryFixture.nudge(id).utf8))
         }
         #expect(fixture.workspace.messages.record(id)?.state == .queued)
         #expect(!fixture.workspace.messages.autoDeliverWhenIdle(paneID: fixture.session.id))
@@ -201,7 +208,8 @@ struct PromptScheduleWorkspaceTests {
         #expect(fixture.session.attention == .needsYou)
     }
 
-    /// R31 falsifier: stamp lastHumanPromptAt at scheduled submit time,
+    /// R31 falsifier: advance the draft acknowledgement sequence (which
+    /// replaced the deleted `lastHumanPromptAt` stamp) at scheduled submit time,
     /// erasing a later keystroke, or leave its owned pending marker uncleared.
     @Test(arguments: [CLIKind.claude, .codex])
     func r31ScheduledSubmitKeepsLaterDraftAndBlocksNextWake(cli: CLIKind) async throws {

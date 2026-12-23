@@ -2100,6 +2100,7 @@ final class PaneSession: ChildProcessPortDelegate, Identifiable {
             // never actually started produces no termination event to
             // classify, so these two must never lag behind each other.
             spawnedAt = Date()
+            draftSequenceAtSpawn = draftKeystrokeSequence
             // `plan.mode`, not `plan`: `CLILaunchPlan` became a struct at
             // the Codex slice and the two cases moved onto its nested
             // `Mode`. Still an exhaustive two-way branch over that enum,
@@ -2283,6 +2284,22 @@ final class PaneSession: ChildProcessPortDelegate, Identifiable {
     /// untouched.
     @ObservationIgnored private(set) var keystrokeCount: UInt64 = 0
 
+    /// How many draft keystrokes (`ComposerKeystroke.isDraft`) `sendFromKeyboard`
+    /// has seen. A clock-free counter, never touched by a programmatic write
+    /// or an emulator report. The peer-release draft check compares it with
+    /// the spawn baseline and the submit acknowledgement.
+    @ObservationIgnored private(set) var draftKeystrokeSequence: UInt64 = 0
+
+    /// `draftKeystrokeSequence` at the newest keyboard submit key (a lone
+    /// Return, legacy or kitty), for every CLI; `nil` until one has been
+    /// typed. A submitted prompt acknowledges draft keystrokes only up to
+    /// this value, so keys typed after the Return stay a possible draft.
+    @ObservationIgnored private(set) var submitBoundaryDraftSequence: UInt64?
+
+    /// `draftKeystrokeSequence` when the current spawn started (stamped
+    /// beside `spawnedAt`); `nil` before the first spawn.
+    @ObservationIgnored private(set) var draftSequenceAtSpawn: UInt64?
+
     /// A real keystroke (user input: `keyDown`, the kitty path, `insertText`
     /// and paste, alt-screen scroll-as-arrows - everything that reaches
     /// `AppleTerminalView.send(data:)`). Discharges `.keystroke`, then
@@ -2308,14 +2325,20 @@ final class PaneSession: ChildProcessPortDelegate, Identifiable {
         let now = Date()
         lastKeystrokeAt = now
         keystrokeCount &+= 1
+        let kind = ComposerKeystroke.classify(slice)
         if ComposerKeystroke.isDraft(slice, cli: cli) {
             draftKeystrokeAt = now
+            draftKeystrokeSequence &+= 1
         } else if cli == .claude {
             // Only a Claude pane exempts any key, so reaching here means a
             // lone Return or Shift-Tab. Kind only, never the bytes: this
             // shows which encodings Claude Code actually sends.
-            let kind = ComposerKeystroke.classify(slice)
             Log.attention.debug("PaneSession: non-draft keystroke kind \(String(describing: kind), privacy: .public) pane \(self.id.rawValue.uuidString, privacy: .public)")
+        }
+        // Increment first (above) so a Codex Return, which counts as a draft
+        // key, is inside its own boundary.
+        if kind == .submit {
+            submitBoundaryDraftSequence = draftKeystrokeSequence
         }
         port.send(data: slice)
     }

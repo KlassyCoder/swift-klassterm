@@ -166,8 +166,15 @@ struct Amendment2ReleaseGateTests {
         #expect(try fixture.bytes(fixture.bert) == [0x61])
     }
 
-    /// **Row RR6.** After typing, a submitted human prompt lifts the draft
-    /// block. Premise, same body: before the prompt, release was refused.
+    /// **Row RR6.** After typing, a human prompt submitted with Return lifts
+    /// the draft block. Premise, same body: before the prompt, release was
+    /// refused.
+    ///
+    /// Rewritten for Delivery Input Safety (row DN1's permit): the human
+    /// presses Return before the prompt is processed, because a submit
+    /// acknowledges only the keys up to the newest keyboard Return. Passes
+    /// on base (any processed submit lifts) and after the change (Claude:
+    /// `a` = 1, Return boundary 1, acknowledgement 1, 1 > 1 is false).
     ///
     /// Production edit that makes this fail: never lift `possibleDraft`.
     @Test func aSubmittedPromptLiftsThePossibleDraftBlock() async throws {
@@ -176,6 +183,7 @@ struct Amendment2ReleaseGateTests {
         fixture.bert.sendFromKeyboard([0x61])
         _ = try fixture.queue(from: fixture.alice, to: fixture.bert, body: "first")
         #expect(release(fixture, fixture.bert) == .blocked(.possibleDraft), "premise: blocked while the draft may be there")
+        fixture.bert.sendFromKeyboard([0x0d])
         try fixture.deliver("UserPromptSubmit", from: fixture.bert, prompt: "the human's own prompt")
         try fixture.deliver("Stop", from: fixture.bert)
         _ = try fixture.queue(from: fixture.alice, to: fixture.bert, body: "second")

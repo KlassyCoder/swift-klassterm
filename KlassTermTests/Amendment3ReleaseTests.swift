@@ -226,6 +226,12 @@ struct Amendment3ReleaseTests {
     /// that: a `Stop` under a foreign id C (never introduced) still does not
     /// count as a completed turn.
     ///
+    /// Rewritten for Delivery Input Safety: Dana presses Return after `a`,
+    /// before the prompt is processed, because a submit acknowledges only
+    /// the keys up to the newest keyboard Return. Passes on base and after
+    /// the change (Codex: `a` = 1, Return = 2 and boundary 2,
+    /// acknowledgement 2, 2 > 2 is false).
+    ///
     /// Production edit that makes this fail: rebuild the two-element
     /// `{knownSessionID, pendingClearSessionID}` set in
     /// `handlePeerReleaseSideEffects` instead of asking
@@ -249,6 +255,7 @@ struct Amendment3ReleaseTests {
         #expect(fixture.workspace.peerReleaseGate(paneID: dana.id) == .closed(.noCompletedTurn), "a foreign id's Stop is not main")
 
         dana.sendFromKeyboard([0x61])
+        dana.sendFromKeyboard([0x0d])
         try deliverCodex(fixture, "UserPromptSubmit", from: dana, sessionID: idB, prompt: "hello")
         try deliverCodex(fixture, "Stop", from: dana, sessionID: idB)
         try #require(dana.attention == .idle, "premise: Dana is idle")
@@ -293,73 +300,12 @@ struct Amendment3ReleaseTests {
     }
 
     // MARK: - Falsifier round 2: the possible-draft boundary
-
-    /// **Falsifier round 2, the possible-draft boundary.** A keystroke at
-    /// exactly the baseline instant, `max(spawnedAt, lastHumanPromptAt)`, is
-    /// not a draft; one 1 s later is. Either input can be the baseline, and
-    /// no keystroke is never a draft. Expected values are the plan's rule
-    /// (F5: "later than the later of"), not production's output.
-    ///
-    /// The gate cannot reach the exact instant: `spawnedAt`,
-    /// `lastKeystrokeAt` and `lastHumanPromptAt` are each stamped with a
-    /// private `Date()`, so equality is not constructible through
-    /// `peerReleaseGate`. Hence the pure seam, tied to the workspace by
-    /// `theWorkspaceDraftPredicateIsTheGateSeam` below.
-    ///
-    /// Production edit that makes this fail: `>` to `>=` in the
-    /// possible-draft comparison.
-    @Test func aKeystrokeAtTheBaselineInstantIsNotADraft() {
-        let t0 = PeerMessagingFixtures.t0
-        let spawned = t0.addingTimeInterval(-60)
-        #expect(!PeerReleaseGate.isPossibleDraft(lastKeystrokeAt: t0, spawnedAt: spawned, lastHumanPromptAt: t0))
-        #expect(PeerReleaseGate.isPossibleDraft(lastKeystrokeAt: t0.addingTimeInterval(1), spawnedAt: spawned, lastHumanPromptAt: t0))
-        #expect(!PeerReleaseGate.isPossibleDraft(lastKeystrokeAt: t0, spawnedAt: t0, lastHumanPromptAt: nil))
-        #expect(PeerReleaseGate.isPossibleDraft(lastKeystrokeAt: t0.addingTimeInterval(1), spawnedAt: t0, lastHumanPromptAt: nil))
-        #expect(!PeerReleaseGate.isPossibleDraft(lastKeystrokeAt: t0.addingTimeInterval(-1), spawnedAt: t0, lastHumanPromptAt: t0.addingTimeInterval(-30)), "the later of the two is the baseline")
-        #expect(!PeerReleaseGate.isPossibleDraft(lastKeystrokeAt: nil, spawnedAt: spawned, lastHumanPromptAt: nil))
-    }
-
-    /// **The tie for the boundary row above (rewritten for peer draft
-    /// stall, row R74, SP15).** The workspace's
-    /// `possibleDraft(paneID:session:)` decides through
-    /// `PeerReleaseGate.isPossibleDraft(` with the session's DRAFT clock as
-    /// the keystroke argument, has no comparison of its own, and never reads
-    /// `session.lastKeystrokeAt`. The combined spelling
-    /// `isPossibleDraft(lastKeystrokeAt: session.draftKeystrokeAt` is pinned,
-    /// so the argument label alone cannot satisfy it (the previous
-    /// `body.contains("lastKeystrokeAt")` was satisfied by the label).
-    /// Non-vacuity: the function is found, its body is non-empty, and the
-    /// pinned call is in it.
-    ///
-    /// Production edit that makes this fail: pass `session.lastKeystrokeAt`
-    /// again; keep a private `lastKeystroke > baseline` comparison in the
-    /// workspace.
-    @Test func theWorkspaceDraftPredicateIsTheGateSeam() throws {
-        let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-            .appendingPathComponent("KlassTerm/Workspace/PaneWorkspace+PeerRelease.swift")
-        let text = LaunchWiringSourceScanTests.strippingComments(try String(contentsOf: url, encoding: .utf8))
-        let start = try #require(text.range(of: "func possibleDraft("), "possibleDraft is declared")
-        let open = try #require(text[start.upperBound...].firstIndex(of: "{"), "possibleDraft has a body")
-        var depth = 0
-        var index = open
-        var close: String.Index?
-        while index < text.endIndex {
-            if text[index] == "{" { depth += 1 }
-            if text[index] == "}" {
-                depth -= 1
-                if depth == 0 {
-                    close = index
-                    break
-                }
-            }
-            index = text.index(after: index)
-        }
-        let end = try #require(close, "possibleDraft's body closes")
-        let body = text[open...end]
-        try #require(body.count > 2, "possibleDraft's body is not empty")
-        #expect(body.contains("PeerReleaseGate.isPossibleDraft(lastKeystrokeAt: session.draftKeystrokeAt"))
-        #expect(!body.contains("session.lastKeystrokeAt"))
-        #expect(!body.contains(" > "))
-        #expect(!body.contains(" >= "))
-    }
+    //
+    // Delivery Input Safety moved both tests that stood here to
+    // `DeliveryInputSafetyDraftTests`: `aKeystrokeAtTheBaselineInstantIsNotADraft`
+    // became row DN17 (the sequence predicate, against the new
+    // `isPossibleDraft(draftSequence:spawnSequence:acknowledgedSequence:)`)
+    // and `theWorkspaceDraftPredicateIsTheGateSeam` became row DN19 (the
+    // source scan, now pinning the sequence spelling). The time-based
+    // predicate they exercised is deleted by that change.
 }

@@ -229,10 +229,16 @@ struct CodexPeerAutoDeliverTests {
         fixture.workspace.setAutoDeliverPeerMessagesDefault(true)
         var expectedBytes: [UInt8] = []
         if block == "recentKeystroke" {
+            // Delivery Input Safety rewrite: Return before the submit, since a
+            // prompt acknowledges only keys up to the newest keyboard Return
+            // (Codex: `a` = 1, Return = 2 and boundary 2). Passes on base too.
             fixture.codex.sendFromKeyboard([0x61])
-            expectedBytes = [0x61]
+            fixture.codex.sendFromKeyboard([0x0d])
+            expectedBytes = [0x61, 0x0d]
             let typedAt = try #require(fixture.codex.lastKeystrokeAt)
-            try fixture.base.deliver("UserPromptSubmit", from: fixture.codex, prompt: P.nudgeLine)
+            // Amendment 1 (D3-A1): a human prompt, since a nudge prompt with
+            // no nudge mark live acknowledges nothing.
+            try fixture.base.deliver("UserPromptSubmit", from: fixture.codex, prompt: "the human's own prompt")
             try #require(fixture.workspace.peerReleaseGate(paneID: fixture.codex.id) == .open, "premise: submitted prompt cleared draft")
             try #require(Date().timeIntervalSince(typedAt) < 10, "premise: recent-input guard alone is closed")
         }

@@ -441,6 +441,12 @@ final class PaneWorkspace {
     /// read against a NEW generation's pane.
     var nudgePendingSince: [PaneID: PeerGenerationStamp] = [:]
 
+    /// Delivery Input Safety, Amendment 1: the origin of the live
+    /// `nudgePendingSince` stamp, written with every non-nil write of it.
+    /// Not cleared with the stamp: it is read only while the stamp is live
+    /// in the session's generation.
+    var nudgePendingOrigin: [PaneID: PeerNudgeOrigin] = [:]
+
     /// Amendment 1, section 3.2 step 3 / RG5: set when the CR continuation
     /// finds the gate closed and withholds the return. A timestamp, not a
     /// bare `Bool`, because the flag clears itself once

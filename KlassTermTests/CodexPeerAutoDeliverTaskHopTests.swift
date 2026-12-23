@@ -142,15 +142,25 @@ struct CodexPeerAutoDeliverTaskHopTests {
     /// F6/N6: fails if runCodexPeerQueue drops its quiet-period check.
     /// Real prompt submission clears possibleDraft and consumes the original
     /// row; a fresh send proves waiting work remains at the task entry.
+    ///
+    /// Rewritten for Delivery Input Safety: the human presses Return after
+    /// `a`, before the prompt is processed, because a submit acknowledges
+    /// only the keys up to the newest keyboard Return (Codex: `a` = 1,
+    /// Return = 2 and boundary 2, acknowledgement 2). `typedAt` is the
+    /// Return's stamp, the last keystroke the quiet period measures from.
+    /// Passes on base and after the change.
     @Test func recentInputAfterReservationRefusesRunnerWithOtherwiseOpenGate() async throws {
         try await matchingPermit()
         let fixture = try await F.make()
         defer { fixture.stop() }
         let (id, task) = try reserve(fixture)
         fixture.codex.sendFromKeyboard([0x61])
-        let typedAt = try #require(fixture.codex.lastKeystrokeAt)
         try #require(fixture.workspace.peerReleaseGate(paneID: fixture.codex.id) == .closed(.possibleDraft))
-        let answer = try fixture.base.deliver("UserPromptSubmit", from: fixture.codex, prompt: PeerReleaseFixture.nudgeLine)
+        fixture.codex.sendFromKeyboard([0x0d])
+        let typedAt = try #require(fixture.codex.lastKeystrokeAt)
+        // Amendment 1 (D3-A1): a human prompt, since a nudge prompt with no
+        // nudge mark live acknowledges nothing.
+        let answer = try fixture.base.deliver("UserPromptSubmit", from: fixture.codex, prompt: "the human's own prompt")
         try #require(answer.offered == [id])
         let fresh = try fixture.queue("waiting after the real submitted prompt")
         try #require(fresh != id)
@@ -159,15 +169,23 @@ struct CodexPeerAutoDeliverTaskHopTests {
         try #require(fixture.workspace.peerReleaseGate(paneID: fixture.codex.id) == .open, "premise: possible draft and attention gates are open")
         try #require(Date().timeIntervalSince(typedAt) < 10, "premise: only the recent-input quiet period is closed")
         try #require(!task.isCancelled)
-        try await expectRefused(fixture, task: task, expectedBytes: [0x61])
+        try await expectRefused(fixture, task: task, expectedBytes: [0x61, 0x0d])
         _ = try #require(fixture.scheduleID(), "input after reservation must keep the queued wake scheduled")
         fixture.workspace.attention.now = { typedAt.addingTimeInterval(10) }
         _ = try await fixture.dispatch()
-        #expect(try fixture.base.bytes(fixture.codex) == [0x61])
+        #expect(try fixture.base.bytes(fixture.codex) == [0x61, 0x0d])
     }
 
     /// Typing after reservation permits a native wake after the quiet period.
     /// A real unsubmitted draft must still block manual terminal delivery.
+    ///
+    /// Rewritten for Delivery Input Safety, `submitted: true` arm only: the
+    /// human presses Return after `a`, before the prompt is processed,
+    /// because a submit acknowledges only the keys up to the newest
+    /// keyboard Return (Codex: `a` = 1, Return = 2 and boundary 2,
+    /// acknowledgement 2). In that arm `typedAt` becomes the Return's stamp
+    /// and the expected bytes gain `0x0d`. Passes on base and after the
+    /// change.
     @Test(arguments: [false, true])
     func nativeWakeAfterReservationLeavesTerminalInputAlone(submitted: Bool) async throws {
         let fixture = try await F.make()
@@ -176,14 +194,20 @@ struct CodexPeerAutoDeliverTaskHopTests {
         let flightID = try #require(fixture.workspace.codexPeerQueueFlights[fixture.codex.id]?.id)
         let request = try #require(fixture.codex.codexPeerQueueRequest())
         fixture.codex.sendFromKeyboard([0x61])
-        let typedAt = try #require(fixture.codex.lastKeystrokeAt)
+        var typedAt = try #require(fixture.codex.lastKeystrokeAt)
         let spawnedAt = try #require(fixture.codex.spawnedAt)
         try #require(typedAt > spawnedAt, "premise: real input occurred after this generation's spawn")
         try #require(fixture.workspace.peerReleaseGate(paneID: fixture.codex.id) == .closed(.possibleDraft))
 
         var waitingID = id
+        var expectedBytes: [UInt8] = [0x61]
         if submitted {
-            let answer = try fixture.base.deliver("UserPromptSubmit", from: fixture.codex, prompt: PeerReleaseFixture.nudgeLine)
+            fixture.codex.sendFromKeyboard([0x0d])
+            typedAt = try #require(fixture.codex.lastKeystrokeAt)
+            expectedBytes = [0x61, 0x0d]
+            // Amendment 1 (D3-A1): a human prompt, since a nudge prompt with
+            // no nudge mark live acknowledges nothing.
+            let answer = try fixture.base.deliver("UserPromptSubmit", from: fixture.codex, prompt: "the human's own prompt")
             try #require(answer.offered == [id], "premise: real prompt submission consumed the original row")
             waitingID = try fixture.queue("waiting after the submitted draft")
             try #require(waitingID != id)
@@ -210,7 +234,7 @@ struct CodexPeerAutoDeliverTaskHopTests {
         await task.value
         #expect(fixture.recorder.requests == [request])
         #expect(!fixture.workspace.isCodexPeerQueueInFlightForTesting(paneID: fixture.codex.id))
-        #expect(try fixture.base.bytes(fixture.codex) == [0x61])
+        #expect(try fixture.base.bytes(fixture.codex) == expectedBytes)
         if !submitted {
             #expect(fixture.workspace.peerReleaseGate(paneID: fixture.codex.id) == .closed(.possibleDraft))
         }

@@ -949,19 +949,22 @@ final class MessageCenter {
     /// token+id-keyed lookup, never "building a response," so it is exempt
     /// from both the main-session gate (a subagent's own `PostToolUse`
     /// confirms the offer IT received, labelled `deliveredToSubagent`) and
-    /// the response-time budget below. (2) the main-session gate (SP-7):
-    /// anything else exits here, unchanged. (3) the response-time budget
-    /// (SP-6): a request built more than `deliveryResponseBudget` after
-    /// `acceptedAt` answers empty and offers nothing.
+    /// the response-time budget. (2) the main-session gate (SP-7):
+    /// anything else exits here, unchanged. Then the bookkeeping, for an
+    /// authenticated main request of ANY age: the overdue-queued sweep, the
+    /// scheduled-scope set or clear, the human hop reset and boundary
+    /// confirmation (steps (4) and (5) below). (3) the response-time budget
+    /// (SP-6), which gates content only: a request built more than
+    /// `deliveryResponseBudget` after `acceptedAt` answers no body and
+    /// offers nothing; every message stays queued.
     ///
-    /// **Deviation reported, not silently chosen**: the plan's SP-6
-    /// paragraph says a late request "answers 204 with no content, and
-    /// every message stays queued," and separately notes confirmation is
-    /// unpinned for this path. This implementation takes the conservative
-    /// reading: a late request does NOTHING beyond step (1) above - no
-    /// human-turn reset, no boundary confirmation, no offer - since a curl
-    /// that may already have timed out should never still cause a state
-    /// transition the caller cannot observe.
+    /// **Late requests still settle bookkeeping** (Delivery Input Safety,
+    /// P). A late `Stop`, `UserPromptSubmit` or `SessionStart` is a later,
+    /// independent signal that an earlier response was consumed, and its own
+    /// lateness says nothing about that earlier offer. Skipping the
+    /// bookkeeping left offers `offered` and the scheduled scope set, which
+    /// blocked the next scheduled occurrence. The late request itself
+    /// answers empty and offers nothing new.
     ///
     /// (4) a main-session `UserPromptSubmit` unconditionally resets the
     /// pane's hop chain (row G8) - Slice B has no "pending nudge" concept
@@ -1029,10 +1032,6 @@ final class MessageCenter {
             return DeliveryAnswer(body: nil, offered: [])
         }
 
-        guard now.timeIntervalSince(acceptedAt) <= PeerMessageLimits.deliveryResponseBudget else {
-            return DeliveryAnswer(body: nil, offered: [])
-        }
-
         expireOverdueQueued(for: pane.paneID, at: now)
 
         if event.hookEventName == "UserPromptSubmit" {
@@ -1057,6 +1056,12 @@ final class MessageCenter {
 
         if DeliveryResponder.confirmingEvents.contains(event.hookEventName) {
             confirmBoundaryOffers(token: token, paneID: pane.paneID, at: now)
+        }
+
+        // Content is budgeted; bookkeeping above is not. A request older than
+        // the budget answers no body and offers nothing.
+        guard now.timeIntervalSince(acceptedAt) <= PeerMessageLimits.deliveryResponseBudget else {
+            return DeliveryAnswer(body: nil, offered: [])
         }
 
         if event.hookEventName == "SessionStart" {

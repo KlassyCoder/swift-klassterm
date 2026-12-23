@@ -52,7 +52,7 @@ struct PromptScheduleRecoveryFixture {
 
     func hook(_ name: String, token owner: SpawnToken? = nil, tool: String? = nil,
               subagent: Bool = false, scheduled: Bool = false, at date: Date? = nil,
-              clock: (() -> Date)? = nil) throws -> DeliveryAnswer {
+              clock: (() -> Date)? = nil, acceptedAt: Date? = nil) throws -> DeliveryAnswer {
         let instant = date ?? Self.now
         let owner = owner ?? token
         let event = HookEvent(hookEventName: name, agentID: subagent ? "recovery-child" : nil,
@@ -61,7 +61,7 @@ struct PromptScheduleRecoveryFixture {
         let raw = try JSONEncoder().encode(["prompt": scheduled
             ? PromptScheduleDeliveryFixture.nudge(message.id) : "human prompt"])
         return world.center.deliveryResponse(event: event, token: owner, pane: target,
-            acceptedAt: instant, at: instant,
+            acceptedAt: acceptedAt ?? instant, at: instant,
             promptKind: DeliveryPromptClassifier.kind(ofUserPromptSubmitBody: raw), clock: clock ?? { instant })
     }
 
