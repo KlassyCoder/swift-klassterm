@@ -551,23 +551,28 @@ extension PaneWorkspace {
         Log.attention.notice("peer release: withheld return resumed: pane=\(paneUUID, privacy: .public)")
     }
 
-    /// The automatic-origin authority for a resume. The nudge is already in
-    /// the composer, written under an authorized wake, so the resume only
-    /// asks whether the human has since revoked it. `wakeIsAuthorized` needs
-    /// a still-`queued` message, but a task-notification turn's own
-    /// `UserPromptSubmit` answer offers that message and its `Stop` confirms
-    /// it `delivered` before the resume runs. So for a peer wake the toggle
-    /// must still be on and a recent peer message for the pane must still
-    /// exist in a live or delivered state. A dismissed or expired message,
-    /// or the toggle off, refuses.
+    /// The automatic-origin authority for a resume (Amendment 1, D5'). The
+    /// nudge is already in the composer under an authorized wake, so the
+    /// resume asks only whether it is still wanted. Either `wakeIsAuthorized`
+    /// passes (a still-queued valid message), or, for a peer wake with the
+    /// toggle on, some valid peer message to this pane created within
+    /// `queuedExpiry` is `.offered`, `.delivered` or `.deliveredToSubagent`
+    /// with `offeredAt ?? terminalAt` at or after the nudge write this record
+    /// withheld. Anchoring at the write (not the withhold) keeps a message the
+    /// task-notification turn offered inside the 150 ms gap. A message
+    /// consumed before the write, another pane's message, a dismissed one, or
+    /// the toggle off all refuse. The cost is a redundant model turn when the
+    /// task-notification turn already delivered the message; that is
+    /// preferred to an unsent nudge, which stops all auto-delivery to the pane.
     private func withheldResumeIsAuthorized(_ record: PeerWithheldReturn, paneID: PaneID, at now: Date) -> Bool {
         if messages.wakeIsAuthorized(record.wakeReason, paneID: paneID, at: now) { return true }
         guard case .peerMessages = record.wakeReason, messages.autoDeliverMayNudge(paneID: paneID) else { return false }
         return messages.records.values.contains {
-            guard $0.origin == .peer, $0.recipientPaneID == paneID,
-                  now.timeIntervalSince($0.createdAt) <= PeerMessageLimits.queuedExpiry else { return false }
+            guard $0.origin == .peer, $0.hasValidSource, $0.recipientPaneID == paneID,
+                  now.timeIntervalSince($0.createdAt) <= PeerMessageLimits.queuedExpiry,
+                  let consumedAt = $0.offeredAt ?? $0.terminalAt, consumedAt >= record.nudgeWrittenAt else { return false }
             switch $0.state {
-            case .queued, .offered, .delivered, .deliveredToSubagent: return true
+            case .offered, .delivered, .deliveredToSubagent: return true
             default: return false
             }
         }
