@@ -114,7 +114,7 @@ struct DormantPaneView: View {
         case .claude, .codex, .shell:
             return "Session \(sessionID.uuidString) could not be resumed (\(exitReason))."
         case .hermes:
-            return "Hermes could not resume the session titled \u{201C}\(HermesSessionHandle.title(for: sessionID))\u{201D} (\(exitReason)). If that session still exists under another title, renaming it back to this title in Hermes reconnects this pane. Start fresh session creates a new Hermes session for this pane."
+            return "Hermes could not resume the session titled \u{201C}\(HermesSessionHandle.title(for: sessionID))\u{201D} (\(exitReason)). If that session still exists under another title, renaming it back to this title in Hermes can reconnect this pane. Start fresh session creates a new Hermes session for this pane."
         }
     }
 
