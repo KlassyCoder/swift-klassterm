@@ -503,6 +503,9 @@ final class EnvironmentRegistry {
     func affectedRunningPaneCount(scope projectID: UUID?, livePanes: [PaneSession]) -> Int {
         livePanes.filter { session in
             guard session.state == .running else { return false }
+            // Hermes Agent Support (D11): a CLI that receives no KlassTerm
+            // environment is never affected by an edit.
+            guard session.cli.receivesKlassTermEnvironment else { return false }
             guard let projectID else { return true }
             return session.projectID == projectID
         }.count
@@ -524,6 +527,7 @@ final class EnvironmentRegistry {
         let overridingProjects = Set(variables.filter { $0.projectId != nil && $0.name == variableName }.compactMap(\.projectId))
         return livePanes.filter { session in
             guard session.state == .running else { return false }
+            guard session.cli.receivesKlassTermEnvironment else { return false }
             if let sessionProject = session.projectID, overridingProjects.contains(sessionProject) { return false }
             return true
         }.count

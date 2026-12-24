@@ -67,14 +67,19 @@ struct WorkstreamHeaderRowView: View {
     let onMoveToNewWindow: () -> Bool
     /// Workstream Close slice C (Amendment 1 section 6): wired by
     /// `WorkstreamRailView` to `closeWorkstream(section.id, inWindow:
-    /// windowID, stoppingActivePanes:)`. Called with `false` from the menu
-    /// item, and with `true` only from the confirmation dialog.
-    let onCloseWorkstream: (_ stoppingActivePanes: Bool) -> WorkstreamCloseOutcome
+    /// windowID, stoppingActivePanes:hermesDisconnectWarned:)`. Called with
+    /// `(false, false)` from the menu item, and with `true` only from the
+    /// confirmation dialog, whose second argument says whether the dialog
+    /// showed the Hermes sentence (Amendment 2, D8).
+    let onCloseWorkstream: (_ stoppingActivePanes: Bool, _ hermesDisconnectWarned: Bool) -> WorkstreamCloseOutcome
     /// Hermes Agent Support (SP-H10): whether stopping this workstream's
     /// running panes would disconnect a running Hermes pane. Asked at the
     /// Close click, beside the active pane names.
     var onWorkstreamCloseStopsHermesPane: () -> Bool = { false }
-    let onDeleteWorkstream: () -> Void
+    /// Wired to `deleteWorkstream(id:hermesDisconnectWarned:)`; the
+    /// argument says whether the dialog showed the Hermes sentence
+    /// (Amendment 2, D8).
+    let onDeleteWorkstream: (_ hermesDisconnectWarned: Bool) -> WorkstreamDeleteOutcome
     let onResumeWorkstream: () -> Void
     /// Inter-Session Messaging, Slice C: this workstream's message log,
     /// snapshotted by `WorkstreamRailView` at render time. Defaulted so
@@ -101,6 +106,10 @@ struct WorkstreamHeaderRowView: View {
     @State private var pendingCloseActivePaneNames: [String] = []
     /// Recorded at the same click as `pendingCloseActivePaneNames`.
     @State private var pendingCloseIncludesHermesPane = false
+    /// Recorded when Delete is chosen (or when the confirm is re-asked), so
+    /// the delete dialog's message and its confirm agree on whether the
+    /// Hermes sentence was shown.
+    @State private var pendingDeleteIncludesHermesPane = false
 
     var body: some View {
         // Sidebar Polish (2026-10-14): `.top`, so the chevron sits level
@@ -243,7 +252,12 @@ struct WorkstreamHeaderRowView: View {
                 titleVisibility: .visible
             ) {
                 Button(Self.closeConfirmationButtonTitle(count: pendingCloseActivePaneNames.count), role: .destructive) {
-                    _ = onCloseWorkstream(true)
+                    // A confirm can be answered `.needsConfirmation` once
+                    // more (a Hermes pane started after the dialog was
+                    // built); it is re-presented on the next main-actor
+                    // turn, since SwiftUI resets `isPresented` after this
+                    // action returns.
+                    presentCloseOutcome(onCloseWorkstream(true, pendingCloseIncludesHermesPane), deferPresentation: true)
                 }
                 Button("Cancel", role: .cancel) {}
             } message: {
@@ -269,10 +283,19 @@ struct WorkstreamHeaderRowView: View {
             isPresented: $isConfirmingDelete,
             titleVisibility: .visible
         ) {
-            Button("Delete Workstream and \(paneCount) Pane\(paneCount == 1 ? "" : "s")", role: .destructive, action: onDeleteWorkstream)
+            Button("Delete Workstream and \(paneCount) Pane\(paneCount == 1 ? "" : "s")", role: .destructive) {
+                // `.needsHermesConfirmation`: a running Hermes pane appeared
+                // after the dialog was built and nothing was deleted; ask
+                // again with the Hermes sentence, on the next main-actor
+                // turn (see the Close dialog's confirm).
+                if onDeleteWorkstream(pendingDeleteIncludesHermesPane) == .needsHermesConfirmation {
+                    pendingDeleteIncludesHermesPane = true
+                    Task { @MainActor in isConfirmingDelete = true }
+                }
+            }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text(deleteConfirmationMessage)
+            Text(Self.deleteConfirmationMessage(paneCount: paneCount, worktreeCount: worktreeCount, mcpServerCount: mcpServerCount, includesHermesPane: pendingDeleteIncludesHermesPane))
         }
     }
 
@@ -335,21 +358,33 @@ struct WorkstreamHeaderRowView: View {
             }
         case .close:
             Button(action.title) {
-                switch onCloseWorkstream(false) {
-                case .closed:
-                    break
-                case .needsConfirmation(let activePaneNames):
-                    pendingCloseActivePaneNames = activePaneNames
-                    pendingCloseIncludesHermesPane = onWorkstreamCloseStopsHermesPane()
-                    isConfirmingClose = true
-                case .refusedNotHostedHere:
-                    break
-                }
+                presentCloseOutcome(onCloseWorkstream(false, false), deferPresentation: false)
             }
         case .delete:
             Button(action.title, role: .destructive) {
+                pendingDeleteIncludesHermesPane = onWorkstreamCloseStopsHermesPane()
                 isConfirmingDelete = true
             }
+        }
+    }
+
+    /// Handles a Close outcome from either the menu item or the dialog's
+    /// confirm: a confirmation request records the names and the Hermes
+    /// flag as they are NOW, then presents the dialog.
+    private func presentCloseOutcome(_ outcome: WorkstreamCloseOutcome, deferPresentation: Bool) {
+        switch outcome {
+        case .closed:
+            break
+        case .needsConfirmation(let activePaneNames):
+            pendingCloseActivePaneNames = activePaneNames
+            pendingCloseIncludesHermesPane = onWorkstreamCloseStopsHermesPane()
+            if deferPresentation {
+                Task { @MainActor in isConfirmingClose = true }
+            } else {
+                isConfirmingClose = true
+            }
+        case .refusedNotHostedHere:
+            break
         }
     }
 
@@ -368,26 +403,26 @@ struct WorkstreamHeaderRowView: View {
     /// left behind and where to find them, only when there are any -
     /// leaves the message unchanged for every ordinary (no-worktree)
     /// workstream.
-    private var deleteConfirmationMessage: String {
+    ///
+    /// Hermes Agent Support Amendment 2 (D10, step 11): when the delete
+    /// closes a running Hermes pane the worktree sentence drops
+    /// "unmodified" (a Hermes turn may still change the files) and a final
+    /// sentence says the turn keeps running in Hermes.
+    static func deleteConfirmationMessage(paneCount: Int, worktreeCount: Int, mcpServerCount: Int, includesHermesPane: Bool = false) -> String {
         var message = "This closes \(paneCount) pane\(paneCount == 1 ? "" : "s") in this workstream. This cannot be undone."
         if worktreeCount > 0 {
             let plural = worktreeCount == 1 ? "" : "s"
-            message += " \(worktreeCount) worktree\(plural) will be left behind, unmodified, and remain reachable from Manage Worktrees."
+            let left = includesHermesPane ? "left behind" : "left behind, unmodified,"
+            message += " \(worktreeCount) worktree\(plural) will be \(left) and remain reachable from Manage Worktrees."
         }
         if mcpServerCount > 0 {
             let plural = mcpServerCount == 1 ? "" : "s"
             message += " \(mcpServerCount) MCP server\(plural) scoped to this workstream will be deleted."
         }
+        if includesHermesPane {
+            message += " A Hermes Agent pane is only disconnected; a turn it started keeps running in Hermes."
+        }
         return message
-    }
-
-    /// Hermes Agent Support Amendment 2 (D10, step 11): the Delete
-    /// Workstream message as a pure function, adding the Hermes sentence
-    /// (and dropping "unmodified") when the delete stops a running Hermes
-    /// pane. TEST-FIRST STUB (batch B6): returns a sentinel; the header
-    /// still renders the private property above until I5.
-    static func deleteConfirmationMessage(paneCount: Int, worktreeCount: Int, mcpServerCount: Int, includesHermesPane: Bool = false) -> String {
-        "STUB"
     }
 
     private func commitRename() {
