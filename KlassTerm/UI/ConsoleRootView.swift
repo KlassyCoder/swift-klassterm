@@ -304,6 +304,7 @@ struct ConsoleRootView: View {
                     }
                     case .apiChat(let session):
                         APIChatPaneView(session: session, providers: providers)
+                            .id(session.id)
                     case .unavailable(_, let reason):
                         EmptyPaneView { }
                             .overlay(Text("Pane unavailable: \(reason)"))

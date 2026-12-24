@@ -1,4 +1,5 @@
 import Foundation
+import GRDB
 import Testing
 @testable import KlassTerm
 
@@ -290,6 +291,70 @@ struct APIChatStoreTests {
         #expect(foreignKeys.stdout.isEmpty)
     }
 
+    /// Review finding 8 (Codex 5; pre-existing). `apiChatPane.providerId` is
+    /// a TEXT foreign key to `aiProvider.id`, which provider records write
+    /// as a lowercase UUID string. `updateSelection` must store a non-nil
+    /// provider id in that same representation, so changing a chat's
+    /// provider in Conversation Settings satisfies the foreign key and reads
+    /// back. Provenance: the expected stored value is
+    /// `provider.id.uuidString.lowercased()` read with raw SQL (`typeof` and
+    /// value), independent of the record decoder; the provider row is
+    /// inserted through `GRDBAIProviderStore` and the raw read of its id is a
+    /// premise. Production edit that makes this fail: bind the bare `UUID`
+    /// (GRDB stores a 16-byte blob, which fails the foreign key) (current
+    /// code), bind `uuidString` without lowercasing, or drop the `WHERE`
+    /// clause of the update (the second chat pane's row would change; the
+    /// raw reads are scoped by paneId). Selecting no provider afterwards is
+    /// the paired positive.
+    @Test func selectionUpdateWithAProviderStoresItsLowercaseIDAndRoundTrips() async throws {
+        let fixture = try Self.databaseFixture()
+        let providerStore = GRDBAIProviderStore(queue: fixture.database.queue)
+        let chatStore = GRDBAPIChatStore(queue: fixture.database.queue)
+        let provider = AIProviderRecord(name: "Selected", kind: .openAICompatible, baseURL: AIProviderPreset.openAIBaseURL, defaultModel: "m")
+        try providerStore.insert(provider)
+        let storedProviderID = try await fixture.database.queue.read {
+            try String.fetchOne($0, sql: "SELECT typeof(id) || '|' || id FROM aiProvider")
+        }
+        try #require(storedProviderID == "text|\(provider.id.uuidString.lowercased())", "premise: provider ids are stored as lowercase text")
+        let pair = try Self.insertChatPane(fixture)
+        let other = try Self.insertChatPane(fixture, ordinal: 1, model: "other-model")
+        try #require(try chatStore.loadPane(id: pair.pane.id)?.providerId == nil, "premise: the chat starts with no provider")
+        try #require(try chatStore.loadPane(id: other.pane.id)?.model == "other-model", "premise: a second chat pane exists with its own model")
+        let selectedID = pair.pane.id.rawValue.uuidString.lowercased()
+        let otherID = other.pane.id.rawValue.uuidString.lowercased()
+        try #require(selectedID != otherID, "premise: the two panes have distinct ids")
+
+        var thrown: (any Error)?
+        do {
+            try chatStore.updateSelection(paneID: pair.pane.id, providerID: provider.id, model: "model-after", systemPrompt: "prompt after")
+        } catch {
+            thrown = error
+        }
+        #expect(thrown == nil, "updateSelection with an existing provider threw: \(String(describing: thrown))")
+
+        let stored = try await fixture.database.queue.read {
+            try String.fetchOne($0, sql: "SELECT typeof(providerId) || '|' || ifnull(providerId, 'NULL') || '|' || model FROM apiChatPane WHERE paneId = ?", arguments: [selectedID])
+        }
+        let otherStored = try await fixture.database.queue.read {
+            try String.fetchOne($0, sql: "SELECT typeof(providerId) || '|' || ifnull(providerId, 'NULL') || '|' || model FROM apiChatPane WHERE paneId = ?", arguments: [otherID])
+        }
+        #expect(otherStored == "null|NULL|other-model", "the other chat pane's selection is unchanged")
+        #expect(stored == "text|\(provider.id.uuidString.lowercased())|model-after", "the provider id is stored in the foreign key's representation")
+        let loaded = try #require(try chatStore.loadPane(id: pair.pane.id), "the chat pane still loads")
+        #expect(loaded.providerId == provider.id)
+        #expect(loaded.model == "model-after")
+        #expect(loaded.systemPrompt == "prompt after")
+        let otherLoaded = try #require(try chatStore.loadPane(id: other.pane.id), "the other chat pane still loads")
+        #expect(otherLoaded.providerId == nil && otherLoaded.model == "other-model" && otherLoaded.systemPrompt == nil)
+        let foreignKeys = try await SQLite3CLI.run(fixture.dbURL.path, "PRAGMA foreign_key_check;")
+        #expect(foreignKeys.status == 0)
+        #expect(foreignKeys.stdout.isEmpty, "no foreign-key violations")
+
+        try chatStore.updateSelection(paneID: pair.pane.id, providerID: nil, model: "model-none", systemPrompt: nil)
+        #expect(try chatStore.loadPane(id: pair.pane.id)?.providerId == nil, "permit: clearing the provider still works")
+        #expect(try chatStore.loadPane(id: other.pane.id)?.model == "other-model", "clearing one pane's provider leaves the other alone")
+    }
+
     private struct DatabaseFixture {
         let dbURL: URL
         let database: KlassTermDatabase
@@ -307,13 +372,17 @@ struct APIChatStoreTests {
         return DatabaseFixture(dbURL: dbURL, database: database, workstreamStore: workstreamStore, workstream: workstream)
     }
 
-    private static func pane(workstreamID: WorkstreamID) -> PaneRecord {
-        PaneRecord(workstreamId: workstreamID, projectId: nil, folderPath: "/private/project-folder", displayName: "Chat", cli: .claude, ordinal: 0)
+    private static func pane(workstreamID: WorkstreamID, ordinal: Int = 0) -> PaneRecord {
+        PaneRecord(workstreamId: workstreamID, projectId: nil, folderPath: "/private/project-folder", displayName: "Chat", cli: .claude, ordinal: ordinal)
     }
 
-    private static func insertChatPane(_ fixture: DatabaseFixture) throws -> (pane: PaneRecord, chat: APIChatPaneRecord) {
-        let pane = pane(workstreamID: fixture.workstream.id)
-        let chat = APIChatPaneRecord(paneId: pane.id, providerId: nil, model: "model")
+    private static func insertChatPane(
+        _ fixture: DatabaseFixture,
+        ordinal: Int = 0,
+        model: String = "model"
+    ) throws -> (pane: PaneRecord, chat: APIChatPaneRecord) {
+        let pane = pane(workstreamID: fixture.workstream.id, ordinal: ordinal)
+        let chat = APIChatPaneRecord(paneId: pane.id, providerId: nil, model: model)
         do {
             try fixture.workstreamStore.insertAPIChatPane(pane: pane, chat: chat)
         } catch APIChatStoreError.stubNotImplemented {

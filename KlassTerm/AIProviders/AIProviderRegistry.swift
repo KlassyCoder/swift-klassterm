@@ -40,6 +40,7 @@ final class AIProviderRegistry {
             isReadOnly = true
             loadFailure = "Could not read AI providers: \(error)"
         }
+        reloadConversationApprovals()
     }
 
     func add(_ draft: AIProviderDraft) -> AIProviderMutationOutcome {
@@ -115,6 +116,89 @@ final class AIProviderRegistry {
             return .saved(provider)
         } catch { return .saveFailed("could not delete provider") }
     }
+
+    // MARK: - Conversation approvals
+
+    /// The approvals as last loaded, for the settings UI only. Send
+    /// decisions never read this map (Amendment 1, 3.4).
+    private(set) var conversationApprovals: [UUID: AIProviderConversationApproval] = [:]
+    private(set) var conversationApprovalLoadFailure: String?
+
+    var canStoreConversationApprovals: Bool {
+        !isReadOnly && conversationApprovalLoadFailure == nil
+    }
+
+    func conversationApproval(for providerID: UUID) -> AIProviderConversationApproval? {
+        conversationApprovals[providerID]
+    }
+
+    /// Reads the store on every call, never the map, so a revoke or void by
+    /// any writer takes effect at once. A failed read fails closed and
+    /// leaves providers and the read-only flag alone. A failure also empties
+    /// the settings map and records the unknown state; the first success after
+    /// one refreshes the map and ends that state.
+    func hasConversationApproval(providerID: UUID, kind: AIProviderKind, origin: APIChatOrigin) -> Bool {
+        do {
+            let rows = try store.loadConversationApprovals()
+            if conversationApprovalLoadFailure != nil { applyConversationApprovals(rows) }
+            return rows.contains {
+                $0.providerId == providerID && $0.kind == kind && $0.origin == origin
+            }
+        } catch {
+            conversationApprovals = [:]
+            conversationApprovalLoadFailure = Self.unknownApprovalStateMessage
+            return false
+        }
+    }
+
+    /// `true` when the write succeeded, whatever the reload that follows finds.
+    func approveConversationDestination(providerID: UUID, kind: AIProviderKind, origin: APIChatOrigin) -> Bool {
+        guard !isReadOnly else { return false }
+        do {
+            try store.saveConversationApproval(
+                AIProviderConversationApproval(providerId: providerID, kind: kind, origin: origin)
+            )
+        } catch { return false }
+        reloadConversationApprovals()
+        return true
+    }
+
+    /// `true` when the delete succeeded, whatever the reload that follows finds.
+    func revokeConversationApproval(providerID: UUID) -> Bool {
+        guard !isReadOnly else { return false }
+        do { try store.deleteConversationApproval(providerID: providerID) } catch { return false }
+        reloadConversationApprovals()
+        return true
+    }
+
+    /// Reloads only the approvals. A failure empties the map and records the
+    /// failure instead of keeping a stale map.
+    func reloadConversationApprovals() {
+        do {
+            applyConversationApprovals(try store.loadConversationApprovals())
+        } catch {
+            conversationApprovals = [:]
+            conversationApprovalLoadFailure = Self.unknownApprovalStateMessage
+        }
+    }
+
+    /// Keeps the rows whose provider is listed and whose kind and origin
+    /// match that provider's current binding, the same test a send applies,
+    /// so Settings never shows an approval a send would reject.
+    private func applyConversationApprovals(_ rows: [AIProviderConversationApproval]) {
+        let bindings = Dictionary(providers.map { provider in
+            (provider.id, AIProviderConversationBinding.make(kind: provider.kind, baseURL: provider.baseURL))
+        }, uniquingKeysWith: { _, last in last })
+        let current = rows.filter { row in
+            guard let binding = bindings[row.providerId] ?? nil else { return false }
+            return binding.kind == row.kind && binding.origin == row.origin
+        }
+        conversationApprovals = Dictionary(current.map { ($0.providerId, $0) }, uniquingKeysWith: { _, last in last })
+        conversationApprovalLoadFailure = nil
+    }
+
+    private static let unknownApprovalStateMessage =
+        "Could not read conversation approvals, so their state is unknown. Reopen Settings to retry."
 
     func credential(for id: UUID) -> Result<String?, SecureValueError> {
         guard let provider = providers.first(where: { $0.id == id }) else { return .failure(.notFound) }

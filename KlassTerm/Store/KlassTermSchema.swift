@@ -780,6 +780,27 @@ nonisolated enum KlassTermSchema {
                 """)
         }
 
+        // A standing "Always Allow for This Provider" approval for sending a
+        // conversation to a custom origin, one row per provider. It lives in
+        // its own table because the provider row is rewritten whole from
+        // in-memory copies, which would revive a revoked approval. `kind` has
+        // no CHECK so an unknown value degrades on read instead of failing the
+        // load. Deleting the provider deletes its approval.
+        migrator.registerMigration("v22_ai_provider_conversation_approval") { db in
+            try db.execute(sql: """
+                CREATE TABLE aiProviderConversationApproval (
+                  providerId TEXT PRIMARY KEY NOT NULL
+                    REFERENCES aiProvider(id) ON DELETE CASCADE,
+                  kind TEXT NOT NULL,
+                  scheme TEXT NOT NULL CHECK (scheme IN ('http', 'https')),
+                  host TEXT NOT NULL CHECK (length(host) > 0),
+                  effectivePort INTEGER NOT NULL
+                    CHECK (typeof(effectivePort) = 'integer' AND effectivePort BETWEEN 1 AND 65535),
+                  approvedAt TEXT NOT NULL
+                );
+                """)
+        }
+
         return migrator
     }
 

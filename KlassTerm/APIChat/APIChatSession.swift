@@ -32,6 +32,14 @@ nonisolated enum APIChatSessionState: Equatable, Sendable {
 @MainActor
 @Observable
 final class APIChatSession: Identifiable {
+    /// The approval a send or retry runs under without a prompt, rechecked
+    /// after preparation.
+    private struct StandingApproval {
+        let providerID: UUID
+        let kind: AIProviderKind
+        let origin: APIChatOrigin
+    }
+
     private enum PendingDestinationAction {
         case send(text: String, providerID: UUID, kind: AIProviderKind, origin: APIChatOrigin)
         case retry(turnID: UUID, providerID: UUID, kind: AIProviderKind, origin: APIChatOrigin)
@@ -63,6 +71,10 @@ final class APIChatSession: Identifiable {
     private(set) var pendingDestinationConsent: APIChatDestinationConsent?
     private(set) var pendingSystemPromptChangeID: UUID?
     private(set) var hasUnseenReply = false
+    var composer = APIChatComposerState()
+    /// Set when an "Always Allow" send started but its approval could not be
+    /// saved. A send or retry that starts, or a change of provider, clears it.
+    private(set) var destinationApprovalNotice: String?
 
     @ObservationIgnored private let providers: AIProviderRegistry
     @ObservationIgnored private let store: any APIChatStore
@@ -110,6 +122,11 @@ final class APIChatSession: Identifiable {
         case .officialOpenAI, .officialAnthropic:
             return await send(text: text, authorizedDestination: configuration.destination) ? .started : .refused
         case .custom(let origin, _):
+            let provider = configuration.provider
+            if providers.hasConversationApproval(providerID: provider.id, kind: provider.kind, origin: origin) {
+                let standing = StandingApproval(providerID: provider.id, kind: provider.kind, origin: origin)
+                return await send(text: text, authorizedDestination: configuration.destination, standing: standing) ? .started : .refused
+            }
             return offerConsent(
                 .send(text: text, providerID: configuration.provider.id, kind: configuration.provider.kind, origin: origin)
             )
@@ -126,19 +143,28 @@ final class APIChatSession: Identifiable {
         case .officialOpenAI, .officialAnthropic:
             return await retry(turnID: turnID, authorizedDestination: configuration.destination) ? .started : .refused
         case .custom(let origin, _):
+            let provider = configuration.provider
+            if providers.hasConversationApproval(providerID: provider.id, kind: provider.kind, origin: origin) {
+                let standing = StandingApproval(providerID: provider.id, kind: provider.kind, origin: origin)
+                return await retry(turnID: turnID, authorizedDestination: configuration.destination, standing: standing) ? .started : .refused
+            }
             return offerConsent(
                 .retry(turnID: turnID, providerID: configuration.provider.id, kind: configuration.provider.kind, origin: origin)
             )
         }
     }
 
+    /// With `rememberForProvider`, the approval is written only after the send
+    /// or retry has started, at the live origin; a refusal writes nothing. A
+    /// failed write leaves the send in place and sets
+    /// `destinationApprovalNotice`.
     @discardableResult
-    func confirmDestinationConsent(id: UUID) async -> APIChatActionResult {
+    func confirmDestinationConsent(id: UUID, rememberForProvider: Bool = false) async -> APIChatActionResult {
         guard let consent = pendingDestinationConsent, consent.id == id,
               consent.payloadClass == .conversationHistoryAndConfiguredCredential,
               let action = pendingDestinationAction
         else { return .refused }
-        pendingDestinationConsent = nil
+        setPendingDestinationConsent(nil)
         pendingDestinationAction = nil
         guard let configuration = destinationConfiguration(),
               configuration.provider.id == action.providerID,
@@ -147,20 +173,78 @@ final class APIChatSession: Identifiable {
               origin == action.origin,
               origin == consent.origin
         else { return .refused }
+        let started: Bool
         switch action {
-        case .send(let text, _, _, _): return await send(text: text, authorizedDestination: configuration.destination) ? .started : .refused
-        case .retry(let turnID, _, _, _): return await retry(turnID: turnID, authorizedDestination: configuration.destination) ? .started : .refused
+        case .send(let text, _, _, _): started = await send(text: text, authorizedDestination: configuration.destination)
+        case .retry(let turnID, _, _, _): started = await retry(turnID: turnID, authorizedDestination: configuration.destination)
         }
+        guard started else { return .refused }
+        if rememberForProvider,
+           !providers.approveConversationDestination(providerID: action.providerID, kind: action.kind, origin: origin) {
+            destinationApprovalNotice = "Sent. KlassTerm could not save Always Allow for this provider, so it will ask again next time."
+        }
+        return .started
+    }
+
+    /// True when the pending consent is for resending a failed or interrupted
+    /// turn rather than sending the composer draft, so the prompt can say what is sent.
+    var pendingConsentIsForRetry: Bool {
+        if case .retry? = pendingDestinationAction { return true }
+        return false
+    }
+
+    /// Whether "Always Allow for This Provider" can be offered.
+    var canRememberDestinationApproval: Bool {
+        providers.canStoreConversationApprovals && !store.isReadOnly
+    }
+
+    /// Sends the composer draft. Returns `nil` when the draft is blank, and
+    /// `.refused` without a request when it is over the message limit.
+    func submitComposer() async -> APIChatActionResult? {
+        let captured = composer.text
+        guard APIChatComposerState.isSubmittable(captured) else { return nil }
+        guard !APIChatComposerState.exceedsMessageLimit(captured) else { return .refused }
+        let result = await requestSend(text: captured)
+        composer.applySendRequest(capturedText: captured, result: result)
+        return result
+    }
+
+    /// Confirms the pending consent, tracking the confirmation in the
+    /// composer. Returns `nil` when a confirmation is already in flight.
+    func confirmComposerConsent(id: UUID, rememberForProvider: Bool) async -> APIChatActionResult? {
+        guard composer.beginConsentConfirmation(id: id) == .begin else { return nil }
+        let result = await confirmDestinationConsent(id: id, rememberForProvider: rememberForProvider)
+        composer.applyConsentConfirmation(id: id, result: result)
+        return result
+    }
+
+    func declineComposerConsent(id: UUID) {
+        declineDestinationConsent(id: id)
+        composer.applyConsentDecline(id: id)
+    }
+
+    @discardableResult
+    func retryFromComposer(turnID: UUID) async -> APIChatActionResult {
+        let result = await requestRetry(turnID: turnID)
+        composer.applyRetryRequest(result: result)
+        return result
+    }
+
+    /// Drops a pending consent without sending, keeping the draft. The
+    /// workspace calls this when it closes the chat's workstream.
+    func withdrawPendingDestinationConsent() {
+        setPendingDestinationConsent(nil)
+        pendingDestinationAction = nil
     }
 
     func declineDestinationConsent(id: UUID) {
         if pendingDestinationConsent?.id == id {
-            pendingDestinationConsent = nil
+            setPendingDestinationConsent(nil)
             pendingDestinationAction = nil
         }
     }
 
-    private func send(text: String, authorizedDestination: APIChatDestinationClass) async -> Bool {
+    private func send(text: String, authorizedDestination: APIChatDestinationClass, standing: StandingApproval? = nil) async -> Bool {
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               newSendIsPermitted,
               !store.isReadOnly,
@@ -183,6 +267,12 @@ final class APIChatSession: Identifiable {
             state = priorState
             return false
         }
+        if let standing, !providers.hasConversationApproval(
+            providerID: standing.providerID, kind: standing.kind, origin: standing.origin
+        ) {
+            state = priorState
+            return false
+        }
         guard case .success(let request) = prepared else {
             state = priorState
             return false
@@ -199,6 +289,7 @@ final class APIChatSession: Identifiable {
             let history = try store.createPendingTurn(turn)
             turns.append(turn)
             let remaining = APIChatLimits.historyBytes - history
+            destinationApprovalNotice = nil
             startRequest(turnID: turn.id, prepared: request, responseByteLimit: min(APIChatLimits.responseBytes, remaining))
             return true
         } catch {
@@ -207,7 +298,7 @@ final class APIChatSession: Identifiable {
         }
     }
 
-    private func retry(turnID: UUID, authorizedDestination: APIChatDestinationClass) async -> Bool {
+    private func retry(turnID: UUID, authorizedDestination: APIChatDestinationClass, standing: StandingApproval? = nil) async -> Bool {
         guard retryIsPermitted(turnID: turnID),
               !store.isReadOnly,
               let index = turns.firstIndex(where: { $0.id == turnID }),
@@ -229,6 +320,12 @@ final class APIChatSession: Identifiable {
             state = priorState
             return false
         }
+        if let standing, !providers.hasConversationApproval(
+            providerID: standing.providerID, kind: standing.kind, origin: standing.origin
+        ) {
+            state = priorState
+            return false
+        }
         guard case .success(let request) = prepared else {
             state = priorState
             return false
@@ -245,6 +342,7 @@ final class APIChatSession: Identifiable {
         turns[index].providerIdAtSend = snapshot.providerID.uuidString.lowercased()
         turns[index].providerNameAtSend = snapshot.providerName
         turns[index].modelAtSend = snapshot.model
+        destinationApprovalNotice = nil
         startRequest(turnID: turnID, prepared: request, responseByteLimit: min(APIChatLimits.responseBytes, APIChatLimits.historyBytes - history))
         return true
     }
@@ -316,6 +414,12 @@ final class APIChatSession: Identifiable {
     private func persistSelection(_ update: APIChatSelectionUpdate) -> Bool {
         do {
             try store.updateSelection(paneID: id, providerID: update.providerID, model: update.model, systemPrompt: update.systemPrompt)
+            // The notice describes the provider the last send used.
+            if record.providerId != update.providerID {
+                destinationApprovalNotice = nil
+                // A pending prompt names the previous provider's destination.
+                withdrawPendingDestinationConsent()
+            }
             record.providerId = update.providerID
             record.model = update.model
             record.systemPrompt = update.systemPrompt
@@ -324,7 +428,7 @@ final class APIChatSession: Identifiable {
     }
 
     func cancel() {
-        pendingDestinationConsent = nil
+        setPendingDestinationConsent(nil)
         pendingDestinationAction = nil
         if case .preparing = state {
             generation += 1
@@ -352,7 +456,7 @@ final class APIChatSession: Identifiable {
         generation += 1
         requestTask?.cancel()
         requestTask = nil
-        pendingDestinationConsent = nil
+        setPendingDestinationConsent(nil)
         pendingDestinationAction = nil
         state = .unavailable(reason)
     }
@@ -437,8 +541,16 @@ final class APIChatSession: Identifiable {
             payloadClass: .conversationHistoryAndConfiguredCredential
         )
         pendingDestinationAction = action
-        pendingDestinationConsent = consent
+        setPendingDestinationConsent(consent)
         return .consentRequired(consent)
+    }
+
+    /// The only writer of `pendingDestinationConsent` after init. It keeps the
+    /// composer's consent marker in step, so a view that is not mounted when
+    /// the consent changes cannot leave a stale marker behind.
+    private func setPendingDestinationConsent(_ consent: APIChatDestinationConsent?) {
+        pendingDestinationConsent = consent
+        composer.synchronize(activeConsentID: consent?.id)
     }
 
     private func sendSnapshot() -> APIChatSendSnapshot? {

@@ -86,7 +86,7 @@ final class GRDBAPIChatStore: APIChatStore {
               (systemPrompt?.utf8.count ?? 0) <= APIChatLimits.systemPromptBytes else {
             throw APIChatStoreError.limitExceeded
         }
-        try queue.write { db in try db.execute(sql: "UPDATE apiChatPane SET providerId = ?, model = ?, systemPrompt = ? WHERE paneId = ?", arguments: [providerID, model, systemPrompt, paneID]) }
+        try queue.write { db in try db.execute(sql: "UPDATE apiChatPane SET providerId = ?, model = ?, systemPrompt = ? WHERE paneId = ?", arguments: [providerID?.uuidString.lowercased(), model, systemPrompt, paneID]) }
     }
 
     private func updateState(id: UUID, state: String, code: APIChatFailureCode) throws {

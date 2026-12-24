@@ -3743,6 +3743,7 @@ final class PaneWorkspace {
             }
         }
         for chat in chats {
+            chat.withdrawPendingDestinationConsent()
             if case .sending = chat.state {
                 stoppedCount += 1
                 chat.cancel()
