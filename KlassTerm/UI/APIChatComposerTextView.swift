@@ -29,6 +29,8 @@ nonisolated enum APIChatComposerMetrics {
     static let minimumLines = 3
     static let maximumLines = 8
     static let fallbackLineHeight: CGFloat = 17
+    /// The composer's vertical text inset, per side.
+    static let verticalInset: CGFloat = 5
 
     /// The composer's height: content plus the inset on both sides, clamped
     /// to three through eight lines. A line height outside (0, 200] falls
@@ -72,8 +74,30 @@ nonisolated struct APIChatTranscriptRevision: Equatable, Sendable {
 @MainActor
 final class APIChatComposerHandle {
     weak var textView: NSTextView?
+    /// Set by the composer: writes any text-storage edit that bypassed
+    /// `textDidChange` (undo, redo) to the draft binding now.
+    var flush: (() -> Void)?
+    private var cachedLine: (font: NSFont, height: CGFloat)?
 
     var hasMarkedText: Bool { textView?.hasMarkedText() ?? false }
+
+    func flushPendingEdits() { flush?() }
+
+    /// The composer's three-line height, from the live font and inset when
+    /// the view exists and from the metrics' fallbacks otherwise.
+    var minimumHeight: CGFloat {
+        guard let textView else {
+            return APIChatComposerMetrics.height(
+                contentHeight: 0, lineHeight: 0, verticalInset: APIChatComposerMetrics.verticalInset)
+        }
+        let font = textView.font ?? NSFont.systemFont(ofSize: NSFont.systemFontSize)
+        if cachedLine?.font != font {
+            cachedLine = (font, NSLayoutManager().defaultLineHeight(for: font))
+        }
+        return APIChatComposerMetrics.height(
+            contentHeight: 0, lineHeight: cachedLine?.height ?? 0,
+            verticalInset: textView.textContainerInset.height)
+    }
 }
 
 /// The message field's text view. Cmd+Return (and Cmd+keypad Enter) submits
@@ -134,10 +158,9 @@ final class APIChatComposerNSTextView: NSTextView {
     /// The laid-out text height, without the container inset. Layout stops
     /// once the text is taller than `limit`, so a draft of many paragraphs
     /// costs no more than the visible paragraphs. TextKit 2 lays out a whole
-    /// paragraph at a time, so a draft that is one very long paragraph is
-    /// first checked by `overflowBound`, which lays out only a prefix.
+    /// paragraph at a time, so one very long paragraph is laid out whole (a
+    /// known limit, measured equal to a plain `NSTextView`).
     func measuredContentHeight(limit: CGFloat) -> CGFloat {
-        if let bound = overflowBound(limit: limit) { return bound }
         if let layoutManager = textLayoutManager {
             var bottom: CGFloat = 0
             layoutManager.enumerateTextLayoutFragments(
@@ -152,35 +175,6 @@ final class APIChatComposerNSTextView: NSTextView {
         guard let layoutManager, let container = textContainer else { return 0 }
         layoutManager.ensureLayout(for: container)
         return layoutManager.usedRect(for: container).height
-    }
-
-    /// A height above `limit`, or `nil` when a prefix cannot show the text is
-    /// taller than that. Greedy line breaking gives the lines of a prefix the
-    /// same breaks they have in the whole text, except the prefix's last line,
-    /// so a prefix that already wraps past `limit` by two lines proves the
-    /// whole text is taller than `limit`, and a long paragraph then costs a
-    /// prefix layout instead of its full layout. Zero-width or very narrow
-    /// text does not wrap past the limit in the prefix and returns `nil`, so
-    /// it takes the full measurement and is never overstated.
-    private func overflowBound(limit: CGFloat) -> CGFloat? {
-        guard let storage = textStorage, let container = textContainer else { return nil }
-        let font = self.font ?? NSFont.systemFont(ofSize: NSFont.systemFontSize)
-        let width = container.size.width - 2 * container.lineFragmentPadding
-        guard width > 0, width < 100_000 else { return nil }
-        let line = font.ascender - font.descender + font.leading
-        guard line > 0 else { return nil }
-        // Enough characters to wrap past the limit even at about 3 pt each.
-        let wanted = Int(((limit / line) + 3) * width / 3)
-        let prefixLength = Swift.min(6_000, Swift.max(512, wanted))
-        guard storage.length > prefixLength else { return nil }
-        let prefix = storage.attributedSubstring(from: NSRange(location: 0, length: prefixLength)).string
-        let height = (prefix as NSString).boundingRect(
-            with: NSSize(width: width, height: .greatestFiniteMagnitude),
-            options: [.usesLineFragmentOrigin, .usesFontLeading],
-            attributes: [.font: font]
-        ).height
-        let proven = height - 2 * line
-        return proven > limit ? proven : nil
     }
 }
 
@@ -210,7 +204,7 @@ struct APIChatComposerTextView: NSViewRepresentable {
         textView.autoresizingMask = [.width]
         textView.textContainer?.widthTracksTextView = true
         textView.textContainer?.containerSize = NSSize(width: 0, height: CGFloat.greatestFiniteMagnitude)
-        textView.textContainerInset = NSSize(width: 4, height: 5)
+        textView.textContainerInset = NSSize(width: 4, height: APIChatComposerMetrics.verticalInset)
         textView.font = NSFont.systemFont(ofSize: NSFont.systemFontSize)
         textView.isRichText = false
         textView.allowsUndo = true
@@ -227,6 +221,7 @@ struct APIChatComposerTextView: NSViewRepresentable {
         scrollView.documentView = textView
         context.coordinator.textView = textView
         handle.textView = textView
+        handle.flush = { [weak coordinator = context.coordinator] in coordinator?.flushPendingEdits() }
         return scrollView
     }
 
@@ -249,11 +244,9 @@ struct APIChatComposerTextView: NSViewRepresentable {
         coordinator.isWritingProgrammatically = false
         // A programmatic write is not recorded for undo, so the earlier
         // typing records would replay against text that is no longer there.
-        if let undoManager = textView.undoManager {
-            undoManager.removeAllActions(withTarget: textView)
-            if let storage = textView.textStorage { undoManager.removeAllActions(withTarget: storage) }
-            if undoManager.canUndo { undoManager.removeAllActions() }
-        }
+        // The composer's own manager holds only its edits, so clearing it
+        // touches no other field's history; redo is cleared with it.
+        coordinator.composerUndoManager.removeAllActions()
         coordinator.scheduleHeightReport()
     }
 
@@ -265,6 +258,7 @@ struct APIChatComposerTextView: NSViewRepresentable {
         coordinator.stopObservingEdits()
         if coordinator.parent.handle.textView === textView {
             coordinator.parent.handle.textView = nil
+            coordinator.parent.handle.flush = nil
         }
     }
 
@@ -279,9 +273,14 @@ struct APIChatComposerTextView: NSViewRepresentable {
         private var reportScheduled = false
         private var cachedLineHeight: (font: NSFont, height: CGFloat)?
 
+        /// The undo history of the composer alone, not the window's.
+        let composerUndoManager = UndoManager()
+
         init(parent: APIChatComposerTextView) {
             self.parent = parent
         }
+
+        func undoManager(for view: NSTextView) -> UndoManager? { composerUndoManager }
 
         func textDidChange(_ notification: Notification) {
             guard let textView = notification.object as? APIChatComposerNSTextView else { return }
@@ -309,9 +308,19 @@ struct APIChatComposerTextView: NSViewRepresentable {
             guard editObserver == nil, let storage = textView.textStorage else { return }
             editObserver = NotificationCenter.default.addObserver(
                 forName: NSTextStorage.didProcessEditingNotification, object: storage, queue: .main
-            ) { [weak self] _ in
+            ) { [weak self] note in
+                let editedCharacters = (note.object as? NSTextStorage)?.editedMask.contains(.editedCharacters) ?? false
+                guard editedCharacters else { return }
                 MainActor.assumeIsolated { self?.storageEdited() }
             }
+        }
+
+        /// Writes a pending undo or redo to the binding before a submit reads it.
+        func flushPendingEdits() {
+            guard editNeedsSync else { return }
+            editNeedsSync = false
+            guard let textView, !textView.hasMarkedText(), textView.string != syncedText else { return }
+            syncDraft(from: textView)
         }
 
         func stopObservingEdits() {

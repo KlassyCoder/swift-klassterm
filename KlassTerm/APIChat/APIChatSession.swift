@@ -415,7 +415,14 @@ final class APIChatSession: Identifiable {
         do {
             try store.updateSelection(paneID: id, providerID: update.providerID, model: update.model, systemPrompt: update.systemPrompt)
             // The notice describes the provider the last send used.
-            if record.providerId != update.providerID { destinationApprovalNotice = nil }
+            if record.providerId != update.providerID {
+                destinationApprovalNotice = nil
+                // A pending prompt names the previous provider's destination.
+                if pendingDestinationConsent != nil {
+                    setPendingDestinationConsent(nil)
+                    pendingDestinationAction = nil
+                }
+            }
             record.providerId = update.providerID
             record.model = update.model
             record.systemPrompt = update.systemPrompt

@@ -234,11 +234,14 @@ struct APIChatPaneView: View {
                 accessibilityLabel: "Message",
                 isEditable: !session.composer.locksDraftForPendingSend,
                 handle: composerHandle,
-                onSubmit: { Task { _ = await session.submitComposer() } }
+                onSubmit: {
+                    composerHandle.flushPendingEdits()
+                    Task { _ = await session.submitComposer() }
+                }
             )
             // The composer takes its measured height when the pane has room
             // and shrinks to three lines before anything else does.
-            .frame(minHeight: min(composerHeight, composerFloor), maxHeight: composerHeight)
+            .frame(minHeight: min(composerHeight, composerHandle.minimumHeight), maxHeight: composerHeight)
             // The draft is a native string, so the byte count is a stored length
             // and the submittable scan stops at the first visible character.
             if APIChatComposerState.exceedsMessageLimit(session.composer.text) {
@@ -248,6 +251,7 @@ struct APIChatPaneView: View {
             HStack {
                 Button("Send") {
                     guard !composerHandle.hasMarkedText else { return }
+                    composerHandle.flushPendingEdits()
                     Task { _ = await session.submitComposer() }
                 }
                 .disabled(!APIChatComposerState.isSubmittable(session.composer.text)
@@ -258,7 +262,7 @@ struct APIChatPaneView: View {
                     Task { await session.retryFromComposer(turnID: turn.id) }
                 }
                 .disabled(!hasRetryableTurn)
-                .accessibilityHint("Resends the failed message. A custom provider asks for destination confirmation first unless you chose Always Allow for it.")
+                .accessibilityHint("Resends the earlier message after a failure or interruption. A custom provider asks for destination confirmation first unless you chose Always Allow for it.")
                 if case .unsavedResponse(_, _, .persistenceFailure) = session.state {
                     Button("Retry Save") { session.retrySave() }
                 }
@@ -267,7 +271,7 @@ struct APIChatPaneView: View {
                consent.payloadClass == .conversationHistoryAndConfiguredCredential {
                 VStack(alignment: .leading, spacing: 4) {
                     if session.pendingConsentIsForRetry {
-                        Text("Resend the failed message and conversation history, along with the configured API credential, to \(consent.origin.displayName)?")
+                        Text("Resend the earlier message and conversation history, along with the configured API credential, to \(consent.origin.displayName)?")
                     } else {
                         Text("Send the new message and conversation history, along with the configured API credential, to \(consent.origin.displayName)?")
                     }
@@ -279,7 +283,7 @@ struct APIChatPaneView: View {
                             Button("Always Allow for This Provider") {
                                 Task { _ = await session.confirmComposerConsent(id: consent.id, rememberForProvider: true) }
                             }
-                            .accessibilityHint("Remembers this approval for this provider until you revoke it in provider settings.")
+                            .accessibilityHint("Remembers this approval for this provider until you revoke it in provider settings or the provider's kind or origin changes.")
                         }
                         Button("Decline", role: .cancel) {
                             session.declineComposerConsent(id: consent.id)
@@ -307,10 +311,6 @@ struct APIChatPaneView: View {
         .onDisappear {
             session.endPresentation(id: presentationID)
         }
-    }
-
-    private var composerFloor: CGFloat {
-        CGFloat(APIChatComposerMetrics.minimumLines) * APIChatComposerMetrics.fallbackLineHeight
     }
 
     /// The turn whose reply is held unsaved, if any.
