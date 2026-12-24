@@ -149,7 +149,7 @@ nonisolated enum CLIKind: String, CaseIterable, Codable, Equatable, Sendable {
     /// source (V-CX2) is narrowed, not closed, so "any other hook Codex
     /// loads for that session" is the claim this text can actually make.
     ///
-    /// Exhaustive switch, no `default:` (row DS7): a third CLI must fail to
+    /// Exhaustive switch, no `default:` (row DS7): a new CLI case must fail to
     /// compile here until someone decides what it discloses, rather than
     /// silently defaulting to "nothing".
     var hookTrustDisclosure: String? {
@@ -185,7 +185,7 @@ nonisolated enum CLIKind: String, CaseIterable, Codable, Equatable, Sendable {
     /// must degrade ONE FIELD to `.claude`, never throw and take the whole
     /// `loadAll()` snapshot with it. `GRDBWorkstreamStore.loadAll` fetches
     /// every pane in one `fetchAll`, so a single hand-edited row, a
-    /// downgrade from a build with a third CLI, or any future value would
+    /// downgrade from a build with a newer CLI case, or any future value would
     /// otherwise lose every pane the user has.
     ///
     /// Modelled on `HookEvent`'s "never throw the whole thing away for one

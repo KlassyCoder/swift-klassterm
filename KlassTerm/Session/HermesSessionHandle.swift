@@ -14,6 +14,14 @@ import Foundation
 /// Re-check `MAX_TITLE_LENGTH`, `resolve_session_by_title` and
 /// `next_title_in_lineage` on every Hermes upgrade.
 ///
+/// **The handle is a best-effort pointer, not an exact one.** "Newest"
+/// means newest by Hermes's `started_at`, which is not always the branch
+/// the pane was last on: compression of an older branch can give it a
+/// newer `started_at` than a later branch, a failed `/branch` can leave a
+/// `T #N` behind, and an imported or repaired store can carry a numbered
+/// copy. Any of these can send a resume to a different member of the
+/// lineage than the one the user closed.
+///
 /// Lowercase UUID, ASCII only, single spaces: Hermes's exact match is
 /// case-sensitive and its sanitizer collapses whitespace and strips
 /// controls, any of which would change the stored title.
