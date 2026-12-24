@@ -427,6 +427,154 @@ struct PaneSupportTests {
         #expect(!reason.contains("claude"), "a Codex override failure still names claude: \(reason)")
     }
 
+    // MARK: - Hermes Agent Support (batch 2): rows L6 and K8 (preflight half)
+
+    /// **Row L6, override branch.** A `KlassTermHermesPath` override that is
+    /// set but not executable fails preflight naming `hermes`, the Hermes
+    /// key in prose and in the `defaults delete` line, and never Claude's or
+    /// Codex's key or name. The candidate list holds a path that WOULD
+    /// resolve, so a fall-through bug returns `.ready` instead.
+    ///
+    /// The override is written under the LITERAL key, not under
+    /// `overrideDefaultsKey(for: .hermes)`, so a wrong key fails here rather
+    /// than agreeing with itself on both sides.
+    ///
+    /// Production edit that makes this fail: give `.hermes` any override
+    /// key other than `KlassTermHermesPath` (including Claude's or Codex's),
+    /// or let the preflight prose name a fixed CLI.
+    ///
+    /// **Predicted RED before implementation**: the stub key is `"STUB"`,
+    /// so the literal-key override is never read, `/yes/candidate` resolves
+    /// and the guard records "expected .failed, got ready(executablePath:
+    /// \"/yes/candidate\")".
+    @Test func aNonExecutableHermesOverrideNamesTheHermesKeyAndNeverClaudeOrCodex() {
+        // F9, as in the Claude and Codex override tests above.
+        UserDefaults.standard.removeObject(forKey: "KlassTermHermesPath")
+
+        let suiteName = "com.klassconcepts.KlassTerm.tests.\(#function).\(UUID().uuidString)"
+        guard let defaults = UserDefaults(suiteName: suiteName) else {
+            Issue.record("premise: a throwaway defaults suite can be created")
+            return
+        }
+        defaults.removePersistentDomain(forName: suiteName)
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        defaults.set("/override/hermes-not-executable", forKey: "KlassTermHermesPath")
+
+        let locator = CLIExecutableLocator(
+            defaults: defaults,
+            candidatePaths: { _ in ["/yes/candidate"] },
+            isExecutable: { $0 == "/yes/candidate" }
+        )
+
+        let result = CLILaunchPreflight.resolve(
+            kind: .hermes,
+            locator: locator,
+            workingDirectory: TestScratch.root.path,
+            bundleIdentifier: "com.klassconcepts.KlassTerm.tests"
+        )
+
+        guard case .failed(let reason) = result else {
+            Issue.record("expected .failed, got \(result) - a Hermes override at KlassTermHermesPath was not honoured")
+            return
+        }
+        // Premise: the override branch, not the not-found one.
+        #expect(reason.contains("/override/hermes-not-executable"), "premise: the override branch was the one taken")
+
+        #expect(reason.contains("hermes override is set but not executable"))
+        #expect(reason.contains("KlassTermHermesPath (defaults domain com.klassconcepts.KlassTerm.tests)"))
+        #expect(reason.contains("defaults delete com.klassconcepts.KlassTerm.tests KlassTermHermesPath"))
+        #expect(!reason.contains("KlassTermClaudePath"), "a Hermes override failure names Claude's key: \(reason)")
+        #expect(!reason.contains("KlassTermCodexPath"), "a Hermes override failure names Codex's key: \(reason)")
+        #expect(!reason.contains("claude"), "a Hermes override failure names claude: \(reason)")
+        #expect(!reason.contains("codex"), "a Hermes override failure names codex: \(reason)")
+    }
+
+    /// **Rows L6 (not-found branch) and K8 (preflight half).** A Mac with no
+    /// Hermes installed (for example one a KlassTerm database was copied to)
+    /// fails preflight with a reason that lists the four Hermes candidate
+    /// paths in order and the exact `defaults write ... KlassTermHermesPath
+    /// /path/to/hermes` hint, and names neither Claude nor Codex nor any nvm
+    /// path.
+    ///
+    /// The locator's candidate closure is the production composition
+    /// (`CLIExecutableLocator.allCandidatePaths`, the same call
+    /// `PaneWorkspace` and `PaneSession` install), with a home of `/H` and a
+    /// non-empty nvm lister, so the reason reflects the list a real pane
+    /// would search. `PaneSession.attemptSpawn` passes its own `cli` as
+    /// `kind:` (`PaneSession.swift`, the `CLILaunchPreflight.resolve` call);
+    /// the restore half of K8 (stored handle untouched) is batch 4.
+    ///
+    /// Production edit that makes this fail: drop, add or reorder a Hermes
+    /// candidate; expand nvm for Hermes; give `.hermes` another key.
+    ///
+    /// **Predicted RED before implementation**: the stub candidate list is
+    /// `[]` and the key is `"STUB"`, so the searched block and the
+    /// `defaults write` line both fail to match.
+    @Test func hermesNotFoundListsTheFourHermesPathsAndTheHermesDefaultsWriteHint() {
+        // F9: a real Hermes (or Codex, for the paired positive) override on
+        // the host would turn this into the override branch.
+        UserDefaults.standard.removeObject(forKey: "KlassTermHermesPath")
+        UserDefaults.standard.removeObject(forKey: "KlassTermCodexPath")
+
+        let suiteName = "com.klassconcepts.KlassTerm.tests.\(#function).\(UUID().uuidString)"
+        guard let defaults = UserDefaults(suiteName: suiteName) else {
+            Issue.record("premise: a throwaway defaults suite can be created")
+            return
+        }
+        defaults.removePersistentDomain(forName: suiteName)
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let locator = CLIExecutableLocator(
+            defaults: defaults,
+            candidatePaths: { kind in
+                CLIExecutableLocator.allCandidatePaths(kind: kind, homeDirectory: "/H", listVersions: { _ in ["v26.5.0"] })
+            },
+            isExecutable: { _ in false }
+        )
+
+        let result = CLILaunchPreflight.resolve(
+            kind: .hermes,
+            locator: locator,
+            workingDirectory: TestScratch.root.path,
+            bundleIdentifier: "com.klassconcepts.KlassTerm.tests"
+        )
+
+        guard case .failed(let reason) = result else {
+            Issue.record("expected .failed with nothing executable, got \(result)")
+            return
+        }
+        // Premise: the not-found branch, not the override one.
+        #expect(!reason.contains("override is set"), "premise: no override was read: \(reason)")
+
+        let searchedBlock = """
+            hermes not found. Searched, in order:
+            /H/.local/bin/hermes
+            /opt/homebrew/bin/hermes
+            /usr/local/bin/hermes
+            /Applications/Hermes Agent.app/Contents/Resources/agent-payload/bin/hermes
+
+            """
+        #expect(reason.hasPrefix(searchedBlock), "Hermes not-found reason: \(reason)")
+        #expect(reason.contains("defaults write com.klassconcepts.KlassTerm.tests KlassTermHermesPath /path/to/hermes"))
+        #expect(!reason.contains("claude"), "a Hermes not-found reason names claude: \(reason)")
+        #expect(!reason.contains("codex"), "a Hermes not-found reason names codex: \(reason)")
+        #expect(!reason.contains("/.nvm/"), "a Hermes not-found reason lists an nvm path: \(reason)")
+
+        // Paired positive: the same locator does list an nvm path for Codex,
+        // so the absence above is Hermes's rule and not an inert lister.
+        let codexResult = CLILaunchPreflight.resolve(
+            kind: .codex,
+            locator: locator,
+            workingDirectory: TestScratch.root.path,
+            bundleIdentifier: "com.klassconcepts.KlassTerm.tests"
+        )
+        guard case .failed(let codexReason) = codexResult else {
+            Issue.record("premise: expected .failed for codex, got \(codexResult)")
+            return
+        }
+        #expect(codexReason.contains("/H/.nvm/versions/node/v26.5.0/bin/codex"), "premise: the lister expands for Codex")
+    }
+
     @Test func resolveSucceedsWithTheResolvedExecutablePath() {
         let locator = makeLocator(candidatePaths: ["/nope/one", "/yes/two"], isExecutable: { $0 == "/yes/two" })
 
