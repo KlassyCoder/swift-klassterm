@@ -63,6 +63,21 @@ struct APIChatComposerState {
     }
 }
 
+extension APIChatComposerState {
+    enum ConsentConfirmationStart: Equatable { case begin, alreadyInFlight }
+
+    /// STUB (test-first): sentinel `.alreadyInFlight`, no state change.
+    mutating func beginConsentConfirmation(id: UUID) -> ConsentConfirmationStart {
+        .alreadyInFlight
+    }
+
+    /// STUB (test-first): sentinel `true`.
+    var isConfirmingConsent: Bool { true }
+
+    /// STUB (test-first): sentinel `false`.
+    static func isSubmittable(_ text: String) -> Bool { false }
+}
+
 struct APIChatPaneView: View {
     let session: APIChatSession
     let providers: AIProviderRegistry
