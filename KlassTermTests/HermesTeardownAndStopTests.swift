@@ -616,6 +616,31 @@ struct HermesTeardownAndStopTests {
     /// pendingCloseIncludesHermesPane)` counts (0), the `_ =` discard, and
     /// the rail's two-parameter `#require` (one parameter today). The exact
     /// assignment, the negation check and the total count (2) pass.
+    ///
+    /// **Review round 2, row 18 (b) and (c), added after implementation.**
+    /// The close dialog's confirm is exactly
+    /// `presentCloseOutcome(onCloseWorkstream(true, <recorded>),
+    /// deferPresentation: true)` (once, inside the close dialog's buttons),
+    /// and the menu item is exactly
+    /// `presentCloseOutcome(onCloseWorkstream(false, false),
+    /// deferPresentation: false)` (paired positive: the menu presents at
+    /// once); `deferPresentation: true` appears once in the file. In
+    /// `presentCloseOutcome`, whitespace-collapsed, the `.needsConfirmation`
+    /// arm reads `if deferPresentation { Task { @MainActor in
+    /// isConfirmingClose = true } } else { isConfirmingClose = true }`
+    /// (SwiftUI resets `isPresented` after a dialog action returns, so a
+    /// re-ask set synchronously from the confirm shows nothing); the
+    /// inverted `if !deferPresentation` is rejected.
+    ///
+    /// Mutations that must turn this red (post-implementation rows; red is
+    /// observed by mutation, never by commit order): A26 (the confirm passes
+    /// `deferPresentation: false`), red on the exact confirm count (0) and
+    /// on the `deferPresentation: true` count; A27 (in `presentCloseOutcome`,
+    /// replace `Task { @MainActor in isConfirmingClose = true }` with
+    /// `isConfirmingClose = true`, removing the deferred re-present), red on
+    /// the arm's exact collapsed text; inverting the branch to
+    /// `if !deferPresentation`, red on the same text and on the negation
+    /// check.
     @Test func theHeaderConfirmsCloseWithTheFlagItRecordedForTheDialog() throws {
         let header = try NewWorktreeTargetTests.strippedSource("UI/WorkstreamHeaderRowView.swift")
         try #require(header.contains("struct WorkstreamHeaderRowView"), "scan premise: this is the header's source")
@@ -634,6 +659,22 @@ struct HermesTeardownAndStopTests {
             line.trimmingCharacters(in: .whitespaces).hasPrefix("onCloseWorkstream(")
         }
         #expect(bareCalls.isEmpty, "a close outcome is computed and dropped: \(bareCalls)")
+
+        // Row 18 (b): the confirm re-presents on the next main-actor turn;
+        // the menu item presents at once (paired positive).
+        let closeButtons = try #require(Self.span(of: header, from: "isPresented: $isConfirmingClose", to: "} message: {"), "scan premise: the close dialog has buttons and a message")
+        let confirm = "presentCloseOutcome(onCloseWorkstream(true, \(recorded)), deferPresentation: true)"
+        #expect(NewWorktreeTargetTests.occurrences(of: confirm, in: header) == 1, "the close confirm does not hand its outcome to presentCloseOutcome with deferPresentation: true")
+        #expect(closeButtons.contains(confirm), "the deferred close confirm is not the close dialog's button action")
+        #expect(NewWorktreeTargetTests.occurrences(of: "presentCloseOutcome(onCloseWorkstream(false, false), deferPresentation: false)", in: header) == 1, "paired positive: the Close menu item does not present its outcome immediately")
+        #expect(NewWorktreeTargetTests.occurrences(of: "deferPresentation: true)", in: header) == 1, "deferPresentation: true is passed other than once (by the confirm)")
+
+        // Row 18 (c): the deferred branch re-presents inside a main-actor Task.
+        let presenter = try #require(Self.span(of: header, from: "private func presentCloseOutcome(_ outcome: WorkstreamCloseOutcome, deferPresentation: Bool) {", to: "case .refusedNotHostedHere:"), "scan premise: presentCloseOutcome is declared and handles .refusedNotHostedHere")
+        try #require(presenter.contains("case .needsConfirmation(let activePaneNames):"), "scan premise: presentCloseOutcome handles .needsConfirmation")
+        let squeezedPresenter = Self.squeezed(presenter)
+        #expect(squeezedPresenter.contains("if deferPresentation { Task { @MainActor in isConfirmingClose = true } } else { isConfirmingClose = true }"), "presentCloseOutcome does not defer the re-ask into a main-actor Task: \(squeezedPresenter)")
+        #expect(!squeezedPresenter.contains("if !deferPresentation"), "presentCloseOutcome inverts deferPresentation")
 
         let rail = try NewWorktreeTargetTests.strippedSource("UI/WorkstreamRailView.swift")
         try #require(rail.contains("WorkstreamHeaderRowView("), "scan premise: the rail builds the header")
@@ -974,6 +1015,24 @@ struct HermesTeardownAndStopTests {
     /// **Predicted RED at the B6 stub** (header and rail unchanged): the
     /// `#require` on the recorded flag in the `case .delete:` arm (no
     /// assignment there today).
+    ///
+    /// **Review round 2, row 18 (a), added after implementation.** The
+    /// destructive button, whitespace-collapsed, reads
+    /// `if onDeleteWorkstream(<flag>) == .needsHermesConfirmation { <flag> =
+    /// true Task { @MainActor in isConfirmingDelete = true } }`: a refused
+    /// delete re-asks WITH the Hermes sentence (the flag set to `true`
+    /// first, so the re-asked confirm is a warned one and does not loop),
+    /// re-presented on the next main-actor turn. `!= .needsHermesConfirmation`
+    /// is rejected; `isConfirmingDelete = true` appears exactly twice in the
+    /// file (the Delete item and the deferred re-ask).
+    ///
+    /// Mutations that must turn this red (post-implementation rows; red is
+    /// observed by mutation): A25 (drop `pendingDeleteIncludesHermesPane =
+    /// true` from the re-ask), red on the collapsed re-ask text; A28
+    /// (replace `Task { @MainActor in isConfirmingDelete = true }` with
+    /// `isConfirmingDelete = true`), red on the same text; A28b (delete the
+    /// `Task { ... }` line entirely), red on the same text and on the
+    /// `isConfirmingDelete = true` count (1).
     @Test func theHeaderPassesTheDeleteFlagToTheMessageAndTheWorkspace() throws {
         let header = try NewWorktreeTargetTests.strippedSource("UI/WorkstreamHeaderRowView.swift")
         try #require(header.contains("struct WorkstreamHeaderRowView"), "scan premise: this is the header's source")
@@ -1000,12 +1059,80 @@ struct HermesTeardownAndStopTests {
         }
         #expect(bareCalls.isEmpty, "a delete outcome is computed and dropped: \(bareCalls)")
 
+        // Row 18 (a): the refused delete re-asks with the Hermes flag set,
+        // on the next main-actor turn.
+        let reAsk = "if onDeleteWorkstream(\(flag)) == .needsHermesConfirmation { \(flag) = true Task { @MainActor in isConfirmingDelete = true } }"
+        let squeezedButtons = Self.squeezed(buttons)
+        #expect(squeezedButtons.contains(reAsk), "the delete dialog's destructive action does not set the flag and re-present in a main-actor Task: \(squeezedButtons)")
+        #expect(!squeezedButtons.contains("!= .needsHermesConfirmation"), "the delete re-ask fires on every outcome but the Hermes refusal")
+        #expect(NewWorktreeTargetTests.occurrences(of: "isConfirmingDelete = true", in: header) == 2, "the delete dialog is presented other than from the Delete item and the deferred re-ask")
+
         let rail = try NewWorktreeTargetTests.strippedSource("UI/WorkstreamRailView.swift")
         try #require(rail.contains("WorkstreamHeaderRowView("), "scan premise: the rail builds the header")
         let closure = try #require(Self.closureSource(in: rail, after: "onDeleteWorkstream: {"), "scan premise: the rail wires onDeleteWorkstream with a closure")
         let parameters = Self.closureParameters(closure)
         let warned = try #require(parameters.count == 1 ? parameters.first : nil, "the rail's delete closure does not take the warned flag: \(closure)")
         #expect(closure.contains("deleteWorkstream(id: section.id, hermesDisconnectWarned: \(warned))"), "the rail does not pass the header's flag through to deleteWorkstream: \(closure)")
+    }
+
+    // MARK: - Review round 2, row 19: the rail's Hermes predicate (source scan)
+
+    /// **Review round 2, row 19.** The rail wires the header's
+    /// `onWorkstreamCloseStopsHermesPane:` with exactly
+    /// `{ workspace.workstreamCloseStopsHermesPane(section.id) }`
+    /// (whitespace-collapsed), and no negated
+    /// `!workspace.workstreamCloseStopsHermesPane(` exists in the rail. A
+    /// negated predicate makes Close record "no Hermes" while a Hermes pane
+    /// runs, so every confirm is refused and re-asked forever, and Delete
+    /// never warns.
+    ///
+    /// Vacuity guards: the rail builds the header; the label appears exactly
+    /// once and its closure is found.
+    ///
+    /// Mutation that must turn this red: A29, in `WorkstreamRailView.swift`
+    /// replace `{ workspace.workstreamCloseStopsHermesPane(section.id) }`
+    /// with `{ !workspace.workstreamCloseStopsHermesPane(section.id) }` (red
+    /// on the exact closure and on the negation check); also `{ false }` or
+    /// another workstream's id (red on the exact closure).
+    ///
+    /// **Post-implementation row** (production already correct): green at
+    /// `8ffafd0`, red only under A29.
+    @Test func theRailAsksTheWorkspaceForTheHermesFlagUnnegated() throws {
+        let rail = try NewWorktreeTargetTests.strippedSource("UI/WorkstreamRailView.swift")
+        try #require(rail.contains("WorkstreamHeaderRowView("), "scan premise: the rail builds the header")
+        try #require(NewWorktreeTargetTests.occurrences(of: "onWorkstreamCloseStopsHermesPane:", in: rail) == 1, "scan premise: the rail passes the Hermes predicate exactly once")
+        let closure = try #require(Self.closureSource(in: rail, after: "onWorkstreamCloseStopsHermesPane: {"), "scan premise: the rail wires the Hermes predicate with a closure")
+
+        #expect(Self.squeezed(closure) == "workspace.workstreamCloseStopsHermesPane(section.id)", "the rail's Hermes predicate is not exactly the workspace's answer for this section: \(closure)")
+        #expect(!Self.squeezed(rail).contains("!workspace.workstreamCloseStopsHermesPane("), "the rail negates the Hermes predicate")
+    }
+
+    /// `squeezed` and the exact-text comparisons rows 18 and 19 rely on,
+    /// against synthetic sources: a reformatted but equivalent spelling
+    /// matches (positives); a negated predicate, a literal predicate, a
+    /// re-ask without the flag assignment and an immediate re-present do
+    /// not (negatives).
+    ///
+    /// Production edit that makes this fail: none; this pins the matcher
+    /// (a `squeezed` that drops tokens, or keeps newlines, fails a case).
+    ///
+    /// **Green by design**: a characterisation row of the scanner.
+    @Test func theCollapsedTextMatcherAcceptsReformattingAndRejectsTheMutants() throws {
+        let predicate = "workspace.workstreamCloseStopsHermesPane(section.id)"
+        let reformatted = try #require(Self.closureSource(in: "x(onWorkstreamCloseStopsHermesPane: {\n    workspace.workstreamCloseStopsHermesPane(section.id)\n})", after: "onWorkstreamCloseStopsHermesPane: {"))
+        let negated = try #require(Self.closureSource(in: "x(onWorkstreamCloseStopsHermesPane: { !workspace.workstreamCloseStopsHermesPane(section.id) })", after: "onWorkstreamCloseStopsHermesPane: {"))
+        let literal = try #require(Self.closureSource(in: "x(onWorkstreamCloseStopsHermesPane: { false })", after: "onWorkstreamCloseStopsHermesPane: {"))
+        #expect(Self.squeezed(reformatted) == predicate)
+        #expect(Self.squeezed(negated) != predicate, "a negated predicate matched")
+        #expect(Self.squeezed(literal) != predicate, "a literal predicate matched")
+
+        let reAsk = "if onDeleteWorkstream(flag) == .needsHermesConfirmation { flag = true Task { @MainActor in isConfirmingDelete = true } }"
+        let good = "if onDeleteWorkstream(flag) == .needsHermesConfirmation {\n    flag = true\n    Task { @MainActor in isConfirmingDelete = true }\n}"
+        let noFlag = "if onDeleteWorkstream(flag) == .needsHermesConfirmation {\n    Task { @MainActor in isConfirmingDelete = true }\n}"
+        let immediate = "if onDeleteWorkstream(flag) == .needsHermesConfirmation {\n    flag = true\n    isConfirmingDelete = true\n}"
+        #expect(Self.squeezed(good).contains(reAsk))
+        #expect(!Self.squeezed(noFlag).contains(reAsk), "a re-ask without the flag assignment matched (A25)")
+        #expect(!Self.squeezed(immediate).contains(reAsk), "an immediate re-present matched")
     }
 
     /// The scan helpers added for T7 and T3d-w, against synthetic sources:
@@ -1065,6 +1192,13 @@ struct HermesTeardownAndStopTests {
     }
 
     // MARK: - Scan helpers
+
+    /// `source` with every run of whitespace (newlines included) collapsed
+    /// to one space and the ends trimmed, so an exact-text check tolerates
+    /// reformatting but not a changed token.
+    private static func squeezed(_ source: String) -> String {
+        source.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
+    }
 
     /// The text from the first `start` to the first `end` after it.
     private static func span(of source: String, from start: String, to end: String) -> String? {

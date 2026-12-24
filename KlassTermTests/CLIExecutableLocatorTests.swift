@@ -383,42 +383,35 @@ struct CLIExecutableLocatorTests {
     /// **Predicted RED before implementation**: the stub reads key
     /// `"STUB"`, so the override is ignored and the candidate
     /// `/yes/hermes-candidate` resolves instead of `/override/hermes`.
-    @Test func aKlassTermHermesPathOverrideIsWhatAHermesResolveHonours() {
+    @MainActor @Test func aKlassTermHermesPathOverrideIsWhatAHermesResolveHonours() {
         // F9 (see `PaneSupportTests.resolveNamesTheOverridePathWhenItIsSetButNotExecutable`):
         // a suite read can fall through to the test host's own domain, so a
         // real Hermes override left on the host would decide the first
         // assertion below. Clear it explicitly.
-        // Row R12 (Amendment 2, D12): save the host's own value and restore it
-        // when this test returns, so clearing it never deletes an operator's
-        // real override.
-        let hermesOverrideKey = "KlassTermHermesPath"
-        let hermesOverridePrior = UserDefaults.standard.object(forKey: hermesOverrideKey)
-        defer {
-            if let hermesOverridePrior {
-                UserDefaults.standard.set(hermesOverridePrior, forKey: hermesOverrideKey)
-            } else {
-                UserDefaults.standard.removeObject(forKey: hermesOverrideKey)
-            }
+        // Row 20 (review round 2): the save, clear and restore of the host's
+        // own value run inside `StandardDomainCLIOverrides.withCleared`, one
+        // synchronous main-actor job, so no other test in any suite can
+        // interleave and restore a cleared value over an operator's override.
+        StandardDomainCLIOverrides.withCleared([.hermes]) {
+            let (defaults, suiteName) = makeDefaults()
+            defer { defaults.removePersistentDomain(forName: suiteName) }
+
+            // Paired negative first: Claude's key set, Hermes's not.
+            defaults.set("/override/claude", forKey: "KlassTermClaudePath")
+            let locator = CLIExecutableLocator(
+                defaults: defaults,
+                candidatePaths: { _ in ["/yes/hermes-candidate"] },
+                isExecutable: { _ in true }
+            )
+            #expect(locator.resolve(kind: .hermes) == "/yes/hermes-candidate", "Claude's override reached a Hermes resolve")
+            // Premise: the Claude override is live for Claude, so the line above
+            // is about key scoping and not an unread suite.
+            #expect(locator.resolve(kind: .claude) == "/override/claude", "premise: the suite's override is readable")
+
+            defaults.set("/override/hermes", forKey: "KlassTermHermesPath")
+            #expect(locator.resolve(kind: .hermes) == "/override/hermes")
+            #expect(locator.overrideValue(kind: .hermes) == "/override/hermes")
         }
-        UserDefaults.standard.removeObject(forKey: hermesOverrideKey)
-        let (defaults, suiteName) = makeDefaults()
-        defer { defaults.removePersistentDomain(forName: suiteName) }
-
-        // Paired negative first: Claude's key set, Hermes's not.
-        defaults.set("/override/claude", forKey: "KlassTermClaudePath")
-        let locator = CLIExecutableLocator(
-            defaults: defaults,
-            candidatePaths: { _ in ["/yes/hermes-candidate"] },
-            isExecutable: { _ in true }
-        )
-        #expect(locator.resolve(kind: .hermes) == "/yes/hermes-candidate", "Claude's override reached a Hermes resolve")
-        // Premise: the Claude override is live for Claude, so the line above
-        // is about key scoping and not an unread suite.
-        #expect(locator.resolve(kind: .claude) == "/override/claude", "premise: the suite's override is readable")
-
-        defaults.set("/override/hermes", forKey: "KlassTermHermesPath")
-        #expect(locator.resolve(kind: .hermes) == "/override/hermes")
-        #expect(locator.overrideValue(kind: .hermes) == "/override/hermes")
     }
 
     /// **Row L5, candidate list.** `defaultCandidatePaths(kind: .hermes,

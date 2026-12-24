@@ -216,6 +216,14 @@ struct ProjectSettingsView: View {
         return "\(count) global \(count == 1 ? "variable also applies" : "variables also apply") to this project's panes."
     }
 
+    /// Hermes Agent Support review round 2, row 21: the global-variables
+    /// note for `count` global variables, which must not claim they reach
+    /// every pane of the project (Hermes Agent panes receive none).
+    /// Test-first stub (batch B7): returns a sentinel until implemented.
+    static func globalVariablesNote(count: Int) -> String {
+        "STUB"
+    }
+
     // MARK: - Display
 
     private var displayTab: some View {

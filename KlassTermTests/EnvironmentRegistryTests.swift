@@ -1241,6 +1241,44 @@ struct EnvironmentRegistryTests {
         #expect(!source.contains("These variables apply to every pane."), "the settings view still says the variables apply to every pane")
     }
 
+    /// **Review round 2, row 21 (Hermes Agent Support).** Project Settings'
+    /// global-variables note no longer says global variables apply to every
+    /// pane of the project: it names the three pane kinds that receive them
+    /// and says Hermes Agent panes do not, mirroring row E8's intro wording
+    /// ("apply to Claude Code, Codex and Terminal panes; Hermes Agent panes
+    /// do not receive them"). Exact literals (independent provenance: the
+    /// row's specification, written here, not built by the production
+    /// function):
+    /// - 1: "1 global variable also applies to this project's Claude Code,
+    ///   Codex and Terminal panes; Hermes Agent panes do not receive it."
+    /// - 3 (and 0, which keeps today's plural): "3 global variables also
+    ///   apply to this project's Claude Code, Codex and Terminal panes;
+    ///   Hermes Agent panes do not receive them."
+    ///
+    /// The view renders exactly
+    /// `Text(Self.globalVariablesNote(count: model.globalVariableCount))`,
+    /// and the old ending "to this project's panes." is gone from the file.
+    /// Vacuity guard: the scanned source is `ProjectSettingsView`'s.
+    ///
+    /// Production edit that makes this fail: keep "to this project's
+    /// panes." (no Hermes exception); use "them" for one variable; implement
+    /// the function but leave the view's `Text(globalVariablesNote)` on the
+    /// old private property.
+    ///
+    /// **Predicted RED at the B7 stub**: all three literals (`"STUB"`), the
+    /// `Text(Self.globalVariablesNote(count: model.globalVariableCount))`
+    /// count (0), and the old ending (still present).
+    @Test func theProjectSettingsGlobalVariablesNoteExcludesHermesAgentPanes() throws {
+        #expect(ProjectSettingsView.globalVariablesNote(count: 1) == "1 global variable also applies to this project's Claude Code, Codex and Terminal panes; Hermes Agent panes do not receive it.")
+        #expect(ProjectSettingsView.globalVariablesNote(count: 3) == "3 global variables also apply to this project's Claude Code, Codex and Terminal panes; Hermes Agent panes do not receive them.")
+        #expect(ProjectSettingsView.globalVariablesNote(count: 0) == "0 global variables also apply to this project's Claude Code, Codex and Terminal panes; Hermes Agent panes do not receive them.")
+
+        let source = try NewWorktreeTargetTests.strippedSource("UI/ProjectSettingsView.swift")
+        try #require(source.contains("struct ProjectSettingsView"), "scan premise: this is the Project Settings view's source")
+        #expect(NewWorktreeTargetTests.occurrences(of: "Text(Self.globalVariablesNote(count: model.globalVariableCount))", in: source) == 1, "the environment tab does not render Text(Self.globalVariablesNote(count: model.globalVariableCount))")
+        #expect(!source.contains("to this project's panes."), "Project Settings still says global variables apply to every pane of the project")
+    }
+
     // MARK: - V25: the Keychain service
 
     /// **Row V25.** `<bundle id>.environment`, so Release and Debug never
