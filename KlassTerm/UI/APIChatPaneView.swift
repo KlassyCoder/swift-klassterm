@@ -216,8 +216,7 @@ struct APIChatPaneView: View {
                 .onAppear { proxy.scrollTo(transcriptBottomID, anchor: .bottom) }
             }
             Text("Message").font(.caption)
-            APIChatComposerTextView(
-                text: $session.composer.text,
+            APIChatComposerTextView(text: $session.composer.text,
                 height: $composerHeight,
                 accessibilityLabel: "Message",
                 isEditable: !session.composer.locksDraftForPendingSend,

@@ -229,8 +229,9 @@ struct APIChatComposerTextView: NSViewRepresentable {
 
         func textDidChange(_ notification: Notification) {
             guard let textView = notification.object as? APIChatComposerNSTextView else { return }
-            if parent.text != textView.string { parent.text = textView.string }
-            reportHeight(of: textView)
+            let string = textView.string
+            if parent.text != string { parent.text = string }
+            scheduleHeightReport()
         }
 
         /// Measures after the current layout or update pass, so the height
@@ -245,10 +246,12 @@ struct APIChatComposerTextView: NSViewRepresentable {
             }
         }
 
-        /// Reports nothing while the view has no width (every character would
-        /// wrap) and writes the binding only when the height changed.
+        /// Reports nothing while the view has no usable text width (every
+        /// character would wrap; AppKit may clamp a zero-width frame to 1 pt) and writes the binding only when the height changed.
         private func reportHeight(of textView: APIChatComposerNSTextView) {
-            guard textView.bounds.width > 0 else { return }
+            let padding = textView.textContainer?.lineFragmentPadding ?? 0
+            let usableWidth = textView.bounds.width - 2 * textView.textContainerInset.width - 2 * padding
+            guard usableWidth > 0 else { return }
             let font = textView.font ?? NSFont.systemFont(ofSize: NSFont.systemFontSize)
             let line = NSLayoutManager().defaultLineHeight(for: font)
             let inset = textView.textContainerInset.height
