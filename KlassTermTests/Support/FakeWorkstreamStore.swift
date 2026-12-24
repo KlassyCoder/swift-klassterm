@@ -67,6 +67,13 @@ final class FakeWorkstreamStore: WorkstreamStore {
     /// Pane Actions slice 5: every SUCCESSFUL `updatePaneSessionID` write,
     /// in order, so a test can assert exactly which ids were adopted.
     private(set) var sessionIDWrites: [UUID?] = []
+    /// Hermes Agent Support (batch 4, rows D8 and SP-H2w): every SUCCESSFUL
+    /// `updatePaneSessionID` write with the pane it targeted and the value
+    /// that pane's row held immediately before it, so a test can observe
+    /// the row at the instant a spawn persists its handle (the pre-spawn
+    /// point), even when the spawn itself ran synchronously inside
+    /// `openPane`.
+    private(set) var sessionIDWriteLog: [(paneID: PaneID, prior: UUID?, written: UUID?)] = []
     /// Pane Actions slice 5: every SUCCESSFUL `updatePaneSessionTitle`
     /// write, in order, as `(pane, title)`.
     private(set) var sessionTitleWrites: [(paneID: PaneID, title: String?)] = []
@@ -274,8 +281,10 @@ final class FakeWorkstreamStore: WorkstreamStore {
         guard let index = panes.firstIndex(where: { $0.id == id }) else {
             throw WorkstreamStoreError.paneNotFound(id)
         }
+        let prior = panes[index].claudeSessionId
         panes[index].claudeSessionId = sessionID
         sessionIDWrites.append(sessionID)
+        sessionIDWriteLog.append((paneID: id, prior: prior, written: sessionID))
     }
 
     /// Pane Actions slice 5: mirrors `updatePaneSessionID`'s shape - a call

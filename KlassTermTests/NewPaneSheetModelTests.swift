@@ -1757,4 +1757,59 @@ struct NewPaneSheetModelTests {
         let untouched = try alphaModel(draft: SessionMCPSelectionDraft(), choices: c.choices)
         #expect(untouched.restorableProjectName(projects: f.all8, workstreamID: f.w1) == nil)
     }
+
+    // MARK: - Hermes Agent Support (batch 4): row D4 (e)
+
+    /// **Hermes row D4 (e), the section.** With a workstream and a current
+    /// project in place (so neither of the later precedence rules can be
+    /// what disables it), the MCP section for `.cli(.hermes)` is
+    /// `.disabled("Hermes Agent panes do not use session MCP servers.")`.
+    /// Paired positive in the same model: `.cli(.codex)` is `.enabled`.
+    /// The message is a literal, not the model's static.
+    ///
+    /// Production edit that makes this fail: gate `mcpSectionState` on
+    /// `carriesConversation` again (Hermes is `true` there), or make
+    /// `NewPaneType.usesSessionMCPServers` true for Hermes.
+    ///
+    /// **Predicted RED at the stub**: `usesSessionMCPServers` is stubbed
+    /// `true` for Hermes, so the section reads `.enabled`.
+    @Test func hermesPanesHaveNoSessionMCPSection() throws {
+        var model = NewPaneSheetModel()
+        model.seed(projectID: f.alpha.id, workstreamID: f.w1, in: f.all8)
+        model.paneType = .cli(.codex)
+        try #require(model.mcpSectionState(projects: f.all8, workstreamID: f.w1) == .enabled,
+                     "paired positive: a Codex pane with a workstream and project has an enabled section")
+
+        model.paneType = .cli(.hermes)
+        #expect(model.mcpSectionState(projects: f.all8, workstreamID: f.w1)
+            == .disabled("Hermes Agent panes do not use session MCP servers."))
+    }
+
+    /// **Hermes row D4 (e), the Open request.** A Hermes pane ignores the
+    /// MCP draft, so a draft built for (Alpha, w1) does not hold its Open to
+    /// that context: `openRequest` for w2 opens into w2 with the Hermes type.
+    /// Paired positive in the same model: the same request for `.cli(.codex)`
+    /// is held (`nil`), because Codex reads the draft.
+    ///
+    /// Production edit that makes this fail: hold `openRequest` to the
+    /// draft context on `carriesConversation` again, or make
+    /// `usesSessionMCPServers` true for Hermes.
+    ///
+    /// **Predicted RED at the stub**: `usesSessionMCPServers` is stubbed
+    /// `true` for Hermes, so the w2 request is `nil`.
+    @Test func aHermesOpenIsNotHeldToTheDraftContext() throws {
+        var model = NewPaneSheetModel()
+        model.seed(projectID: f.alpha.id, workstreamID: f.w1, in: f.all8)
+        let draft = SessionMCPSelectionDraft(selection: .explicit([f.serverID]))
+        model.installDraft(draft, choices: [], for: f.context(f.alpha, f.w1))
+
+        model.paneType = .cli(.codex)
+        try #require(model.openRequest(projects: f.all8, workstreamID: f.w2) == nil,
+                     "paired positive: a Codex Open is held to the draft's context")
+
+        model.paneType = .cli(.hermes)
+        let request = model.openRequest(projects: f.all8, workstreamID: f.w2)
+        #expect(request?.workstreamID == f.w2, "a Hermes Open was held to an MCP draft it never reads")
+        #expect(request?.paneType == .cli(.hermes))
+    }
 }
