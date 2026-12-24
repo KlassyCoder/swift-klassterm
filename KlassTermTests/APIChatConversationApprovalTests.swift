@@ -471,7 +471,7 @@ struct APIChatConversationApprovalTests {
             Issue.record("premise: the standing-approval send did not reach preparation")
             return
         }
-        try f.database.queue.write {
+        try await f.database.queue.write {
             try $0.execute(sql: "DELETE FROM aiProviderConversationApproval WHERE providerId = ?",
                            arguments: [f.provider.id.uuidString.lowercased()])
         }
