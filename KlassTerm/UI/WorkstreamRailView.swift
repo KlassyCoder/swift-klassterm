@@ -205,6 +205,7 @@ struct WorkstreamRailView: View {
                 onNewWorktreePaneInWorkstream: { onNewWorktreePaneInWorkstream(section.id) },
                 onMoveToNewWindow: { workspace.requestMoveToNewWindow(section.id, fromWindow: windowID) },
                 onCloseWorkstream: { stoppingActivePanes in workspace.closeWorkstream(section.id, inWindow: windowID, stoppingActivePanes: stoppingActivePanes) },
+                onWorkstreamCloseStopsHermesPane: { workspace.workstreamCloseStopsHermesPane(section.id) },
                 onDeleteWorkstream: { workspace.deleteWorkstream(id: section.id) },
                 onResumeWorkstream: { workspace.resumeWorkstream(id: section.id) },
                 messageLog: workspace.peerMessageLog(forWorkstream: section.id, inWindow: windowID),

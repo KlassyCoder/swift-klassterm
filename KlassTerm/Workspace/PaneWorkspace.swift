@@ -3771,11 +3771,10 @@ final class PaneWorkspace {
     /// Hermes Agent pane with a live child - resolved like
     /// `liveSessions(inWorkstream:)`. The header's close confirmation adds
     /// a fixed sentence when this is `true` (a running Hermes turn is only
-    /// disconnected and keeps running in Hermes).
-    ///
-    /// STUB (ship batch 5): always `false`.
+    /// disconnected and keeps running in Hermes). A dormant or exited
+    /// Hermes pane has no live child and does not count.
     func workstreamCloseStopsHermesPane(_ workstreamID: WorkstreamID) -> Bool {
-        false
+        liveSessions(inWorkstream: workstreamID).contains { $0.cli == .hermes && $0.hasLiveChild }
     }
 
     /// Row K9/SP-1'a: the confirmation dialog's names - the rail's own title
@@ -4663,9 +4662,6 @@ final class PaneWorkspace {
         /// `WorktreeTeardownConfirmation.message(for:)` adds the Hermes
         /// line when this is `.hermes`. It changes nothing about what a
         /// teardown removes or when.
-        ///
-        /// STUB (ship batch 5): declared, never set by
-        /// `presentTeardownPrompt`, and not read by `message(for:)`.
         var closingPaneCLI: CLIKind? = nil
 
         /// Explicit so `id` keeps its `UUID()` initializer and
@@ -4889,13 +4885,19 @@ final class PaneWorkspace {
         // ever landing here regardless.
         cancelCurrentTeardownProbe()
 
-        let prompt = WorktreeTeardownPrompt(
+        var prompt = WorktreeTeardownPrompt(
             paneID: paneID,
             worktreeRecord: record,
             measurements: .pending,
             changeCountMismatch: changeCountMismatch,
             owningWindowID: windowID
         )
+        // Hermes Agent Support (SP-H10): which CLI the closing pane runs,
+        // so the confirmation can say a Hermes turn survives the close.
+        // Display only; it changes nothing about what a teardown removes.
+        if let paneID {
+            prompt.closingPaneCLI = panes.first(where: { $0.id == paneID })?.cli
+        }
         teardownPrompt = prompt
 
         // Row T21: a pane-close prompt is always the console's - dismiss

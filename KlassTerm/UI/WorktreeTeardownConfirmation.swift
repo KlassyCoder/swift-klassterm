@@ -183,6 +183,12 @@ struct WorktreeTeardownConfirmation: ViewModifier {
         if case .resolved(_, _, let derivedData) = prompt.measurements, let derivedDataLine = derivedDataLine(for: derivedData) {
             lines.append(derivedDataLine)
         }
+        // Hermes Agent Support (SP-H10): KlassTerm cannot see or stop a
+        // turn running in the shared Hermes gateway, so say so where the
+        // user commits to removing the worktree.
+        if prompt.closingPaneCLI == .hermes {
+            lines.append("This is a Hermes Agent pane. Closing it only disconnects it from its Hermes session, so a turn that is still running continues in Hermes and may keep changing files in this worktree. Stop that turn in Hermes before removing the worktree.")
+        }
         lines.append("The branch itself is left in place; delete it separately from Manage Worktrees if wanted.")
         lines.append("This cannot be undone.")
         return lines.joined(separator: "\n")

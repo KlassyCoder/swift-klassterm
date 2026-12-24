@@ -70,6 +70,10 @@ struct WorkstreamHeaderRowView: View {
     /// windowID, stoppingActivePanes:)`. Called with `false` from the menu
     /// item, and with `true` only from the confirmation dialog.
     let onCloseWorkstream: (_ stoppingActivePanes: Bool) -> WorkstreamCloseOutcome
+    /// Hermes Agent Support (SP-H10): whether stopping this workstream's
+    /// running panes would disconnect a running Hermes pane. Asked at the
+    /// Close click, beside the active pane names.
+    var onWorkstreamCloseStopsHermesPane: () -> Bool = { false }
     let onDeleteWorkstream: () -> Void
     let onResumeWorkstream: () -> Void
     /// Inter-Session Messaging, Slice C: this workstream's message log,
@@ -95,6 +99,8 @@ struct WorkstreamHeaderRowView: View {
     /// recomputed for the dialog's own display, only for the confirm.
     @State private var isConfirmingClose = false
     @State private var pendingCloseActivePaneNames: [String] = []
+    /// Recorded at the same click as `pendingCloseActivePaneNames`.
+    @State private var pendingCloseIncludesHermesPane = false
 
     var body: some View {
         // Sidebar Polish (2026-10-14): `.top`, so the chevron sits level
@@ -241,7 +247,7 @@ struct WorkstreamHeaderRowView: View {
                 }
                 Button("Cancel", role: .cancel) {}
             } message: {
-                Text(Self.closeConfirmationMessage(activePaneNames: pendingCloseActivePaneNames))
+                Text(Self.closeConfirmationMessage(activePaneNames: pendingCloseActivePaneNames, includesHermesPane: pendingCloseIncludesHermesPane))
             }
         }
         .padding(.vertical, 4)
@@ -334,6 +340,7 @@ struct WorkstreamHeaderRowView: View {
                     break
                 case .needsConfirmation(let activePaneNames):
                     pendingCloseActivePaneNames = activePaneNames
+                    pendingCloseIncludesHermesPane = onWorkstreamCloseStopsHermesPane()
                     isConfirmingClose = true
                 case .refusedNotHostedHere:
                     break
@@ -397,8 +404,6 @@ struct WorkstreamHeaderRowView: View {
     /// `includesHermesPane` is `true`, one space and a fixed sentence
     /// saying a running Hermes turn keeps running follow; with `false`
     /// (the default) the message is unchanged.
-    ///
-    /// STUB (ship batch 5): `includesHermesPane` is ignored.
     static func closeConfirmationMessage(activePaneNames: [String], includesHermesPane: Bool = false) -> String {
         let count = activePaneNames.count
         let plural = count == 1 ? "pane" : "panes"
@@ -410,7 +415,10 @@ struct WorkstreamHeaderRowView: View {
             let more = count - 2
             list = "\(quoted[0]), \(quoted[1]) and \(more) more"
         }
-        return "This stops \(count) running \(plural): \(list). " + Self.closeConfirmationFixedSentence
+        let message = "This stops \(count) running \(plural): \(list). " + Self.closeConfirmationFixedSentence
+        return includesHermesPane
+            ? message + " A Hermes Agent pane is only disconnected; a turn it started keeps running in Hermes."
+            : message
     }
 
     /// "a" / "a and b" / "a, b and c" - never an Oxford comma before "and".
