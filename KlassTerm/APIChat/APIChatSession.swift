@@ -145,7 +145,7 @@ final class APIChatSession: Identifiable {
               consent.payloadClass == .conversationHistoryAndConfiguredCredential,
               let action = pendingDestinationAction
         else { return .refused }
-        pendingDestinationConsent = nil
+        setPendingDestinationConsent(nil)
         pendingDestinationAction = nil
         guard let configuration = destinationConfiguration(),
               configuration.provider.id == action.providerID,
@@ -164,30 +164,48 @@ final class APIChatSession: Identifiable {
     /// (test-first): sentinel `false`.
     var canRememberDestinationApproval: Bool { false }
 
-    /// STUB (test-first): sentinel `.refused`; never calls `requestSend`.
+    /// Sends the composer draft. Returns `nil` when the draft is blank, and
+    /// `.refused` without a request when it is over the message limit.
     func submitComposer() async -> APIChatActionResult? {
-        .refused
+        let captured = composer.text
+        guard APIChatComposerState.isSubmittable(captured) else { return nil }
+        guard !APIChatComposerState.exceedsMessageLimit(captured) else { return .refused }
+        let result = await requestSend(text: captured)
+        composer.applySendRequest(capturedText: captured, result: result)
+        return result
     }
 
-    /// STUB (test-first): sentinel `.refused`; no state change.
+    /// Confirms the pending consent, tracking the confirmation in the
+    /// composer. Returns `nil` when a confirmation is already in flight.
     func confirmComposerConsent(id: UUID, rememberForProvider: Bool) async -> APIChatActionResult? {
-        .refused
+        guard composer.beginConsentConfirmation(id: id) == .begin else { return nil }
+        let result = await confirmDestinationConsent(id: id, rememberForProvider: rememberForProvider)
+        composer.applyConsentConfirmation(id: id, result: result)
+        return result
     }
 
-    /// STUB (test-first): no-op.
-    func declineComposerConsent(id: UUID) {}
+    func declineComposerConsent(id: UUID) {
+        declineDestinationConsent(id: id)
+        composer.applyConsentDecline(id: id)
+    }
 
-    /// STUB (test-first): sentinel `.refused`; never calls `requestRetry`.
+    @discardableResult
     func retryFromComposer(turnID: UUID) async -> APIChatActionResult {
-        .refused
+        let result = await requestRetry(turnID: turnID)
+        composer.applyRetryRequest(result: result)
+        return result
     }
 
-    /// STUB (test-first): no-op.
-    func withdrawPendingDestinationConsent() {}
+    /// Drops a pending consent without sending, keeping the draft. The
+    /// workspace calls this when it closes the chat's workstream.
+    func withdrawPendingDestinationConsent() {
+        setPendingDestinationConsent(nil)
+        pendingDestinationAction = nil
+    }
 
     func declineDestinationConsent(id: UUID) {
         if pendingDestinationConsent?.id == id {
-            pendingDestinationConsent = nil
+            setPendingDestinationConsent(nil)
             pendingDestinationAction = nil
         }
     }
@@ -356,7 +374,7 @@ final class APIChatSession: Identifiable {
     }
 
     func cancel() {
-        pendingDestinationConsent = nil
+        setPendingDestinationConsent(nil)
         pendingDestinationAction = nil
         if case .preparing = state {
             generation += 1
@@ -384,7 +402,7 @@ final class APIChatSession: Identifiable {
         generation += 1
         requestTask?.cancel()
         requestTask = nil
-        pendingDestinationConsent = nil
+        setPendingDestinationConsent(nil)
         pendingDestinationAction = nil
         state = .unavailable(reason)
     }
@@ -469,8 +487,16 @@ final class APIChatSession: Identifiable {
             payloadClass: .conversationHistoryAndConfiguredCredential
         )
         pendingDestinationAction = action
-        pendingDestinationConsent = consent
+        setPendingDestinationConsent(consent)
         return .consentRequired(consent)
+    }
+
+    /// The only writer of `pendingDestinationConsent` after init. It keeps the
+    /// composer's consent marker in step, so a view that is not mounted when
+    /// the consent changes cannot leave a stale marker behind.
+    private func setPendingDestinationConsent(_ consent: APIChatDestinationConsent?) {
+        pendingDestinationConsent = consent
+        composer.synchronize(activeConsentID: consent?.id)
     }
 
     private func sendSnapshot() -> APIChatSendSnapshot? {
