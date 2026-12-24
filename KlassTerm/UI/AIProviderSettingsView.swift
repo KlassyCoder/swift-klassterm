@@ -539,8 +539,17 @@ nonisolated struct AIProviderRowSummary: Identifiable, Equatable, Sendable {
     let canToggleEnabled: Bool
     let canEdit: Bool
     let canDelete: Bool
+    /// The standing conversation approval line, or `nil` when the provider
+    /// has none (or approvals could not be read). STUB (test-first): never
+    /// set by `make`.
+    var conversationApprovalText: String? = nil
+    /// Whether the row's Revoke button is enabled. STUB (test-first): never
+    /// set by `make`.
+    var canRevokeConversationApproval: Bool = false
 
-    static func make(record: AIProviderRecord, isReadOnly: Bool) -> AIProviderRowSummary {
+    /// STUB (test-first): `conversationApproval` is ignored; the body is
+    /// unchanged.
+    static func make(record: AIProviderRecord, isReadOnly: Bool, conversationApproval: AIProviderConversationApproval? = nil) -> AIProviderRowSummary {
         let kindTag: String
         switch record.kind {
         case .openAICompatible: kindTag = "OpenAI-compatible"
@@ -730,6 +739,12 @@ final class AIProviderSettingsModel {
     func cancelDelete() {
         pendingDeletionID = nil
     }
+
+    /// STUB (test-first): no-op; revokes nothing and sets no message.
+    func revokeConversationApproval(id: UUID) {}
+
+    /// STUB (test-first): no-op.
+    func reloadConversationApprovals() {}
 }
 
 private extension AIProviderKind {
