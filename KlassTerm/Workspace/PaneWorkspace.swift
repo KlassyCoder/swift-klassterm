@@ -3769,6 +3769,18 @@ final class PaneWorkspace {
         return records.compactMap { record in panes.first(where: { $0.id == record.id }) }
     }
 
+    /// Hermes Agent Support Amendment 1, step 9 (SP-H10, row T3w): whether
+    /// closing `workstreamID` with its running panes stopped would stop a
+    /// Hermes Agent pane with a live child - resolved like
+    /// `liveSessions(inWorkstream:)`. The header's close confirmation adds
+    /// a fixed sentence when this is `true` (a running Hermes turn is only
+    /// disconnected and keeps running in Hermes).
+    ///
+    /// STUB (ship batch 5): always `false`.
+    func workstreamCloseStopsHermesPane(_ workstreamID: WorkstreamID) -> Bool {
+        false
+    }
+
     /// Row K9/SP-1'a: the confirmation dialog's names - the rail's own title
     /// (session title, else display name, with the ` #1`/` #2` suffix
     /// computed over the WHOLE workstream, matching what the rail shows),
@@ -4645,6 +4657,19 @@ final class PaneWorkspace {
         /// isWorktreesSheetPresented:host:)` is a pure host partition with
         /// no owner term of its own.
         let owningWindowID: WindowID
+
+        /// Hermes Agent Support Amendment 1, step 9 (SP-H10): the CLI of
+        /// the pane this prompt closes, read from its live session by
+        /// `presentTeardownPrompt`; `nil` when no pane is closed (the
+        /// Worktrees sheet path, the row 22 reconfirmation). A `var` with
+        /// a default so every existing construction compiles unchanged.
+        /// `WorktreeTeardownConfirmation.message(for:)` adds the Hermes
+        /// line when this is `.hermes`. It changes nothing about what a
+        /// teardown removes or when.
+        ///
+        /// STUB (ship batch 5): declared, never set by
+        /// `presentTeardownPrompt`, and not read by `message(for:)`.
+        var closingPaneCLI: CLIKind? = nil
 
         /// Explicit so `id` keeps its `UUID()` initializer and
         /// `owningWindowID` carries NO default: the signature IS the

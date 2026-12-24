@@ -392,7 +392,14 @@ struct WorkstreamHeaderRowView: View {
     /// confirmation's message, pinned literals. Names verbatim - never
     /// trimmed, never escaped - three or fewer listed in full, otherwise the
     /// first two and "and K more".
-    static func closeConfirmationMessage(activePaneNames: [String]) -> String {
+    ///
+    /// Hermes Agent Support Amendment 1, step 9 (row T3): when
+    /// `includesHermesPane` is `true`, one space and a fixed sentence
+    /// saying a running Hermes turn keeps running follow; with `false`
+    /// (the default) the message is unchanged.
+    ///
+    /// STUB (ship batch 5): `includesHermesPane` is ignored.
+    static func closeConfirmationMessage(activePaneNames: [String], includesHermesPane: Bool = false) -> String {
         let count = activePaneNames.count
         let plural = count == 1 ? "pane" : "panes"
         let quoted = activePaneNames.map { "“\($0)”" }
