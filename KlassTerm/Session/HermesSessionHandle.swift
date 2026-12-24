@@ -7,8 +7,9 @@ import Foundation
 /// **The title is 62 characters and leaves room for Hermes's lineage
 /// suffix.** Hermes resolves `-c T` by preferring the newest session titled
 /// `T #...` (`resolve_session_by_title`, a `LIKE 'T #%'` match) over `T`
-/// itself. After an in-pane branch that newest session is the branch the
-/// pane was on, so a later resume continues it; that only works while
+/// itself. After an unnamed in-pane branch that newest session is normally
+/// the branch the pane is on, so a later resume continues it (going back to
+/// an older branch with `/resume` is not followed); that only works while
 /// `T #N` still fits Hermes's 100-character title cap (`MAX_TITLE_LENGTH`).
 /// The title must stay at or under 97 characters (65 for `T #2` at 62).
 /// Re-check `MAX_TITLE_LENGTH`, `resolve_session_by_title` and
