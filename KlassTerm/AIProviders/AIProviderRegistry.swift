@@ -116,6 +116,31 @@ final class AIProviderRegistry {
         } catch { return .saveFailed("could not delete provider") }
     }
 
+    // MARK: - Conversation approvals
+
+    /// The approvals as last loaded, for the settings UI only. Send
+    /// decisions never read this map (Amendment 1, 3.4).
+    private(set) var conversationApprovals: [UUID: AIProviderConversationApproval] = [:]
+    private(set) var conversationApprovalLoadFailure: String?
+
+    /// STUB (test-first): sentinel `false`.
+    var canStoreConversationApprovals: Bool { false }
+
+    /// STUB (test-first): sentinel `nil`.
+    func conversationApproval(for providerID: UUID) -> AIProviderConversationApproval? { nil }
+
+    /// STUB (test-first): sentinel `false`; never reads the store.
+    func hasConversationApproval(providerID: UUID, kind: AIProviderKind, origin: APIChatOrigin) -> Bool { false }
+
+    /// STUB (test-first): sentinel `false`; writes nothing.
+    func approveConversationDestination(providerID: UUID, kind: AIProviderKind, origin: APIChatOrigin) -> Bool { false }
+
+    /// STUB (test-first): sentinel `false`; deletes nothing.
+    func revokeConversationApproval(providerID: UUID) -> Bool { false }
+
+    /// STUB (test-first): no-op.
+    func reloadConversationApprovals() {}
+
     func credential(for id: UUID) -> Result<String?, SecureValueError> {
         guard let provider = providers.first(where: { $0.id == id }) else { return .failure(.notFound) }
         guard case .unsupported = provider.kind else {

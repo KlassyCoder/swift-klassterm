@@ -64,6 +64,9 @@ final class APIChatSession: Identifiable {
     private(set) var pendingSystemPromptChangeID: UUID?
     private(set) var hasUnseenReply = false
     var composer = APIChatComposerState()
+    /// Set when an "Always Allow" send started but its approval could not be
+    /// saved. STUB (test-first): never set.
+    private(set) var destinationApprovalNotice: String?
 
     @ObservationIgnored private let providers: AIProviderRegistry
     @ObservationIgnored private let store: any APIChatStore
@@ -133,8 +136,11 @@ final class APIChatSession: Identifiable {
         }
     }
 
+    /// STUB (test-first): `rememberForProvider` is ignored, so "Always
+    /// Allow for This Provider" never writes an approval and never sets
+    /// `destinationApprovalNotice`. The body is unchanged.
     @discardableResult
-    func confirmDestinationConsent(id: UUID) async -> APIChatActionResult {
+    func confirmDestinationConsent(id: UUID, rememberForProvider: Bool = false) async -> APIChatActionResult {
         guard let consent = pendingDestinationConsent, consent.id == id,
               consent.payloadClass == .conversationHistoryAndConfiguredCredential,
               let action = pendingDestinationAction
@@ -153,6 +159,10 @@ final class APIChatSession: Identifiable {
         case .retry(let turnID, _, _, _): return await retry(turnID: turnID, authorizedDestination: configuration.destination) ? .started : .refused
         }
     }
+
+    /// Whether "Always Allow for This Provider" can be offered. STUB
+    /// (test-first): sentinel `false`.
+    var canRememberDestinationApproval: Bool { false }
 
     /// STUB (test-first): sentinel `.refused`; never calls `requestSend`.
     func submitComposer() async -> APIChatActionResult? {
