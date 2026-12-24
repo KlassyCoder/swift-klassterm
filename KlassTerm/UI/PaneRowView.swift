@@ -233,17 +233,17 @@ struct PaneRowView: View {
         // a hook token, so it shows no badge in ANY channel state - checked
         // before the state guard below, since `.shell` must never be
         // badged "Attention unavailable" either.
-        guard cli != .shell else { return nil }
+        // Hermes Agent Support (Q5): a Hermes pane registers no hook token
+        // either, so a badge would sit on every Hermes pane forever;
+        // `needsYouAvailability` carries the reason instead.
+        guard cli.supportsPerSpawnChannels else { return nil }
         guard state.isUnavailableToTheUser else { return nil }
         switch cli {
         case .claude:
             return "Attention unavailable"
         case .codex:
             return "Attention unavailable - session will not resume"
-        case .hermes:
-            // STUB (ship batch 1): sentinel until implementation.
-            return "STUB"
-        case .shell:
+        case .hermes, .shell:
             // Unreachable: the guard above returns first.
             return nil
         }

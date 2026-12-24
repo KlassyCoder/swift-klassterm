@@ -51,10 +51,13 @@ struct DormantPaneView: View {
     /// is the belt to that suspenders - `.shell` never shows a session id
     /// regardless of what `sessionID` carries).
     static func sessionLineText(cli: CLIKind, sessionID: UUID?) -> String {
-        // STUB (ship batch 1): sentinel for Hermes until implementation.
-        guard cli != .hermes else { return "STUB" }
         guard cli != .shell, let sessionID else {
             return noSessionText(cli: cli)
+        }
+        // Hermes Agent Support: a Hermes pane names the session title it
+        // resumes (lowercase handle), the string to look for in Hermes.
+        if cli == .hermes {
+            return "Hermes session: " + HermesSessionHandle.title(for: sessionID)
         }
         return "Session: \(sessionID.uuidString)"
     }
@@ -80,8 +83,7 @@ struct DormantPaneView: View {
         case .codex:
             return "No session ID until Codex starts"
         case .hermes:
-            // STUB (ship batch 1): sentinel until implementation.
-            return "STUB"
+            return "No session yet"
         case .shell:
             return "Terminal panes start a new shell"
         }
@@ -93,23 +95,26 @@ struct DormantPaneView: View {
     /// than "Resume" even though it calls the same `session.resume()`.
     static func dormantActionTitle(cli: CLIKind) -> String {
         switch cli {
-        case .claude, .codex:
+        case .claude, .codex, .hermes:
             return "Resume"
-        case .hermes:
-            // STUB (ship batch 1): sentinel until implementation.
-            return "STUB"
         case .shell:
             return "Start Shell"
         }
     }
 
-    /// Hermes Agent Support: the `.resumeFailed` detail line. STUB (ship
-    /// batch 1): every arm returns a sentinel and `stateContent` does not
-    /// call it yet.
+    /// Hermes Agent Support: the `.resumeFailed` detail line. Claude and
+    /// Codex keep the literal that was inline in `stateContent`; `.shell`
+    /// never reaches `.resumeFailed` and shares it. The Hermes text names
+    /// the session title in curly quotes and hedges, because a miss can
+    /// also mean the gateway failed to start (not only that the session is
+    /// gone), and `hermes sessions list` truncates titles so the text does
+    /// not send the user there.
     static func resumeFailedDetailText(cli: CLIKind, sessionID: UUID, exitReason: String) -> String {
         switch cli {
-        case .claude, .codex, .hermes, .shell:
-            return "STUB"
+        case .claude, .codex, .shell:
+            return "Session \(sessionID.uuidString) could not be resumed (\(exitReason))."
+        case .hermes:
+            return "Hermes could not resume the session titled \u{201C}\(HermesSessionHandle.title(for: sessionID))\u{201D} (\(exitReason)). If that session still exists under another title, renaming it back to this title in Hermes reconnects this pane. Start fresh session creates a new Hermes session for this pane."
         }
     }
 
@@ -131,7 +136,7 @@ struct DormantPaneView: View {
             VStack(alignment: .leading, spacing: 4) {
                 Text("Conversation not found")
                     .font(.headline)
-                Text("Session \(sessionID.uuidString) could not be resumed (\(Self.describeExitReason(rawWaitStatus))).")
+                Text(Self.resumeFailedDetailText(cli: session.cli, sessionID: sessionID, exitReason: Self.describeExitReason(rawWaitStatus)))
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .textSelection(.enabled)

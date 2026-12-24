@@ -76,6 +76,13 @@ struct CLIChooser: View {
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
+
+            if let limits = selection.capabilityLimitsDisclosure {
+                Text(limits)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
     }
 }
@@ -114,20 +121,17 @@ nonisolated enum NewPaneType: Hashable, Sendable {
     /// without it; nil for every other type.
     var hookTrustDisclosure: String? { cli?.hookTrustDisclosure }
 
-    /// Hermes Agent Support: what the selected CLI's panes lack. STUB (ship
-    /// batch 1): sentinel for every type; `body` does not render it yet.
-    var capabilityLimitsDisclosure: String? { "STUB" }
+    /// Hermes Agent Support: what the selected CLI's panes lack, rendered
+    /// by `CLIChooser.body` beside the picker; nil for every other type.
+    var capabilityLimitsDisclosure: String? { cli?.capabilityLimitsDisclosure }
 
     /// Hermes Agent Support: whether this pane type reads a session MCP
-    /// selection. STUB (ship batch 1a): `.cli(.hermes)` is `true` (wrong)
-    /// until implementation; every other arm is final.
+    /// selection. Exhaustive, no `default:`: a new type must decide.
     var usesSessionMCPServers: Bool {
         switch self {
         case .cli(.claude), .cli(.codex):
             return true
-        case .cli(.hermes):
-            return true
-        case .cli(.shell), .apiChat:
+        case .cli(.hermes), .cli(.shell), .apiChat:
             return false
         }
     }

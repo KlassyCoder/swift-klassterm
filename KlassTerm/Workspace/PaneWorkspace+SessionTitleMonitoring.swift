@@ -38,10 +38,7 @@ extension PaneWorkspace {
                 : pane.codexSessionIndexPath
             guard let path else { return nil }
             return SessionTitleSource(cli: .codex, sessionID: sessionID, path: path)
-        case .hermes:
-            // STUB (ship batch 1): as `.shell`.
-            return nil
-        case .shell:
+        case .hermes, .shell:
             return nil
         }
     }

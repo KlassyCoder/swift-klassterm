@@ -34,8 +34,7 @@ nonisolated enum PeerMessageLimits {
         switch cli {
         case .claude: return claudeContextBudgetUTF16
         case .codex: return codexContextBudgetUTF16
-        case .hermes: return Int.max // STUB (ship batch 1)
-        case .shell: return 0
+        case .hermes, .shell: return 0
         }
     }
 }
