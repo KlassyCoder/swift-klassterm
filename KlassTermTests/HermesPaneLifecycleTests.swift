@@ -17,7 +17,7 @@ import Testing
 /// agent kind to `/fixture/agent/bin/agent`).
 ///
 /// **Provenance of every expected value.** Titles are literals copied from
-/// Amendment 1 section 3.1, or, for a UUID minted during the test, built by
+/// Amendment 2 section 5.1 (the 62-character handle, batch B6), or, for a UUID minted during the test, built by
 /// hand here from the literal prefix and suffix (`handBuiltTitle(for:)`),
 /// never by calling `HermesSessionHandle.title(for:)`. Refusal texts are
 /// copied from `PaneSession.attemptSpawn` as literals.
@@ -34,17 +34,18 @@ struct HermesPaneLifecycleTests {
     // MARK: - Literals with independent provenance
 
     static let titlePrefixLiteral = "KlassTerm "
-    static let titleSuffixLiteral = " - resume handle of a KlassTerm pane; do not rename it"
+    static let titleSuffixLiteral = " - do not rename"
 
     static let fixtureUUIDString = "E621E1F8-C36C-495A-93FC-0C247A3E6E5F"
-    /// Amendment 1 section 3.1, written out by hand (100 characters).
-    static let fixtureTitle = "KlassTerm e621e1f8-c36c-495a-93fc-0c247a3e6e5f - resume handle of a KlassTerm pane; do not rename it"
+    /// Amendment 2 section 5.1, written out by hand (10 + 36 + 16 = 62
+    /// characters).
+    static let fixtureTitle = "KlassTerm e621e1f8-c36c-495a-93fc-0c247a3e6e5f - do not rename"
 
     /// K6 proxy: an id this build never minted for a Hermes pane (shaped
     /// like a Claude id an older build could write), and its title written
-    /// out by hand.
+    /// out by hand (62 characters, Amendment 2 section 5.1).
     static let foreignUUIDString = "0F1E2D3C-4B5A-4978-8695-A4B3C2D1E0F9"
-    static let foreignTitle = "KlassTerm 0f1e2d3c-4b5a-4978-8695-a4b3c2d1e0f9 - resume handle of a KlassTerm pane; do not rename it"
+    static let foreignTitle = "KlassTerm 0f1e2d3c-4b5a-4978-8695-a4b3c2d1e0f9 - do not rename"
 
     /// The resolved executable's directory under the fixture locator.
     static let agentDirectory = "/fixture/agent/bin"
@@ -74,7 +75,8 @@ struct HermesPaneLifecycleTests {
 
     private static func fixtureUUID() throws -> UUID {
         let id = try uuid(fixtureUUIDString)
-        try #require(fixtureTitle.count == 100, "premise: the fixture title literal is 100 characters")
+        try #require(titleSuffixLiteral.count == 16, "premise: the suffix literal is 16 characters")
+        try #require(fixtureTitle.count == 62, "premise: the fixture title literal is 62 characters")
         try #require(handBuiltTitle(for: id) == fixtureTitle, "premise: the hand-built title equals the literal title")
         return id
     }
@@ -172,6 +174,9 @@ struct HermesPaneLifecycleTests {
     /// the secret entry present, `messagingState == .available`,
     /// `mints.count == 0`, argv `["STUB"]`; the closing `#require` on the
     /// minted handle then halts. Attempt directory and `.unknown` pass.
+    /// **Predicted RED at the B6 stub** (Amendment 2): only the argv
+    /// equality with the fresh form of the hand-built 62-character title
+    /// (the stub still builds Amendment 1's 100-character title).
     @Test func aFreshHermesSpawnGetsNoHookTokenMCPOrMessagingChannel() throws {
         let codex = try S.make(cli: .codex)
         defer { S.finish(codex) }
@@ -222,6 +227,9 @@ struct HermesPaneLifecycleTests {
     ///
     /// **Predicted RED at the stub**: the reason is `nil` (the pane is
     /// `.running`), `startedRequests.count == 1`, `attempts.count == 0`.
+    /// **Predicted RED at the B6 stub** (Amendment 2): only the argv
+    /// equality with the fresh form of the hand-built 62-character title
+    /// (the stub still builds Amendment 1's 100-character title).
     @Test func aRefusedHandlePersistStartsNothing() throws {
         let f = try S.make(cli: .hermes)
         defer { S.finish(f) }
@@ -266,6 +274,9 @@ struct HermesPaneLifecycleTests {
     /// **Predicted RED at the stub**: argv `["STUB"]`, `tokens == 1`,
     /// `resolverCalls == 1`, secret entry present, `messagingState ==
     /// .available`. Mint count, attempt directory and `.unknown` pass.
+    /// **Predicted RED at the B6 stub** (Amendment 2): only the argv
+    /// equality with the 62-character literal title (the stub still builds
+    /// Amendment 1's 100-character title).
     @Test func aResumedHermesSpawnGetsNoChannelAndAsksForItsTitle() throws {
         let u = try Self.fixtureUUID()
 
@@ -363,6 +374,8 @@ struct HermesPaneLifecycleTests {
     /// **Predicted RED at the stub**: every Hermes signal record is
     /// `[SIGKILL]`, and the respawn's argv is `["STUB"]`. SOLO for a
     /// falsifier: awaits the restart hop.
+    /// **Predicted RED at the B6 stub** (Amendment 2): only the respawn's
+    /// argv equality with the 62-character literal title.
     @Test func closeQuitAndRestartSendSIGTERMAndRestartResumesTheTitle() async throws {
         let u = try Self.fixtureUUID()
 
@@ -420,6 +433,9 @@ struct HermesPaneLifecycleTests {
     ///
     /// **Predicted RED at the stub**: `minted.count == 0`; the `#require`
     /// on three handles halts.
+    /// **Predicted RED at the B6 stub** (Amendment 2): the three per-spawn
+    /// argv equalities with the fresh form of each hand-built 62-character
+    /// title; the mint assertions pass.
     @Test func startFreshTwiceMintsThreeDistinctHandlesNoneFromThePaneID() throws {
         let f = try S.make(cli: .hermes)
         defer { S.finish(f) }
@@ -553,6 +569,9 @@ struct HermesPaneLifecycleTests {
     /// **Predicted RED at the stub**: the reason is `nil` and
     /// `startedRequests.count == 1` after Start fresh; then the retry's
     /// running premise fails (the stub's restart leaves `.terminating`).
+    /// **Predicted RED at the B6 stub** (Amendment 2): only
+    /// `request.arguments == freshArgv(u2)` (100-character title in argv);
+    /// the `!contains(fixtureTitle)` negative passes.
     @Test func aRefusedPersistOnStartFreshNeverResumesTheOldHandle() throws {
         let u = try Self.fixtureUUID()
         let f = try S.make(cli: .hermes, sessionID: u, initialState: .resumeFailed(sessionID: u, rawWaitStatus: 256))
@@ -687,9 +706,12 @@ struct HermesPaneLifecycleTests {
     /// stored one was not minted for Hermes; resume a different title.
     ///
     /// **Predicted RED at the stub**: argv `["STUB"]`.
+    /// **Predicted RED at the B6 stub** (Amendment 2): only the argv
+    /// equality with the 62-character literal title (the stub still builds
+    /// Amendment 1's 100-character title).
     @Test func aForeignStoredIDResumesWithExactlyItsOwnTitle() throws {
         let foreign = try Self.uuid(Self.foreignUUIDString)
-        try #require(Self.foreignTitle.count == 100, "premise: the foreign title literal is 100 characters")
+        try #require(Self.foreignTitle.count == 62, "premise: the foreign title literal is 62 characters")
         try #require(Self.handBuiltTitle(for: foreign) == Self.foreignTitle, "premise: the hand-built title equals the literal")
         let f = try S.make(cli: .hermes, sessionID: foreign)
         defer { S.finish(f) }

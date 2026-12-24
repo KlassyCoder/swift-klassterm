@@ -388,7 +388,19 @@ struct CLIExecutableLocatorTests {
         // a suite read can fall through to the test host's own domain, so a
         // real Hermes override left on the host would decide the first
         // assertion below. Clear it explicitly.
-        UserDefaults.standard.removeObject(forKey: "KlassTermHermesPath")
+        // Row R12 (Amendment 2, D12): save the host's own value and restore it
+        // when this test returns, so clearing it never deletes an operator's
+        // real override.
+        let hermesOverrideKey = "KlassTermHermesPath"
+        let hermesOverridePrior = UserDefaults.standard.object(forKey: hermesOverrideKey)
+        defer {
+            if let hermesOverridePrior {
+                UserDefaults.standard.set(hermesOverridePrior, forKey: hermesOverrideKey)
+            } else {
+                UserDefaults.standard.removeObject(forKey: hermesOverrideKey)
+            }
+        }
+        UserDefaults.standard.removeObject(forKey: hermesOverrideKey)
         let (defaults, suiteName) = makeDefaults()
         defer { defaults.removePersistentDomain(forName: suiteName) }
 

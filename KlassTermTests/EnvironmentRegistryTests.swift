@@ -1122,12 +1122,13 @@ struct EnvironmentRegistryTests {
         return CLIExecutableLocator(defaults: defaults, candidatePaths: { _ in ["/bin/ls"] }, isExecutable: { _ in true })
     }
 
-    private func session(project: UUID?, running: Bool) throws -> PaneSession {
+    private func session(project: UUID?, running: Bool, cli: CLIKind = .claude) throws -> PaneSession {
         let session = PaneSession(
             identity: PaneIdentity(folderPath: PerWindowWorkspaceFixture.makeTempDirectory()),
             port: FakeChildProcessPort(),
             spawnPermitted: true,
             projectID: project,
+            cli: cli,
             locator: try Self.locator()
         )
         if running {
@@ -1163,6 +1164,81 @@ struct EnvironmentRegistryTests {
         #expect(registry.affectedRunningPaneCount(scope: Self.projectQ, livePanes: panes) == 1)
         #expect(registry.affectedRunningPaneCount(scope: nil, livePanes: panes) == 3)
         #expect(registry.affectedRunningPaneCount(scope: UUID(), livePanes: panes) == 0)
+    }
+
+    // MARK: - E7, E8: Hermes Agent panes never receive KlassTerm variables (Amendment 2, D11)
+
+    /// **Row E7 (Hermes Agent Support Amendment 2, SP-H9b).** The footer's
+    /// "running panes use the previous values" count excludes panes that
+    /// never receive KlassTerm variables (Hermes Agent), in both overloads.
+    ///
+    /// Fixture (premises checked below): (1) Claude, P, running; (2)
+    /// Hermes, P, running; (3) Hermes, no project, running; (4) Codex, Q,
+    /// running; (5) Terminal, no project, running; (6) Claude, P, idle. The
+    /// registry holds one Q-scoped variable `X`.
+    ///
+    /// Expected (Amendment 2 section 3.5, derived by hand from the
+    /// fixture): scope P = 1 (pane 1; today 2), scope Q = 1 (pane 4; today
+    /// 1), global = 3 (panes 1, 4, 5; today 5), global for `X` = 2 (panes 1
+    /// and 5: 4 is excluded by Q's own `X`, 2 and 3 as Hermes; today 4),
+    /// scope P for `X` = 1 (falls through to the plain overload). The
+    /// Claude, Codex and Terminal panes counted in the same body are the
+    /// positives for every Hermes exclusion.
+    ///
+    /// Production edit that makes this fail: drop the
+    /// `receivesKlassTermEnvironment` filter from the plain overload (P
+    /// reads 2, global 5, P for `X` 2) or from the override-aware overload
+    /// (global for `X` reads 4); filter on `cli != .shell` or another kind.
+    ///
+    /// **Predicted RED at the B6 stub** (no filter yet): `2 == 1` at scope
+    /// P, `5 == 3` global, `4 == 2` global for `X`, `2 == 1` at P for `X`;
+    /// scope Q passes (1).
+    @Test func affectedRunningPaneCountLeavesOutHermesAgentPanes() throws {
+        let claudeP = try session(project: Self.projectP, running: true, cli: .claude)
+        let hermesP = try session(project: Self.projectP, running: true, cli: .hermes)
+        let hermesNoProject = try session(project: nil, running: true, cli: .hermes)
+        let codexQ = try session(project: Self.projectQ, running: true, cli: .codex)
+        let terminal = try session(project: nil, running: true, cli: .shell)
+        let idleClaudeP = try session(project: Self.projectP, running: false, cli: .claude)
+        let panes = [claudeP, hermesP, hermesNoProject, codexQ, terminal, idleClaudeP]
+
+        let expectedKinds: [CLIKind] = [.claude, .hermes, .hermes, .codex, .shell, .claude]
+        try #require(panes.map(\.cli) == expectedKinds, "fixture premise: each pane runs the CLI the row lists")
+        try #require(panes.map { $0.state == .running } == [true, true, true, true, true, false], "fixture premise: panes 1-5 run and pane 6 is idle")
+        try #require(panes.map(\.projectID) == [Self.projectP, Self.projectP, nil, Self.projectQ, nil, Self.projectP], "fixture premise: each pane's project is the row's")
+
+        let registry = makeFixture(rows: [Self.plain("X", "q-value", project: Self.projectQ)]).registry
+        try #require(registry.variables.contains { $0.name == "X" && $0.projectId == Self.projectQ }, "fixture premise: the registry holds Q's own X")
+
+        #expect(registry.affectedRunningPaneCount(scope: Self.projectP, livePanes: panes) == 1, "a running Hermes pane in P counted as using the previous values")
+        #expect(registry.affectedRunningPaneCount(scope: Self.projectQ, livePanes: panes) == 1, "control: Q's running Codex pane")
+        #expect(registry.affectedRunningPaneCount(scope: nil, livePanes: panes) == 3, "running Hermes panes counted for a global edit")
+        #expect(registry.affectedRunningPaneCount(scope: nil, variableName: "X", livePanes: panes) == 2, "the override-aware count includes Hermes panes")
+        #expect(registry.affectedRunningPaneCount(scope: Self.projectP, variableName: "X", livePanes: panes) == 1, "a project-scoped override-aware count did not fall through to the filtered plain count")
+    }
+
+    /// **Row E8 (Hermes Agent Support Amendment 2, D11).** The Environment
+    /// settings intro is the pinned literal (it no longer says the
+    /// variables apply to every pane), and the view renders exactly
+    /// `Text(Self.introText)`; the old "These variables apply to every
+    /// pane." sentence is gone from the file. Vacuity guard: the scanned
+    /// source is `EnvironmentSettingsView`'s.
+    ///
+    /// Production edit that makes this fail: keep "apply to every pane" in
+    /// the intro; define `introText` but leave the inline literal in the
+    /// view's `Text(...)`.
+    ///
+    /// **Predicted RED at the B6 stub**: the literal (`"STUB"`), the
+    /// `Text(Self.introText)` scan (absent), and the old sentence (still
+    /// present).
+    @Test func theEnvironmentSettingsIntroNoLongerClaimsEveryPane() throws {
+        let expected = "These variables apply to Claude Code, Codex and Terminal panes; Hermes Agent panes do not receive them. A project's own variables are set in its Project Settings, in the Projects window."
+        #expect(EnvironmentSettingsView.introText == expected)
+
+        let source = try NewWorktreeTargetTests.strippedSource("UI/EnvironmentSettingsView.swift")
+        try #require(source.contains("struct EnvironmentSettingsView"), "scan premise: this is the settings view's source")
+        #expect(NewWorktreeTargetTests.occurrences(of: "Text(Self.introText)", in: source) == 1, "the view does not render Text(Self.introText)")
+        #expect(!source.contains("These variables apply to every pane."), "the settings view still says the variables apply to every pane")
     }
 
     // MARK: - V25: the Keychain service

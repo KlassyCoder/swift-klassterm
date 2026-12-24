@@ -381,6 +381,15 @@ struct WorkstreamHeaderRowView: View {
         return message
     }
 
+    /// Hermes Agent Support Amendment 2 (D10, step 11): the Delete
+    /// Workstream message as a pure function, adding the Hermes sentence
+    /// (and dropping "unmodified") when the delete stops a running Hermes
+    /// pane. TEST-FIRST STUB (batch B6): returns a sentinel; the header
+    /// still renders the private property above until I5.
+    static func deleteConfirmationMessage(paneCount: Int, worktreeCount: Int, mcpServerCount: Int, includesHermesPane: Bool = false) -> String {
+        "STUB"
+    }
+
     private func commitRename() {
         let trimmed = renameText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {

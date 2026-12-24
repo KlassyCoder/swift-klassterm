@@ -368,10 +368,13 @@ struct CodexNetworkAccessSpawnTests {
             expected = ["-l"]
         case .hermes:
             // The fixture UUID 12345678-1234-4234-8234-123456789ABC
-            // lowercased between Amendment 1's literal prefix and suffix:
-            // 10 + 36 + 54 = 100 characters.
-            let title = "KlassTerm 12345678-1234-4234-8234-123456789abc - resume handle of a KlassTerm pane; do not rename it"
-            #expect(title.count == 100, "premise: the hand-written Hermes title is 100 characters")
+            // lowercased between Amendment 2's literal prefix and suffix
+            // (section 5.1): 10 + 36 + 16 = 62 characters. Predicted RED at
+            // the B6 stub (this arm only): `request.arguments == expected`,
+            // because the stub still builds Amendment 1's 100-character
+            // title.
+            let title = "KlassTerm 12345678-1234-4234-8234-123456789abc - do not rename"
+            #expect(title.count == 62, "premise: the hand-written Hermes title is 62 characters")
             expected = ["chat", "-c", title]
         case .claude, .codex:
             expected = ["--resume", id.uuidString]

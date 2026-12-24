@@ -42,6 +42,12 @@ struct EnvironmentSettingsView: View {
 
     @Environment(\.openWindow) private var openWindow
 
+    /// Hermes Agent Support Amendment 2 (D11, step 13): the settings intro,
+    /// which must not claim the variables reach every pane (Hermes Agent
+    /// panes never receive them). TEST-FIRST STUB (batch B6): a sentinel,
+    /// and the view still renders its inline literal until I5.
+    static let introText = "STUB"
+
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {

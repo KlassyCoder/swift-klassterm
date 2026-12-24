@@ -1148,6 +1148,17 @@ struct AsyncTeardownPromptTests {
     /// mismatch path for the third), never hand-built. Falsifying edits:
     /// return `.performTeardownDirectly` for a `paneID != nil` prompt;
     /// hardcode `isReconfirmation: false`.
+    ///
+    /// **Hermes Agent Support Amendment 2 (D9, batch B6), inverted pin:**
+    /// the pane request now carries the closing pane's CLI,
+    /// `closingPaneCLI: .claude` (the fixture pane is opened with
+    /// `cli: .claude`), so the row 22 re-confirmation can repeat the Hermes
+    /// line. Falsifying edit added: build the pane request without
+    /// `closingPaneCLI: prompt.closingPaneCLI` in
+    /// `teardownConfirmationDecision`. **Predicted RED at the B6 stub** on
+    /// the `.closePaneWithTeardown` equality only (the stub's request
+    /// carries `closingPaneCLI == nil`); the premise on the prompt's own
+    /// CLI passes (I4 behaviour).
     @Test func theDestructiveDecisionFollowsThePromptsShape() async throws {
         let root = try makeTempRoot()
         let git = ScriptedGitWorktreeService()
@@ -1160,8 +1171,9 @@ struct AsyncTeardownPromptTests {
         #expect(await workspace.awaitTeardownPromptResolution(), "premise: resolved")
         let resolvedPanePrompt = try #require(workspace.teardownPrompt)
         let paneAuthorization = try #require(WorktreeTeardownConfirmation.actions(for: resolvedPanePrompt, now: now).authorization)
+        try #require(resolvedPanePrompt.closingPaneCLI == .claude, "premise: the pane-close prompt records the fixture pane's CLI, Claude")
         #expect(workspace.teardownConfirmationDecision(for: resolvedPanePrompt, authorization: paneAuthorization)
-            == .closePaneWithTeardown(fixture.paneID, PaneWorkspace.WorktreeTeardownRequest(worktreeID: fixture.worktreeID, authorization: paneAuthorization, owningWindowID: resolvedPanePrompt.owningWindowID)))
+            == .closePaneWithTeardown(fixture.paneID, PaneWorkspace.WorktreeTeardownRequest(worktreeID: fixture.worktreeID, authorization: paneAuthorization, owningWindowID: resolvedPanePrompt.owningWindowID, closingPaneCLI: .claude)))
         #expect(panePrompt.paneID == fixture.paneID)
         workspace.dismissTeardownPrompt()
 

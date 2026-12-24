@@ -2,21 +2,25 @@ import Foundation
 import Testing
 @testable import KlassTerm
 
-/// Hermes Agent Support, test batch 2: the launch plan and the handle title
-/// (rows L1-L4, H1-H3; safety properties SP-H1, SP-H7 and the launch half
-/// of SP-H8).
+/// Hermes Agent Support, test batch 2 (literals and rows H1', H2, H3'
+/// rewritten in batch B6 for Amendment 2): the launch plan and the handle
+/// title (rows L1-L4, H1', H2, H3'; safety properties SP-H1, SP-H7' and the
+/// launch half of SP-H8').
 ///
 /// A Hermes pane has no Hermes session id KlassTerm can capture, so
 /// KlassTerm mints a UUID, persists it before spawn exactly as it does for
 /// Claude, and names the Hermes session after it:
 /// `hermes chat -c <title> --create-if-missing` the first time and
-/// `hermes chat -c <title>` on every later launch. The title spends
-/// Hermes's whole 100-character title budget (Amendment 1, D1), so no
-/// `<title> #...` sibling, which Hermes's resolver would prefer over the
-/// title itself, can ever be stored.
+/// `hermes chat -c <title>` on every later launch. Amendment 2 (D7)
+/// reverses Amendment 1's 100-character title: the title is 62 characters
+/// (`"KlassTerm " + uuid + " - do not rename"`, 10 + 36 + 16), which leaves
+/// 38 characters of Hermes's 100-character cap for the ` #N` lineage suffix
+/// Hermes's `/branch` and `/rewind fork` give a child session. A resume
+/// follows Hermes's own `-c` rule (exactly `<title>`, or the newest
+/// `<title> #...`).
 ///
 /// **Provenance of every expected value.** The fixture title and the two
-/// argv shapes are literals copied from Amendment 1 section 3.1. For a
+/// argv shapes are literals copied from Amendment 2 section 5.1. For a
 /// UUID the test cannot fix in advance (a minted one), the expected title
 /// is built by hand in this file from the literal prefix and suffix
 /// (`handBuiltTitle(for:)`), never by calling
@@ -31,19 +35,27 @@ import Testing
 @Suite("Hermes Agent launch plan and handle title (batch 2)")
 struct HermesLaunchPlanTests {
 
-    // MARK: - Literals with independent provenance (Amendment 1, section 3.1)
+    // MARK: - Literals with independent provenance (Amendment 2, section 5.1)
 
     /// Hermes's `MAX_TITLE_LENGTH` (`_store/core.py:178` in the installed
-    /// payload, cited by Amendment 1 D1). The title writer refuses anything
-    /// longer.
+    /// payload, cited by Amendment 1 D1 and Amendment 2 SP-H8'). The title
+    /// writer refuses anything longer, including a lineage title it derives
+    /// for a branch child.
     static let hermesMaxTitleLength = 100
 
+    /// Amendment 2 section 5.1: the handle title's length, 10 + 36 + 16.
+    static let handleTitleLength = 62
+
     static let titlePrefixLiteral = "KlassTerm "
-    static let titleSuffixLiteral = " - resume handle of a KlassTerm pane; do not rename it"
+    static let titleSuffixLiteral = " - do not rename"
+
+    /// Amendment 1's suffix, kept only so the H1' range guard can show it
+    /// discriminates (it gives a 100-character title, and `T #2` = 103).
+    static let amendment1SuffixLiteral = " - resume handle of a KlassTerm pane; do not rename it"
 
     static let fixtureUUIDString = "E621E1F8-C36C-495A-93FC-0C247A3E6E5F"
-    /// Written out by hand: 10 + 36 + 54 = 100 characters.
-    static let fixtureTitle = "KlassTerm e621e1f8-c36c-495a-93fc-0c247a3e6e5f - resume handle of a KlassTerm pane; do not rename it"
+    /// Written out by hand: 10 + 36 + 16 = 62 characters.
+    static let fixtureTitle = "KlassTerm e621e1f8-c36c-495a-93fc-0c247a3e6e5f - do not rename"
 
     /// The expected title for a UUID this file cannot fix in advance, built
     /// from the two literals above and never from production code.
@@ -61,8 +73,8 @@ struct HermesLaunchPlanTests {
     /// cannot make every length assertion below vacuous or wrong.
     private static func checkLiteralPremises() throws {
         try #require(titlePrefixLiteral.count == 10, "premise: the prefix literal is 10 characters")
-        try #require(titleSuffixLiteral.count == 54, "premise: the suffix literal is 54 characters")
-        try #require(fixtureTitle.count == hermesMaxTitleLength, "premise: the fixture title literal is exactly 100 characters")
+        try #require(titleSuffixLiteral.count == 16, "premise: the suffix literal is 16 characters")
+        try #require(fixtureTitle.count == handleTitleLength, "premise: the fixture title literal is exactly 62 characters")
         let fixture = try fixtureUUID()
         try #require(handBuiltTitle(for: fixture) == fixtureTitle, "premise: the hand-built title for the fixture UUID equals the literal title")
     }
@@ -84,9 +96,9 @@ struct HermesLaunchPlanTests {
     /// recorded nowhere); drop `--create-if-missing` from the fresh arm; put
     /// the uppercase `uuidString` in the fresh arm's title.
     ///
-    /// **Predicted RED before implementation**: the argv prefix and last
-    /// element read `["STUB"]`, then the `#require` on the minted id fails
-    /// (`plan(.hermes, nil)` is stubbed `.fresh(nil)`).
+    /// **Predicted RED at the B6 stub**: only the final exact-array line;
+    /// argv element 2 is Amendment 1's 100-character title, not the
+    /// hand-built 62-character one (the mint and the argv shape pass).
     @Test func aFreshHermesPlanMintsAHandleAndCreatesTheSessionTitledForIt() throws {
         try Self.checkLiteralPremises()
         let plan = CLILaunchPlan.plan(kind: .hermes, existingSessionID: nil)
@@ -123,10 +135,9 @@ struct HermesLaunchPlanTests {
     /// to the resume arm; put the uppercase `uuidString` in the resume arm's
     /// title; route a stored Hermes handle to `.fresh`.
     ///
-    /// **Predicted RED before implementation**: argv is `["STUB"]` (the
-    /// exact-equality line and the positive on the fresh form both fail;
-    /// the `.resume(u)` mode and the negative pass at the stub because
-    /// `plan` already resumes every non-shell kind with a stored id).
+    /// **Predicted RED at the B6 stub**: only the exact-equality line (the
+    /// title element is Amendment 1's 100-character title); the mode, the
+    /// negative and the paired positive pass.
     @Test func aHermesResumeAsksForTheTitleAndNeverCreatesASession() throws {
         try Self.checkLiteralPremises()
         let id = try Self.fixtureUUID()
@@ -144,8 +155,8 @@ struct HermesLaunchPlanTests {
 
     // MARK: - L3: the title for a literal UUID is a literal string
 
-    /// **Row L3, SP-H7.** `HermesSessionHandle.title(for:)` on the fixture
-    /// UUID is exactly the 100-character literal: prefix `"KlassTerm "`, the
+    /// **Row L3, SP-H7'.** `HermesSessionHandle.title(for:)` on the fixture
+    /// UUID is exactly the 62-character literal: prefix `"KlassTerm "`, the
     /// LOWERCASE UUID, the suffix. Parsing the lowercase spelling of the
     /// same UUID gives the same title, so the title depends on the UUID's
     /// value and not on how it was spelled when stored.
@@ -153,8 +164,10 @@ struct HermesLaunchPlanTests {
     /// Production edit that makes this fail: use `uuidString` (uppercase),
     /// change or drop the prefix or suffix, or insert any separator.
     ///
-    /// **Predicted RED before implementation**: the title is `"STUB"`.
-    @Test func theTitleForTheFixtureUUIDIsTheLiteral100CharacterTitle() throws {
+    /// **Predicted RED at the B6 stub**: both equality lines; the title is
+    /// Amendment 1's 100-character string (`... - resume handle of a
+    /// KlassTerm pane; do not rename it`), not the 62-character literal.
+    @Test func theTitleForTheFixtureUUIDIsTheLiteral62CharacterTitle() throws {
         try Self.checkLiteralPremises()
         let id = try Self.fixtureUUID()
         #expect(HermesSessionHandle.title(for: id) == Self.fixtureTitle)
@@ -176,8 +189,9 @@ struct HermesLaunchPlanTests {
     /// Production edit that makes this fail: build the title inline in one
     /// `arguments` arm with a different case or separator than the other.
     ///
-    /// **Predicted RED before implementation**: the `#require` on the
-    /// minted handle fails (`plan(.hermes, nil)` is stubbed `.fresh(nil)`).
+    /// **Predicted RED at the B6 stub**: only the last line
+    /// (`freshTitle == handBuiltTitle(for: id)`, 100 characters against
+    /// 62); the two forms agree with each other.
     @Test func bothLaunchFormsCarryTheIdenticalTitleString() throws {
         try Self.checkLiteralPremises()
         let fresh = CLILaunchPlan.plan(kind: .hermes, existingSessionID: nil)
@@ -217,39 +231,57 @@ struct HermesLaunchPlanTests {
         #expect(first != zero && second != zero, "a fresh Hermes plan minted the zero UUID")
     }
 
-    // MARK: - H1: exactly Hermes's whole title budget (SP-H8)
+    // MARK: - H1': room for Hermes's lineage suffix (SP-H8')
 
-    /// **Row H1, SP-H8.** Every handle title is exactly 100 characters:
-    /// the fixture's and 50 freshly minted UUIDs'. Exact, not `<=`: at 98
-    /// or fewer a `<title> #N` (from `/branch`, or a user rename) becomes
-    /// storable and Hermes's resolver prefers it over `<title>` itself, so
-    /// the pane attaches to a different conversation; at 101 or more Hermes
-    /// refuses the title and every fresh create fails.
+    /// **Row H1', SP-H8'.** Every handle title is exactly 62 characters (the
+    /// fixture's and 50 freshly minted UUIDs'), each equal to the hand-built
+    /// title, and the two values that combine, the title and the ` #N`
+    /// lineage suffix Hermes's gateway gives a branch child
+    /// (`next_title_in_lineage`), fit under Hermes's 100-character cap:
+    /// `(title + " #2").count == 62 + 3 == 65 <= 100`, and the longest
+    /// suffix a 64-bit counter can print,
+    /// `(title + " #9223372036854775807").count == 62 + 2 + 19 == 83 <= 100`.
+    /// At Amendment 1's 100 characters the first gives 103 > 100: Hermes's
+    /// `sanitize_title` raises inside the branch transaction and every
+    /// `/branch` and `/rewind fork` in a Hermes pane fails (review row 1).
     ///
-    /// Range guard: the shortest sibling Hermes's resolver looks for is the
-    /// title plus `" #"` (2), and the assertion pins that this combination
-    /// exceeds the cap. Each minted title is also compared to the hand-built
-    /// one, so a 100-character string of the wrong content cannot satisfy
-    /// the count.
+    /// Range guard premise: the same arithmetic on Amendment 1's suffix
+    /// gives 103, so the `<= 100` check is not vacuous.
     ///
-    /// Production edit that makes this fail: shorten or lengthen
-    /// `titleSuffix` by any amount, or drop the prefix.
+    /// Production edit that makes this fail: lengthen `titleSuffix` so the
+    /// title is 98 characters or more (`T #2` > 100; Amendment 1's suffix
+    /// gives 100), shorten or lengthen it by any amount (the exact count),
+    /// or drop the prefix.
     ///
-    /// **Predicted RED before implementation**: `"STUB".count == 4`, not
-    /// 100.
-    @Test func everyHandleTitleIsExactlyHermessWholeTitleBudget() throws {
+    /// **Predicted RED at the B6 stub**: `100 == 62` on the fixture and on
+    /// every minted title, the equality with the hand-built title, and
+    /// `103 == 65` / `103 <= 100` on the `#2` guard (`121 == 83` on the long
+    /// suffix guard).
+    @Test func everyHandleTitleLeavesRoomForHermessLineageSuffix() throws {
         try Self.checkLiteralPremises()
+        let lineageTwo = " #2"
+        let longestLineage = " #9223372036854775807"
+        try #require(lineageTwo.count == 3, "premise: the `#2` lineage suffix is 3 characters")
+        try #require(longestLineage.count == 2 + 19, "premise: the longest 64-bit lineage suffix is 21 characters")
+        try #require(String(Int64.max) == "9223372036854775807", "premise: the long suffix's digits are Int64.max")
+        let amendment1Title = Self.titlePrefixLiteral + Self.fixtureUUIDString.lowercased() + Self.amendment1SuffixLiteral
+        try #require(amendment1Title.count == 100 && (amendment1Title + lineageTwo).count == 103, "premise: Amendment 1's title is 100 characters and its `#2` child 103, so the guard below discriminates")
+
         let fixture = try Self.fixtureUUID()
         let fixtureTitle = HermesSessionHandle.title(for: fixture)
-        #expect(fixtureTitle.count == Self.hermesMaxTitleLength, "fixture title length \(fixtureTitle.count): \(fixtureTitle)")
-        #expect(fixtureTitle.count + " #".count > Self.hermesMaxTitleLength, "a `<title> #` sibling would fit under Hermes's cap")
+        #expect(fixtureTitle.count == Self.handleTitleLength, "fixture title length \(fixtureTitle.count): \(fixtureTitle)")
+        #expect(fixtureTitle == Self.fixtureTitle)
+        #expect((fixtureTitle + lineageTwo).count == 65, "the `#2` lineage title is \((fixtureTitle + lineageTwo).count) characters")
+        #expect((fixtureTitle + lineageTwo).count <= Self.hermesMaxTitleLength, "a `<title> #2` branch child would exceed Hermes's cap")
+        #expect((fixtureTitle + longestLineage).count == 83, "the longest lineage title is \((fixtureTitle + longestLineage).count) characters")
+        #expect((fixtureTitle + longestLineage).count <= Self.hermesMaxTitleLength, "the longest lineage title would exceed Hermes's cap")
 
         var minted: [UUID] = []
         for _ in 0..<50 { minted.append(UUID()) }
         try #require(Set(minted).count == 50, "premise: 50 distinct UUIDs were minted")
         for id in minted {
             let title = HermesSessionHandle.title(for: id)
-            #expect(title.count == Self.hermesMaxTitleLength, "title length \(title.count) for \(id)")
+            #expect(title.count == Self.handleTitleLength, "title length \(title.count) for \(id)")
             #expect(title == Self.handBuiltTitle(for: id))
         }
     }
@@ -264,21 +296,22 @@ struct HermesLaunchPlanTests {
     /// ASCII (`0x20...0x7E`).
     ///
     /// Vacuity guard: the property checks run only on a title already
-    /// proven to be the 100-character hand-built one, so a short stub
+    /// proven to be the 62-character hand-built one, so a short stub
     /// string cannot satisfy them by being trivially clean.
     ///
     /// Production edit that makes this fail: put an em dash, a curly
     /// apostrophe, a double space or a trailing space in the suffix.
     ///
-    /// **Predicted RED before implementation**: the vacuity guard
-    /// (`"STUB"` is not the 100-character title) fails first.
+    /// **Predicted RED at the B6 stub**: the vacuity guard (`#require`)
+    /// on the first id: the title is Amendment 1's 100-character string,
+    /// not the 62-character hand-built one.
     @Test func theTitleSurvivesHermessSanitizerUnchanged() throws {
         try Self.checkLiteralPremises()
         let fixture = try Self.fixtureUUID()
         let ids = [fixture, UUID(), UUID()]
         for id in ids {
             let title = HermesSessionHandle.title(for: id)
-            try #require(title.count == Self.hermesMaxTitleLength && title == Self.handBuiltTitle(for: id), "vacuity guard: the title under test is the 100-character handle title, got \(title)")
+            try #require(title.count == Self.handleTitleLength && title == Self.handBuiltTitle(for: id), "vacuity guard: the title under test is the 62-character handle title, got \(title)")
             #expect(title == title.trimmingCharacters(in: .whitespacesAndNewlines), "the title has leading or trailing whitespace")
             #expect(!title.contains("  "), "the title contains a double space")
             let outOfRange = title.unicodeScalars.filter { !(0x20...0x7E).contains($0.value) }
@@ -286,22 +319,24 @@ struct HermesLaunchPlanTests {
         }
     }
 
-    // MARK: - H3: prefix and suffix literals
+    // MARK: - H3': prefix and suffix literals
 
-    /// **Row H3, SP-H8.** `titlePrefix == "KlassTerm "`,
-    /// `titleSuffix == " - resume handle of a KlassTerm pane; do not rename
-    /// it"`, and the suffix is 54 characters (10 + 36 + 54 = 100).
+    /// **Row H3', SP-H8'.** `titlePrefix == "KlassTerm "`,
+    /// `titleSuffix == " - do not rename"`, the suffix is 16 characters, and
+    /// 10 + 36 + 16 = 62.
     ///
     /// Production edit that makes this fail: change either constant's text
-    /// or length.
+    /// or length (a same-length text change makes the resume ask for a
+    /// title the pane's existing sessions do not hold).
     ///
-    /// **Predicted RED before implementation**: both constants are
-    /// `"STUB"` (and the suffix count is 4).
+    /// **Predicted RED at the B6 stub**: the suffix equality (Amendment 1's
+    /// 54-character suffix), `54 == 16`, and `100 == 62`; the prefix line
+    /// passes.
     @Test func thePrefixAndSuffixAreTheLiteralStrings() throws {
         try Self.checkLiteralPremises()
         #expect(HermesSessionHandle.titlePrefix == Self.titlePrefixLiteral)
         #expect(HermesSessionHandle.titleSuffix == Self.titleSuffixLiteral)
-        #expect(HermesSessionHandle.titleSuffix.count == 54, "suffix length \(HermesSessionHandle.titleSuffix.count)")
-        #expect(HermesSessionHandle.titlePrefix.count + 36 + HermesSessionHandle.titleSuffix.count == Self.hermesMaxTitleLength)
+        #expect(HermesSessionHandle.titleSuffix.count == 16, "suffix length \(HermesSessionHandle.titleSuffix.count)")
+        #expect(HermesSessionHandle.titlePrefix.count + 36 + HermesSessionHandle.titleSuffix.count == Self.handleTitleLength)
     }
 }

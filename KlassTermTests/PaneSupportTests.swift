@@ -217,7 +217,19 @@ struct PaneSupportTests {
         // be read instead of the suite-scoped value this test writes below.
         // Currently latent (the key is unset on this machine) - clear the
         // real domain explicitly rather than relying on that.
-        UserDefaults.standard.removeObject(forKey: CLIExecutableLocator.overrideDefaultsKey(for: .claude))
+        // Row R12 (Amendment 2, D12): save the host's own value and restore it
+        // when this test returns, so clearing it never deletes an operator's
+        // real override.
+        let claudeOverrideKey = CLIExecutableLocator.overrideDefaultsKey(for: .claude)
+        let claudeOverridePrior = UserDefaults.standard.object(forKey: claudeOverrideKey)
+        defer {
+            if let claudeOverridePrior {
+                UserDefaults.standard.set(claudeOverridePrior, forKey: claudeOverrideKey)
+            } else {
+                UserDefaults.standard.removeObject(forKey: claudeOverrideKey)
+            }
+        }
+        UserDefaults.standard.removeObject(forKey: claudeOverrideKey)
 
         let suiteName = "com.klassconcepts.KlassTerm.tests.\(#function).\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suiteName)!
@@ -390,7 +402,19 @@ struct PaneSupportTests {
     /// `KlassTermClaudePath` or the prose `claude` in
     /// `CLILaunchPreflight`'s override reason un-derived from `kind`.
     @Test func aNonExecutableCodexOverrideNamesTheCodexKeyAndNeverTheClaudeOne() {
-        UserDefaults.standard.removeObject(forKey: CLIExecutableLocator.overrideDefaultsKey(for: .codex))
+        // Row R12 (Amendment 2, D12): save the host's own value and restore it
+        // when this test returns, so clearing it never deletes an operator's
+        // real override.
+        let codexOverrideKey = CLIExecutableLocator.overrideDefaultsKey(for: .codex)
+        let codexOverridePrior = UserDefaults.standard.object(forKey: codexOverrideKey)
+        defer {
+            if let codexOverridePrior {
+                UserDefaults.standard.set(codexOverridePrior, forKey: codexOverrideKey)
+            } else {
+                UserDefaults.standard.removeObject(forKey: codexOverrideKey)
+            }
+        }
+        UserDefaults.standard.removeObject(forKey: codexOverrideKey)
 
         let suiteName = "com.klassconcepts.KlassTerm.tests.\(#function).\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suiteName)!
@@ -449,7 +473,19 @@ struct PaneSupportTests {
     /// \"/yes/candidate\")".
     @Test func aNonExecutableHermesOverrideNamesTheHermesKeyAndNeverClaudeOrCodex() {
         // F9, as in the Claude and Codex override tests above.
-        UserDefaults.standard.removeObject(forKey: "KlassTermHermesPath")
+        // Row R12 (Amendment 2, D12): save the host's own value and restore it
+        // when this test returns, so clearing it never deletes an operator's
+        // real override.
+        let hermesOverrideKey = "KlassTermHermesPath"
+        let hermesOverridePrior = UserDefaults.standard.object(forKey: hermesOverrideKey)
+        defer {
+            if let hermesOverridePrior {
+                UserDefaults.standard.set(hermesOverridePrior, forKey: hermesOverrideKey)
+            } else {
+                UserDefaults.standard.removeObject(forKey: hermesOverrideKey)
+            }
+        }
+        UserDefaults.standard.removeObject(forKey: hermesOverrideKey)
 
         let suiteName = "com.klassconcepts.KlassTerm.tests.\(#function).\(UUID().uuidString)"
         guard let defaults = UserDefaults(suiteName: suiteName) else {
@@ -513,8 +549,32 @@ struct PaneSupportTests {
     @Test func hermesNotFoundListsTheFourHermesPathsAndTheHermesDefaultsWriteHint() {
         // F9: a real Hermes (or Codex, for the paired positive) override on
         // the host would turn this into the override branch.
-        UserDefaults.standard.removeObject(forKey: "KlassTermHermesPath")
-        UserDefaults.standard.removeObject(forKey: "KlassTermCodexPath")
+        // Row R12 (Amendment 2, D12): save the host's own value and restore it
+        // when this test returns, so clearing it never deletes an operator's
+        // real override.
+        let hermesOverrideKey = "KlassTermHermesPath"
+        let hermesOverridePrior = UserDefaults.standard.object(forKey: hermesOverrideKey)
+        defer {
+            if let hermesOverridePrior {
+                UserDefaults.standard.set(hermesOverridePrior, forKey: hermesOverrideKey)
+            } else {
+                UserDefaults.standard.removeObject(forKey: hermesOverrideKey)
+            }
+        }
+        UserDefaults.standard.removeObject(forKey: hermesOverrideKey)
+        // Row R12 (Amendment 2, D12): save the host's own value and restore it
+        // when this test returns, so clearing it never deletes an operator's
+        // real override.
+        let codexOverrideKey = "KlassTermCodexPath"
+        let codexOverridePrior = UserDefaults.standard.object(forKey: codexOverrideKey)
+        defer {
+            if let codexOverridePrior {
+                UserDefaults.standard.set(codexOverridePrior, forKey: codexOverrideKey)
+            } else {
+                UserDefaults.standard.removeObject(forKey: codexOverrideKey)
+            }
+        }
+        UserDefaults.standard.removeObject(forKey: codexOverrideKey)
 
         let suiteName = "com.klassconcepts.KlassTerm.tests.\(#function).\(UUID().uuidString)"
         guard let defaults = UserDefaults(suiteName: suiteName) else {

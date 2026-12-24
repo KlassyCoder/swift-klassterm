@@ -2799,7 +2799,14 @@ final class PaneWorkspace {
     /// session's own `workstreamID` can be stale for exactly as long as a
     /// `movePane` write is in flight, and this must never close the WRONG
     /// pane on that basis.
-    func deleteWorkstream(id: WorkstreamID) {
+    ///
+    /// Hermes Agent Support Amendment 2 (D8, step 11): TEST-FIRST STUB
+    /// (batch B6). `hermesDisconnectWarned` is accepted and ignored and the
+    /// result is always `.deleted`; the confirm-time Hermes guard is
+    /// implemented in I5. The body below is unchanged, so what is closed,
+    /// stopped and deleted, and when, is exactly as before.
+    @discardableResult
+    func deleteWorkstream(id: WorkstreamID, hermesDisconnectWarned: Bool = false) -> WorkstreamDeleteOutcome {
         let paneIDs = (workstreams.panesByWorkstream[id] ?? []).map(\.id)
         for paneID in paneIDs {
             apiChatPanes[paneID]?.cancel()
@@ -2831,6 +2838,7 @@ final class PaneWorkspace {
         // and `isClosed` answers `true` for a workstream that no longer
         // exists.
         windows.forgetClosed(id)
+        return .deleted
     }
 
     /// Sidebar Polish (2026-10-14), user request: "reorder the panes within
@@ -3710,8 +3718,13 @@ final class PaneWorkspace {
     /// the notification of each stopped needs-you pane, and returns
     /// `.closed(stoppedPaneCount:)` counting the panes that had a live
     /// child.
+    ///
+    /// Hermes Agent Support Amendment 2 (D8, step 10): TEST-FIRST STUB
+    /// (batch B6). `hermesDisconnectWarned` is accepted and ignored; the
+    /// confirm-time Hermes guard is implemented in I5. Behaviour is
+    /// unchanged.
     @discardableResult
-    func closeWorkstream(_ workstreamID: WorkstreamID, inWindow windowID: WindowID, stoppingActivePanes: Bool) -> WorkstreamCloseOutcome {
+    func closeWorkstream(_ workstreamID: WorkstreamID, inWindow windowID: WindowID, stoppingActivePanes: Bool, hermesDisconnectWarned: Bool = false) -> WorkstreamCloseOutcome {
         guard windows.window(hosting: workstreamID) == windowID else {
             return .refusedNotHostedHere
         }
@@ -4558,6 +4571,15 @@ final class PaneWorkspace {
         /// Non-optional, `let`, no default: a request cannot be built
         /// without naming a window.
         let owningWindowID: WindowID
+
+        /// Hermes Agent Support Amendment 2 (D9, step 12): the CLI of the
+        /// pane whose close carries this teardown, so the row 22
+        /// re-confirmation can repeat the Hermes line. A `var` with a
+        /// default so every existing construction compiles unchanged.
+        /// TEST-FIRST STUB (batch B6): declared, never set; I5 sets it in
+        /// `teardownConfirmationDecision`. Display only; it changes nothing
+        /// about what a teardown removes or when.
+        var closingPaneCLI: CLIKind? = nil
     }
 
     /// AM-2: what the teardown sheet's destructive button does with a
@@ -4875,8 +4897,12 @@ final class PaneWorkspace {
     /// dismissal becomes per-window: a pane-close prompt (`paneID != nil`)
     /// dismisses `windowID`'s own Worktrees sheet, never any other
     /// window's.
+    ///
+    /// Hermes Agent Support Amendment 2 (D9, step 12): `closingPaneCLI`
+    /// supplies the CLI when `paneID == nil` (the row 22 re-present).
+    /// TEST-FIRST STUB (batch B6): accepted and ignored; I5 uses it.
     @discardableResult
-    func presentTeardownPrompt(paneID: PaneID?, record: WorktreeRecord, inWindow windowID: WindowID, changeCountMismatch: WorktreeTeardownPrompt.ChangeCountMismatch? = nil) -> WorktreeTeardownPrompt {
+    func presentTeardownPrompt(paneID: PaneID?, record: WorktreeRecord, inWindow windowID: WindowID, changeCountMismatch: WorktreeTeardownPrompt.ChangeCountMismatch? = nil, closingPaneCLI: CLIKind? = nil) -> WorktreeTeardownPrompt {
         // Rows T11/T24: cancel whatever is currently presented BEFORE the
         // new prompt is assigned - `cancelCurrentTeardownProbe` drops the
         // outgoing probe's `teardownProbeTasks` entry immediately, so this
@@ -5280,8 +5306,12 @@ final class PaneWorkspace {
     /// the asking window is threaded through, so the row-22 re-present
     /// inherits the originating window (or, if that window has since
     /// closed, the front window - see the re-present's own comment below).
+    ///
+    /// Hermes Agent Support Amendment 2 (D9, step 12): `closingPaneCLI` is
+    /// the closed pane's CLI for the mismatch re-present. TEST-FIRST STUB
+    /// (batch B6): accepted and ignored; I5 forwards it.
     @discardableResult
-    func performTeardown(worktreeID: WorktreeID, authorization: WorktreeTeardownCoordinator.TeardownAuthorization, isReconfirmation: Bool = false, inWindow windowID: WindowID) async -> WorktreeTeardownCoordinator.TeardownOutcome {
+    func performTeardown(worktreeID: WorktreeID, authorization: WorktreeTeardownCoordinator.TeardownAuthorization, isReconfirmation: Bool = false, closingPaneCLI: CLIKind? = nil, inWindow windowID: WindowID) async -> WorktreeTeardownCoordinator.TeardownOutcome {
         guard teardownTasks[worktreeID] == nil else {
             Log.worktree.notice("PaneWorkspace: teardown for worktree \(worktreeID.rawValue.uuidString, privacy: .public) already in flight; refusing")
             let outcome: WorktreeTeardownCoordinator.TeardownOutcome = .refused(.teardownAlreadyInFlight)
@@ -5829,4 +5859,15 @@ enum WorkstreamCloseOutcome: Equatable {
     case needsConfirmation(activePaneNames: [String])
     /// Nothing changed: the window no longer hosts the workstream.
     case refusedNotHostedHere
+}
+
+/// Hermes Agent Support Amendment 2 (D8, step 11): what
+/// `PaneWorkspace.deleteWorkstream(id:hermesDisconnectWarned:)` did.
+enum WorkstreamDeleteOutcome: Equatable {
+    /// The workstream and its panes were closed and deleted.
+    case deleted
+    /// Nothing changed: a running Hermes Agent pane is present and the
+    /// confirmation the user saw did not warn about it, so the caller must
+    /// ask again with the Hermes sentence.
+    case needsHermesConfirmation
 }

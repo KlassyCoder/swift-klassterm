@@ -16,7 +16,7 @@ import Testing
 /// the production restore path.
 ///
 /// **Provenance of every expected value.** Titles are literals copied from
-/// Amendment 1 section 3.1 or, for a UUID minted during the test, built by
+/// Amendment 2 section 5.1 (the 62-character handle, batch B6) or, for a UUID minted during the test, built by
 /// hand from the literal prefix and suffix (`handBuiltTitle(for:)`), never
 /// by calling `HermesSessionHandle.title(for:)`. Messages, refusal names
 /// and paths are literals.
@@ -38,7 +38,9 @@ struct HermesWorkspaceSurfaceTests {
     // MARK: - Literals with independent provenance
 
     static let titlePrefixLiteral = "KlassTerm "
-    static let titleSuffixLiteral = " - resume handle of a KlassTerm pane; do not rename it"
+    /// Amendment 2 section 5.1: 16 characters, so a handle title is
+    /// 10 + 36 + 16 = 62.
+    static let titleSuffixLiteral = " - do not rename"
 
     static let fixtureUUIDString = "E621E1F8-C36C-495A-93FC-0C247A3E6E5F"
     static let codexUUIDString = "0C0DE000-1111-4222-8333-444455556666"
@@ -164,6 +166,9 @@ struct HermesWorkspaceSurfaceTests {
     /// **Predicted RED at the stub**: the stub mints nothing, so the write
     /// log for the pane is empty (`0 == 1`) and the argv is `["STUB"]`; the
     /// `#require` on the parsed handle halts there.
+    /// **Predicted RED at the B6 stub** (Amendment 2): the write-count lines
+    /// pass; the `#require` on the parsed handle halts, because the stub's
+    /// argv title ends in Amendment 1's suffix, not `" - do not rename"`.
     @Test func openingAHermesPanePersistsItsHandleThroughTheWorkspaceBeforeItStarts() throws {
         let store = FakeWorkstreamStore()
         let workspace = try W.makeWorkspace(workstreamStore: store)
@@ -243,6 +248,9 @@ struct HermesWorkspaceSurfaceTests {
     ///
     /// **Predicted RED at the stub**: the source itself mints nothing, so
     /// the `#require` on its handle halts.
+    /// **Predicted RED at the B6 stub** (Amendment 2): only the last line,
+    /// the argv against the fresh form of `d`'s hand-built 62-character
+    /// title.
     @Test func aDuplicatedHermesPaneMintsItsOwnHandleIntoAnEmptyRow() throws {
         let store = FakeWorkstreamStore()
         let workspace = try W.makeWorkspace(workstreamStore: store)

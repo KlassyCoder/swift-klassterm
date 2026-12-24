@@ -216,10 +216,12 @@ struct ClaudeAutoCompactionSpawnTests {
         case .hermes:
             // Row S8. The title is the fixture UUID
             // 12345678-1234-4234-8234-123456789ABC lowercased between the
-            // literal prefix and suffix (Amendment 1 section 3.1), written
-            // out by hand: 10 + 36 + 54 = 100 characters.
-            let title = "KlassTerm 12345678-1234-4234-8234-123456789abc - resume handle of a KlassTerm pane; do not rename it"
-            #expect(title.count == 100, "premise: the hand-written Hermes title is 100 characters")
+            // literal prefix and suffix (Amendment 2 section 5.1), written
+            // out by hand: 10 + 36 + 16 = 62 characters. Predicted RED at
+            // the B6 stub (this arm only): the argv line, because the stub
+            // still builds Amendment 1's 100-character title.
+            let title = "KlassTerm 12345678-1234-4234-8234-123456789abc - do not rename"
+            #expect(title.count == 62, "premise: the hand-written Hermes title is 62 characters")
             #expect(claudeReads == 0)
             #expect(codexReads == 0)
             #expect(request.arguments == ["chat", "-c", title])

@@ -1,10 +1,17 @@
+import AppKit
+import Darwin
 import Foundation
 import Testing
 @testable import KlassTerm
 
 /// Hermes Agent Support, test batch 5: worktree teardown and workstream
 /// stop warnings (Amendment 1 section 3.4 rows T1, T1w, T3, T3w, T4;
-/// safety property SP-H10; decision D3). KlassTerm cannot see or stop a
+/// safety property SP-H10; decision D3), extended in batch B6 for
+/// Amendment 2 (rows T6, T6b, T6c, T7, T1r, T1r-c, T1r-d, T3d, T3d-g,
+/// T3d-o, T3d-w; SP-H10'; decisions D8, D9, D10): Close and Delete
+/// Workstream refuse to stop a running Hermes pane on a confirmation whose
+/// dialog did not warn about it, and the change-count re-confirmation
+/// repeats the Hermes line. KlassTerm cannot see or stop a
 /// Hermes gateway turn, so where the user commits to removing a worktree
 /// or stopping a workstream it says a running Hermes turn continues.
 /// Nothing is blocked and no interrupt is sent (Q14).
@@ -438,6 +445,623 @@ struct HermesTeardownAndStopTests {
         #expect(Self.assignedIdentifier(in: recordsSpan, fromExpressionContaining: "orkstreamCloseStopsHermesPane") == "pendingCloseIncludesHermesPane")
         #expect(Self.assignedIdentifier(in: callsSpan, fromExpressionContaining: "orkstreamCloseStopsHermesPane") == nil, "a discarded call counts as recording")
         #expect(Self.assignedIdentifier(in: elsewhereSpan, fromExpressionContaining: "orkstreamCloseStopsHermesPane") == nil, "the span runs past the next case")
+    }
+
+    // MARK: - B6 (Amendment 2): fixtures
+
+    private static let layoutSize = CGSize(width: 800, height: 600)
+
+    private static func signals(_ session: PaneSession) throws -> [Int32] {
+        try W.port(for: session).signals.map { entry in entry.signal }
+    }
+
+    private static func isResolved(_ measurements: TeardownMeasurements?) -> Bool {
+        if case .resolved = measurements { return true }
+        return false
+    }
+
+    /// Amendment 2 section 6, T6 steps 1-2: one workstream `W` hosted by a
+    /// claimed window that has never laid out, so a pane opened in it
+    /// stays `.idle` until its own `applyGeometry`. `P1` (Claude) and `H`
+    /// (Hermes) are opened idle; `P1` is then started.
+    private struct CloseFixture {
+        let workspace: PaneWorkspace
+        let window: WindowID
+        let workstream: WorkstreamID
+        let p1: PaneSession
+        let h: PaneSession
+    }
+
+    private static func makeCloseFixture() throws -> CloseFixture {
+        let workspace = try W.makeWorkspace()
+        let workstream = try W.createWorkstream(workspace, "W")
+        let window = workspace.windows.claimWindow()
+        workspace.windows.host(workstream: workstream, in: window)
+        try #require(workspace.lastContentSize == nil, "fixture premise: nothing has laid out, so a new pane stays idle")
+        try #require(workspace.windows.window(hosting: workstream) == window, "fixture premise: the window hosts W")
+        let p1 = Self.open(workspace, "P1", in: workstream, cli: .claude)
+        let h = Self.open(workspace, "H", in: workstream, cli: .hermes)
+        p1.applyGeometry(size: layoutSize)
+        try #require(p1.state == .running && p1.hasLiveChild, "fixture premise: P1 runs")
+        try #require(h.state == .idle && !h.hasLiveChild, "fixture premise: H has no child yet")
+        try #require(h.cli == .hermes && p1.cli == .claude, "fixture premise: H is the Hermes pane and P1 the Claude pane")
+        return CloseFixture(workspace: workspace, window: window, workstream: workstream, p1: p1, h: h)
+    }
+
+    // MARK: - T6, T6b, T6c: Close Workstream's confirm-time Hermes guard (D8)
+
+    /// **Row T6 (Amendment 2 D8, SP-H10' (a) and (b)).** Asked with a
+    /// running Claude pane and an idle Hermes pane, the dialog names `P1`
+    /// and carries no Hermes warning. The Hermes pane starts before the
+    /// confirm. The unwarned confirm (`hermesDisconnectWarned: false`)
+    /// stops nothing, closes nothing, and asks again with both names. The
+    /// re-asked dialog's confirm (`true`) closes and signals both.
+    ///
+    /// The existing K9 test (`WorkstreamCloseTests
+    /// .aConfirmationActsOnTheLiveSetAtConfirmTime`, no Hermes pane, default
+    /// flag) stays green, which is what rules out "re-ask whenever the live
+    /// set changed".
+    ///
+    /// Production edit that makes this fail: ignore `hermesDisconnectWarned`
+    /// in `closeWorkstream` (step 5 closes, today's code); re-ask whenever a
+    /// running Hermes pane is present regardless of the flag (step 6 never
+    /// closes); run the Hermes guard after `windows.closeWorkstream` (step 5
+    /// leaves the workstream closed).
+    ///
+    /// **Predicted RED at the B6 stub** at step 5: the unwarned confirm
+    /// returns `.closed(stoppedPaneCount: 2)` and both panes read
+    /// `[SIGTERM]`; the window no longer hosts W. Step 6 then reads
+    /// `.refusedNotHostedHere`.
+    @Test func anUnwarnedConfirmAsksAgainWhenAHermesPaneStartedAfterTheAsk() throws {
+        let f = try Self.makeCloseFixture()
+        defer { Self.teardown(f.workspace) }
+
+        // Step 3: the ask, and the flag the header records for its dialog.
+        let asked = f.workspace.closeWorkstream(f.workstream, inWindow: f.window, stoppingActivePanes: false)
+        try #require(asked == .needsConfirmation(activePaneNames: ["P1"]), "fixture premise: the dialog names only P1, got \(asked)")
+        try #require(!f.workspace.workstreamCloseStopsHermesPane(f.workstream), "fixture premise: the dialog carried no Hermes warning")
+
+        // Step 4: the Hermes pane starts between the ask and the confirm.
+        f.h.applyGeometry(size: Self.layoutSize)
+        try #require(f.h.state == .running && f.h.hasLiveChild, "fixture premise: H started before the confirm")
+
+        // Step 5: the unwarned confirm refuses and asks again.
+        let unwarned = f.workspace.closeWorkstream(f.workstream, inWindow: f.window, stoppingActivePanes: true, hermesDisconnectWarned: false)
+        #expect(unwarned == .needsConfirmation(activePaneNames: ["P1", "H"]), "an unwarned confirm stopped a Hermes pane the dialog never mentioned")
+        #expect(try Self.signals(f.p1).isEmpty, "the refused confirm signalled P1")
+        #expect(try Self.signals(f.h).isEmpty, "the refused confirm signalled the Hermes pane")
+        #expect(f.workspace.windows.window(hosting: f.workstream) == f.window, "the refused confirm unhosted the workstream")
+        #expect(!f.workspace.windows.isClosed(f.workstream), "the refused confirm marked the workstream closed")
+
+        // Step 6: the re-asked dialog warned, so its confirm closes.
+        let warned = f.workspace.closeWorkstream(f.workstream, inWindow: f.window, stoppingActivePanes: true, hermesDisconnectWarned: true)
+        #expect(warned == .closed(stoppedPaneCount: 2), "the warned confirm did not close (a re-ask trap)")
+        #expect(try Self.signals(f.p1) == [SIGTERM])
+        #expect(try Self.signals(f.h) == [SIGTERM])
+    }
+
+    /// **Row T6b.** The Hermes pane was running at the ask, so the dialog
+    /// warned (the header's flag reads `true`); the confirm with `true`
+    /// closes and signals both.
+    ///
+    /// **Declared green at the B6 stub** (today's behaviour already
+    /// matches). Mutation that must turn it red: re-ask whenever a running
+    /// Hermes pane is present, ignoring `hermesDisconnectWarned`.
+    @Test func aWarnedConfirmClosesAndStopsTheHermesPane() throws {
+        let f = try Self.makeCloseFixture()
+        defer { Self.teardown(f.workspace) }
+        f.h.applyGeometry(size: Self.layoutSize)
+        try #require(f.h.state == .running, "fixture premise: H runs at the ask")
+
+        let asked = f.workspace.closeWorkstream(f.workstream, inWindow: f.window, stoppingActivePanes: false)
+        try #require(asked == .needsConfirmation(activePaneNames: ["P1", "H"]), "fixture premise: the dialog names both, got \(asked)")
+        try #require(f.workspace.workstreamCloseStopsHermesPane(f.workstream), "fixture premise: the dialog carried the Hermes warning")
+
+        let confirmed = f.workspace.closeWorkstream(f.workstream, inWindow: f.window, stoppingActivePanes: true, hermesDisconnectWarned: true)
+        #expect(confirmed == .closed(stoppedPaneCount: 2))
+        #expect(try Self.signals(f.p1) == [SIGTERM])
+        #expect(try Self.signals(f.h) == [SIGTERM])
+    }
+
+    /// **Row T6c.** The dialog warned, then the Hermes child exited before
+    /// the confirm: the stale warning is accepted (it hides nothing
+    /// destructive) and the confirm closes, stopping only `P1`.
+    ///
+    /// **Declared green at the B6 stub.** Mutation that must turn it red:
+    /// count the stale flag as a stop (`stoppedPaneCount` 2), or treat a
+    /// warned confirm with no running Hermes pane as a refusal.
+    @Test func aStaleHermesWarningIsAcceptedAtConfirm() throws {
+        let f = try Self.makeCloseFixture()
+        defer { Self.teardown(f.workspace) }
+        f.h.applyGeometry(size: Self.layoutSize)
+        try #require(f.h.state == .running, "fixture premise: H runs at the ask")
+        let asked = f.workspace.closeWorkstream(f.workstream, inWindow: f.window, stoppingActivePanes: false)
+        try #require(asked == .needsConfirmation(activePaneNames: ["P1", "H"]), "fixture premise: the dialog names both, got \(asked)")
+        try #require(f.workspace.workstreamCloseStopsHermesPane(f.workstream), "fixture premise: the dialog warned")
+
+        let port = try W.port(for: f.h)
+        port.simulateTermination(generation: port.currentGeneration, rawWaitStatus: 0)
+        try #require(!f.h.hasLiveChild, "fixture premise: the Hermes child exited before the confirm")
+
+        let confirmed = f.workspace.closeWorkstream(f.workstream, inWindow: f.window, stoppingActivePanes: true, hermesDisconnectWarned: true)
+        #expect(confirmed == .closed(stoppedPaneCount: 1))
+        #expect(try Self.signals(f.p1) == [SIGTERM])
+        #expect(try Self.signals(f.h).isEmpty, "an exited Hermes pane was signalled")
+    }
+
+    // MARK: - T7: the header passes the recorded flag (source scan)
+
+    /// **Row T7 (SP-H10' (e)).** Source scan of
+    /// `WorkstreamHeaderRowView.swift` and `WorkstreamRailView.swift`:
+    /// the Close item asks with `onCloseWorkstream(false, false)` exactly
+    /// once; the dialog confirms with `onCloseWorkstream(true, <recorded>)`
+    /// exactly once, where `<recorded>` is the identifier T4's matcher
+    /// finds assigned in the `.needsConfirmation` arm; there are exactly two
+    /// calls in all, neither result is discarded (`_ = onCloseWorkstream(`
+    /// absent, and no line starts with the bare call); the arm's assignment
+    /// is exactly `<recorded> = onWorkstreamCloseStopsHermesPane()` and no
+    /// negated form exists; the rail's closure takes two parameters and
+    /// passes them as `stoppingActivePanes:` and `hermesDisconnectWarned:`.
+    ///
+    /// Vacuity guards: the header source is the header's; the arm is found
+    /// and stores the names; the rail builds the header.
+    ///
+    /// Production edit that makes this fail: confirm with
+    /// `onCloseWorkstream(true, true)` or with a negated flag; record
+    /// `= !onWorkstreamCloseStopsHermesPane()`; keep `_ =` on the confirm;
+    /// have the rail pass a literal for `hermesDisconnectWarned:` or drop it.
+    ///
+    /// **Predicted RED at the B6 stub** (header and rail unchanged): the
+    /// `onCloseWorkstream(false, false)` and `onCloseWorkstream(true,
+    /// pendingCloseIncludesHermesPane)` counts (0), the `_ =` discard, and
+    /// the rail's two-parameter `#require` (one parameter today). The exact
+    /// assignment, the negation check and the total count (2) pass.
+    @Test func theHeaderConfirmsCloseWithTheFlagItRecordedForTheDialog() throws {
+        let header = try NewWorktreeTargetTests.strippedSource("UI/WorkstreamHeaderRowView.swift")
+        try #require(header.contains("struct WorkstreamHeaderRowView"), "scan premise: this is the header's source")
+        let arm = try #require(Self.span(of: header, from: "case .needsConfirmation(let activePaneNames):", to: "case "), "scan premise: the Close outcome handles .needsConfirmation")
+        try #require(arm.contains("pendingCloseActivePaneNames = activePaneNames"), "scan premise: the arm is the one that stores the names")
+        let recorded = try #require(Self.assignedIdentifier(in: arm, fromExpressionContaining: "orkstreamCloseStopsHermesPane"), "the .needsConfirmation arm does not record the Hermes flag")
+
+        #expect(arm.contains("\(recorded) = onWorkstreamCloseStopsHermesPane()"), "the arm does not record exactly onWorkstreamCloseStopsHermesPane()")
+        #expect(!header.contains("= !onWorkstreamCloseStopsHermesPane"), "the header records a negated Hermes flag")
+
+        #expect(NewWorktreeTargetTests.occurrences(of: "onCloseWorkstream(false, false)", in: header) == 1, "the Close item does not ask with (false, false)")
+        #expect(NewWorktreeTargetTests.occurrences(of: "onCloseWorkstream(true, \(recorded))", in: header) == 1, "the confirm does not pass the flag recorded for the dialog")
+        #expect(NewWorktreeTargetTests.occurrences(of: "onCloseWorkstream(", in: header) == 2, "the header calls onCloseWorkstream other than once to ask and once to confirm")
+        #expect(!header.contains("_ = onCloseWorkstream("), "the header discards a close outcome (the re-ask would be lost)")
+        let bareCalls = header.components(separatedBy: "\n").filter { line in
+            line.trimmingCharacters(in: .whitespaces).hasPrefix("onCloseWorkstream(")
+        }
+        #expect(bareCalls.isEmpty, "a close outcome is computed and dropped: \(bareCalls)")
+
+        let rail = try NewWorktreeTargetTests.strippedSource("UI/WorkstreamRailView.swift")
+        try #require(rail.contains("WorkstreamHeaderRowView("), "scan premise: the rail builds the header")
+        let closure = try #require(Self.closureSource(in: rail, after: "onCloseWorkstream: {"), "scan premise: the rail wires onCloseWorkstream with a closure")
+        let parameters = Self.closureParameters(closure)
+        try #require(parameters.count == 2, "the rail's close closure does not take (stopping, warned): \(closure)")
+        let stopping = try #require(parameters.first)
+        let warned = try #require(parameters.last)
+        #expect(closure.contains("closeWorkstream(section.id, inWindow: windowID, stoppingActivePanes: \(stopping), hermesDisconnectWarned: \(warned))"), "the rail does not pass the header's flag through to closeWorkstream: \(closure)")
+    }
+
+    // MARK: - T1r, T1r-c, T1r-d: the change-count re-confirmation carries the CLI (D9)
+
+    private struct WorktreePaneFixture {
+        let workspace: PaneWorkspace
+        let git: ScriptedGitWorktreeService
+        let window: WindowID
+        let paneID: PaneID
+    }
+
+    /// Amendment 2 section 6, T1r: one laid-out window hosting one
+    /// workstream, and a worktree pane of `cli` created through
+    /// `createWorktreePane` (the shape of
+    /// `TeardownReAskWindowTests.makeFixture`, one window).
+    private static func makeWorktreePaneFixture(cli: CLIKind) async throws -> WorktreePaneFixture {
+        let git = ScriptedGitWorktreeService()
+        let workspace = try W.makeWorkspace(git: git)
+        let workstream = try W.createWorkstream(workspace, "Teardown")
+        let window = W.openWindow(workspace, hosting: [workstream])
+        try #require(workspace.windows.openWindowIDs.contains(window), "fixture premise: the asking window is open, so the re-ask presents in it")
+
+        let root = URL(fileURLWithPath: W.makeTempDirectory(), isDirectory: true)
+        let repoDir = root.appendingPathComponent("repo", isDirectory: true)
+        try FileManager.default.createDirectory(at: repoDir, withIntermediateDirectories: true)
+        git.repositoryToplevelResult = .success(repoDir.path)
+        let sourceProject = ProjectRecord(folderPath: repoDir.path, displayName: "Repo")
+        let targetPath = root.appendingPathComponent("repo-worktrees/feature", isDirectory: true).path
+        git.onAdd = {
+            try? FileManager.default.createDirectory(atPath: targetPath, withIntermediateDirectories: true)
+        }
+        let outcome = await workspace.createWorktreePane(
+            sourceProject: sourceProject,
+            branch: "feature",
+            baseRef: "main",
+            targetPath: targetPath,
+            workstreamID: workstream,
+            cli: cli
+        )
+        git.onAdd = nil
+        guard case .opened(let paneID) = outcome else {
+            Issue.record("fixture premise: createWorktreePane reached .opened, got \(outcome)")
+            throw CancellationError()
+        }
+        let session = try #require(workspace.sessionForTesting(id: paneID), "fixture premise: the worktree pane has a live session")
+        try #require(session.state == .running, "fixture premise: the worktree pane reached .running, so its termination can be simulated; it is \(session.state)")
+        try #require(session.cli == cli, "fixture premise: the worktree pane runs \(cli)")
+        try #require(workspace.worktrees.record(forPane: paneID) != nil, "fixture premise: the pane owns a worktree")
+        return WorktreePaneFixture(workspace: workspace, git: git, window: window, paneID: paneID)
+    }
+
+    /// The confirm route up to the decision: the pane-close prompt against
+    /// a clean worktree (`uncommittedChangeCount == 0`), resolved, then
+    /// `teardownConfirmationDecision`. Returns the request, the prompt is
+    /// dismissed (the destructive button's order).
+    private static func confirmPaneCloseWithTeardown(_ f: WorktreePaneFixture, cli: CLIKind) async throws -> PaneWorkspace.WorktreeTeardownRequest {
+        let workspace = f.workspace
+        f.git.statusPorcelainResult = .success("")
+        let decision = await workspace.closeDecision(forPaneClosing: f.paneID, inWindow: f.window)
+        guard case .confirm(let presented) = decision else {
+            Issue.record("fixture premise: closeDecision offered a confirmation, got \(decision)")
+            throw CancellationError()
+        }
+        try #require(presented.closingPaneCLI == cli, "fixture premise: the first prompt records the closing pane's CLI (I4)")
+        await workspace.awaitCurrentTeardownProbeForTesting()
+        try #require(Self.isResolved(workspace.teardownPrompt?.measurements), "fixture premise: the first prompt resolved; measurements are \(String(describing: workspace.teardownPrompt?.measurements))")
+        let resolved = try #require(workspace.teardownPrompt, "fixture premise: the prompt is still up")
+        let authorization = try #require(WorktreeTeardownConfirmation.actions(for: resolved, now: Date(timeIntervalSince1970: 1_800_000_000)).authorization, "fixture premise: the destructive action is authorized")
+        try #require(authorization.uncommittedChangeCount == 0, "fixture premise: the user confirmed against a clean worktree")
+
+        let confirmation = workspace.teardownConfirmationDecision(for: resolved, authorization: authorization)
+        workspace.dismissTeardownPrompt()
+        guard case .closePaneWithTeardown(let paneID, let request) = confirmation else {
+            Issue.record("fixture premise: a pane-close prompt decided .closePaneWithTeardown, got \(confirmation)")
+            throw CancellationError()
+        }
+        try #require(paneID == f.paneID, "fixture premise: the decision closes the fixture pane")
+        return request
+    }
+
+    /// Closes the pane with `request`, makes the worktree read 3 changes
+    /// when the teardown re-reads it after the pane's death, and joins the
+    /// teardown with `TeardownReAskWindowTests`' yield-then-join loop (8
+    /// iterations, precedent; see that suite's
+    /// `confirmTeardownAndLetItRefuse` for why a bare join is wrong here).
+    private static func closeAndLetTheTeardownRefuse(_ f: WorktreePaneFixture, request: PaneWorkspace.WorktreeTeardownRequest) async throws {
+        let workspace = f.workspace
+        let fake = try W.port(for: try #require(workspace.sessionForTesting(id: f.paneID), "fixture premise: the pane is still live"))
+        workspace.closePane(id: f.paneID, teardown: request)
+        f.git.statusPorcelainResult = .success("M a.txt\nM b.txt\nM c.txt\n")
+        fake.simulateTermination(generation: fake.currentGeneration, rawWaitStatus: 0)
+        for _ in 0..<8 {
+            await Task.yield()
+            await workspace.awaitTeardownsForTesting()
+        }
+    }
+
+    /// **Row T1r (Amendment 2 D9, SP-H10' (d)).** Closing a running Hermes
+    /// pane that owns a worktree, confirmed against a clean status, with 3
+    /// changes by the time the teardown re-reads after the pane's death:
+    /// the teardown refuses and re-presents a prompt with `paneID == nil`,
+    /// `ChangeCountMismatch(expectedCount: 0, foundCount: 3)` and
+    /// `closingPaneCLI == .hermes`, both before and after the re-ask's own
+    /// probe resolves, and its message carries the Hermes line immediately
+    /// before the branch line.
+    ///
+    /// Production edit that makes this fail: build the request in
+    /// `teardownConfirmationDecision` without `closingPaneCLI:`; have
+    /// `startTeardown` drop `request.closingPaneCLI`; have the mismatch
+    /// re-present in `performTeardown` omit `closingPaneCLI:`; have
+    /// `presentTeardownPrompt` ignore its parameter when `paneID == nil`.
+    ///
+    /// **Predicted RED at the B6 stub** on both `closingPaneCLI == .hermes`
+    /// lines (the stub never sets the request field, so the re-present
+    /// reads `nil`) and on the message line (no Hermes line). The
+    /// `paneID == nil`, mismatch and `.resolved` lines pass.
+    @Test func theChangeCountReconfirmationForAHermesPaneRepeatsTheHermesLine() async throws {
+        let f = try await Self.makeWorktreePaneFixture(cli: .hermes)
+        defer { Self.teardown(f.workspace) }
+        let request = try await Self.confirmPaneCloseWithTeardown(f, cli: .hermes)
+        try await Self.closeAndLetTheTeardownRefuse(f, request: request)
+
+        let reAsk = try #require(f.workspace.teardownPrompt, "no change-count re-confirmation was presented")
+        #expect(reAsk.paneID == nil, "the re-confirmation names a pane")
+        #expect(reAsk.changeCountMismatch == PaneWorkspace.WorktreeTeardownPrompt.ChangeCountMismatch(expectedCount: 0, foundCount: 3))
+        #expect(reAsk.closingPaneCLI == .hermes, "the re-confirmation forgot it closes a Hermes pane")
+
+        await f.workspace.awaitCurrentTeardownProbeForTesting()
+        let resolved = try #require(f.workspace.teardownPrompt, "the re-confirmation disappeared while its probe ran")
+        #expect(Self.isResolved(resolved.measurements), "the re-confirmation's probe did not resolve it; measurements are \(resolved.measurements)")
+        #expect(resolved.id == reAsk.id, "a different prompt replaced the re-confirmation")
+        #expect(resolved.closingPaneCLI == .hermes, "the resolved re-confirmation forgot it closes a Hermes pane")
+        #expect(WorktreeTeardownConfirmation.message(for: resolved).contains(Self.hermesTeardownLine + "\nThe branch itself is left in place; delete it separately from Manage Worktrees if wanted."), "the re-confirmation's message does not repeat the Hermes line before the branch line")
+        f.workspace.dismissTeardownPrompt()
+    }
+
+    /// **Row T1r-c (control).** The same route with a Codex pane: the
+    /// re-confirmation records `.codex` and its message has no Hermes line.
+    ///
+    /// Production edit that makes this fail: set `closingPaneCLI = .hermes`
+    /// for every CLI (the message negative fails); carry only `.hermes`
+    /// and drop other CLIs (the `.codex` line fails).
+    ///
+    /// **Predicted at the B6 stub**: the message negative is GREEN (the
+    /// declared green-at-stub half); the `closingPaneCLI == .codex` line is
+    /// RED (the stub's re-present reads `nil`), contrary to Amendment 2
+    /// section 8's "declared green" for T1r-c as a whole.
+    @Test func theChangeCountReconfirmationForACodexPaneHasNoHermesLine() async throws {
+        let f = try await Self.makeWorktreePaneFixture(cli: .codex)
+        defer { Self.teardown(f.workspace) }
+        let request = try await Self.confirmPaneCloseWithTeardown(f, cli: .codex)
+        try await Self.closeAndLetTheTeardownRefuse(f, request: request)
+
+        let reAsk = try #require(f.workspace.teardownPrompt, "no change-count re-confirmation was presented")
+        try #require(reAsk.changeCountMismatch == PaneWorkspace.WorktreeTeardownPrompt.ChangeCountMismatch(expectedCount: 0, foundCount: 3), "fixture premise: this is the change-count re-confirmation")
+        await f.workspace.awaitCurrentTeardownProbeForTesting()
+        let resolved = try #require(f.workspace.teardownPrompt, "the re-confirmation disappeared while its probe ran")
+        #expect(resolved.closingPaneCLI == .codex, "the re-confirmation does not record the closed Codex pane")
+        #expect(!WorktreeTeardownConfirmation.message(for: resolved).contains(Self.hermesTeardownLine), "a Codex pane's re-confirmation carries the Hermes line")
+        f.workspace.dismissTeardownPrompt()
+    }
+
+    /// **Row T1r-d.** `teardownConfirmationDecision` for a resolved
+    /// pane-close prompt carries the prompt's CLI on the request:
+    /// `.hermes` for a Hermes pane, `.codex` for the Codex control (so a
+    /// hard-coded `.hermes` fails).
+    ///
+    /// Production edit that makes this fail: build the
+    /// `WorktreeTeardownRequest` in `teardownConfirmationDecision` without
+    /// `closingPaneCLI: prompt.closingPaneCLI`, or with a literal.
+    ///
+    /// **Predicted RED at the B6 stub** on both `request.closingPaneCLI`
+    /// lines (`nil`).
+    @Test func theDestructiveDecisionCarriesTheClosingPanesCLI() async throws {
+        let hermes = try await Self.makeWorktreePaneFixture(cli: .hermes)
+        defer { Self.teardown(hermes.workspace) }
+        let hermesRequest = try await Self.confirmPaneCloseWithTeardown(hermes, cli: .hermes)
+        #expect(hermesRequest.closingPaneCLI == .hermes, "the Hermes pane's teardown request does not carry its CLI")
+
+        let codex = try await Self.makeWorktreePaneFixture(cli: .codex)
+        defer { Self.teardown(codex.workspace) }
+        let codexRequest = try await Self.confirmPaneCloseWithTeardown(codex, cli: .codex)
+        #expect(codexRequest.closingPaneCLI == .codex, "control: the Codex pane's teardown request does not carry its CLI")
+    }
+
+    // MARK: - T3d: Delete Workstream's message (D10)
+
+    /// **Row T3d.** `deleteConfirmationMessage(paneCount:worktreeCount:
+    /// mcpServerCount:includesHermesPane:)` against Amendment 2 section
+    /// 5.3's literal table. With `includesHermesPane: false` (and the
+    /// parameter omitted) each message is byte-identical to the header's
+    /// shipped private message for the same counts (the "unmodified"
+    /// worktree sentence); with `true` the worktree sentence drops
+    /// "unmodified" and the Hermes sentence (T3's, verbatim) comes last.
+    ///
+    /// Production edit that makes this fail: drop the Hermes sentence; keep
+    /// "unmodified" when warning; add the sentence regardless of the flag
+    /// (the `false` rows fail); reorder the sentences.
+    ///
+    /// **Predicted RED at the B6 stub**: every line (`"STUB"`).
+    @Test func theDeleteConfirmationSaysARunningHermesTurnContinues() {
+        typealias H = WorkstreamHeaderRowView
+        #expect(H.deleteConfirmationMessage(paneCount: 2, worktreeCount: 1, mcpServerCount: 1, includesHermesPane: false)
+            == "This closes 2 panes in this workstream. This cannot be undone. 1 worktree will be left behind, unmodified, and remain reachable from Manage Worktrees. 1 MCP server scoped to this workstream will be deleted.")
+        #expect(H.deleteConfirmationMessage(paneCount: 2, worktreeCount: 1, mcpServerCount: 1, includesHermesPane: true)
+            == "This closes 2 panes in this workstream. This cannot be undone. 1 worktree will be left behind and remain reachable from Manage Worktrees. 1 MCP server scoped to this workstream will be deleted. " + Self.hermesStopSentence)
+        #expect(H.deleteConfirmationMessage(paneCount: 1, worktreeCount: 0, mcpServerCount: 0, includesHermesPane: true)
+            == "This closes 1 pane in this workstream. This cannot be undone. " + Self.hermesStopSentence)
+        #expect(H.deleteConfirmationMessage(paneCount: 1, worktreeCount: 0, mcpServerCount: 0, includesHermesPane: false)
+            == "This closes 1 pane in this workstream. This cannot be undone.")
+        #expect(H.deleteConfirmationMessage(paneCount: 1, worktreeCount: 0, mcpServerCount: 0)
+            == "This closes 1 pane in this workstream. This cannot be undone.", "control: the default changed the message")
+        #expect(H.deleteConfirmationMessage(paneCount: 3, worktreeCount: 2, mcpServerCount: 0, includesHermesPane: true)
+            == "This closes 3 panes in this workstream. This cannot be undone. 2 worktrees will be left behind and remain reachable from Manage Worktrees. " + Self.hermesStopSentence)
+        #expect(H.deleteConfirmationMessage(paneCount: 3, worktreeCount: 2, mcpServerCount: 0, includesHermesPane: false)
+            == "This closes 3 panes in this workstream. This cannot be undone. 2 worktrees will be left behind, unmodified, and remain reachable from Manage Worktrees.")
+        #expect(H.deleteConfirmationMessage(paneCount: 3, worktreeCount: 2, mcpServerCount: 0)
+            == "This closes 3 panes in this workstream. This cannot be undone. 2 worktrees will be left behind, unmodified, and remain reachable from Manage Worktrees.", "control: the default changed the message")
+    }
+
+    // MARK: - T3d-g, T3d-o: Delete Workstream's confirm-time Hermes guard (D8)
+
+    /// **Row T3d-g (SP-H10' (a) for delete).** Asked with a running Claude
+    /// pane and an idle Hermes pane (no warning), the Hermes pane then
+    /// starts: the unwarned delete returns `.needsHermesConfirmation` and
+    /// closes, signals and deletes nothing. The warned delete then returns
+    /// `.deleted`, the workstream is gone and neither pane is live.
+    /// Control in the same body: a second workstream holding only a running
+    /// Claude pane deletes with the default argument.
+    ///
+    /// Production edit that makes this fail: ignore `hermesDisconnectWarned`
+    /// in `deleteWorkstream` (today's code; the first call deletes); check
+    /// the guard after the first `closePane` (one pane is closed); refuse
+    /// regardless of the flag (the warned call never deletes).
+    ///
+    /// **Predicted RED at the B6 stub**: the first call returns `.deleted`,
+    /// and the four "nothing changed" lines after it fail (the workstream
+    /// and both panes are gone, both signalled). The control and the warned
+    /// call's absence lines pass.
+    @Test func anUnwarnedDeleteAsksAgainWhenAHermesPaneStartedAfterTheAsk() throws {
+        let f = try Self.makeCloseFixture()
+        defer { Self.teardown(f.workspace) }
+
+        // Control: a Claude-only workstream deletes on the default.
+        let claudeOnly = try W.createWorkstream(f.workspace, "Claude only")
+        f.workspace.windows.host(workstream: claudeOnly, in: f.window)
+        let claude = Self.open(f.workspace, "Claude", in: claudeOnly, cli: .claude)
+        claude.applyGeometry(size: Self.layoutSize)
+        try #require(claude.state == .running, "fixture premise: the control's Claude pane runs")
+        #expect(f.workspace.deleteWorkstream(id: claudeOnly) == .deleted, "control: a workstream without a Hermes pane was not deleted")
+        #expect(!f.workspace.workstreams.workstreams.contains { $0.id == claudeOnly }, "control: the Claude-only workstream still exists")
+
+        // The dialog did not warn: H was idle when it was built.
+        try #require(!f.workspace.workstreamCloseStopsHermesPane(f.workstream), "fixture premise: the delete dialog carried no Hermes warning")
+        f.h.applyGeometry(size: Self.layoutSize)
+        try #require(f.h.state == .running && f.h.hasLiveChild, "fixture premise: H started before the confirm")
+
+        let unwarned = f.workspace.deleteWorkstream(id: f.workstream, hermesDisconnectWarned: false)
+        #expect(unwarned == .needsHermesConfirmation, "an unwarned delete stopped a Hermes pane the dialog never mentioned")
+        #expect(f.workspace.workstreams.workstreams.contains { $0.id == f.workstream }, "the refused delete deleted the workstream")
+        let liveIDs = f.workspace.panes.map(\.id)
+        #expect(liveIDs.contains(f.p1.id) && liveIDs.contains(f.h.id), "the refused delete closed a pane")
+        #expect(try Self.signals(f.p1).isEmpty, "the refused delete signalled P1")
+        #expect(try Self.signals(f.h).isEmpty, "the refused delete signalled the Hermes pane")
+
+        let warned = f.workspace.deleteWorkstream(id: f.workstream, hermesDisconnectWarned: true)
+        #expect(warned == .deleted, "the warned delete did not delete (a re-ask trap)")
+        #expect(!f.workspace.workstreams.workstreams.contains { $0.id == f.workstream }, "the warned delete left the workstream")
+        let remaining = f.workspace.panes.map(\.id)
+        #expect(!remaining.contains(f.p1.id) && !remaining.contains(f.h.id), "the warned delete left a pane live")
+    }
+
+    /// **Row T3d-o.** A workstream whose only Hermes pane is `.dormant`
+    /// (beside a resumed Claude pane) deletes with the default argument:
+    /// the guard uses the same predicate as the close warning, which does
+    /// not count a dormant Hermes pane.
+    ///
+    /// **Declared green at the B6 stub.** Mutation that must turn it red:
+    /// count a dormant Hermes pane in the delete guard (any Hermes row, or
+    /// `state != .closed`).
+    @Test func aDormantHermesPaneDoesNotBlockADelete() throws {
+        let store = FakeWorkstreamStore()
+        let stored = try store.createWorkstream(name: "Restored")
+        let hermesRow = PaneRecord(workstreamId: stored.id, projectId: nil, folderPath: W.makeTempDirectory(), displayName: "Hermes",
+                                   claudeSessionId: try Self.uuid(Self.hermesUUIDString), cli: .hermes, ordinal: 0)
+        let claudeRow = PaneRecord(workstreamId: stored.id, projectId: nil, folderPath: W.makeTempDirectory(), displayName: "Claude",
+                                   claudeSessionId: try Self.uuid(Self.claudeUUIDString), cli: .claude, ordinal: 1)
+        for row in [hermesRow, claudeRow] { _ = try store.insertPane(row) }
+        let workspace = try W.makeWorkspace(workstreamStore: store)
+        defer { Self.teardown(workspace) }
+        workspace.loadPersistedState()
+        W.openWindow(workspace, hosting: [stored.id])
+        let hermes = try Self.restored(workspace, hermesRow.id)
+        let claude = try Self.restored(workspace, claudeRow.id)
+        try #require(hermes.cli == .hermes && hermes.state == .dormant, "fixture premise: the Hermes row restored dormant")
+        claude.resume()
+        try #require(claude.hasLiveChild, "fixture premise: the Claude row resumed with a live child")
+        try #require(!workspace.workstreamCloseStopsHermesPane(stored.id), "fixture premise: the shared predicate does not count the dormant Hermes pane")
+
+        #expect(workspace.deleteWorkstream(id: stored.id) == .deleted)
+        #expect(!workspace.workstreams.workstreams.contains { $0.id == stored.id }, "the workstream with a dormant Hermes pane was not deleted")
+    }
+
+    // MARK: - T3d-w: the header's delete path (source scan)
+
+    /// **Row T3d-w (SP-H10' (e) and (f) for delete).** Source scan of
+    /// `WorkstreamHeaderRowView.swift` and `WorkstreamRailView.swift`: the
+    /// Delete item records `<flag> = onWorkstreamCloseStopsHermesPane()`
+    /// (exact spelling, no negation) before `isConfirmingDelete = true`;
+    /// the delete dialog's message is
+    /// `Text(Self.deleteConfirmationMessage(paneCount: paneCount,
+    /// worktreeCount: worktreeCount, mcpServerCount: mcpServerCount,
+    /// includesHermesPane: <flag>))` (or the type-qualified spelling); its
+    /// destructive button calls `onDeleteWorkstream(<flag>)`, the only call
+    /// in the file, and uses the result (no `_ =`, no bare statement, no
+    /// `action: onDeleteWorkstream`); the rail's delete closure takes one
+    /// parameter and passes it as `hermesDisconnectWarned:`.
+    ///
+    /// Vacuity guards: the header source is the header's; the delete
+    /// dialog's title literal `"Delete \u{201C}\(workstream.name)\u{201D}?"`
+    /// is found; the `case .delete:` arm is found.
+    ///
+    /// Production edit that makes this fail: keep `Text(deleteConfirmationMessage)`
+    /// (the private property); pass a literal or negated flag to the
+    /// message or to `onDeleteWorkstream`; record the flag after setting
+    /// `isConfirmingDelete`; wire the rail to `deleteWorkstream(id:)`
+    /// without the flag.
+    ///
+    /// **Predicted RED at the B6 stub** (header and rail unchanged): the
+    /// `#require` on the recorded flag in the `case .delete:` arm (no
+    /// assignment there today).
+    @Test func theHeaderPassesTheDeleteFlagToTheMessageAndTheWorkspace() throws {
+        let header = try NewWorktreeTargetTests.strippedSource("UI/WorkstreamHeaderRowView.swift")
+        try #require(header.contains("struct WorkstreamHeaderRowView"), "scan premise: this is the header's source")
+        let titleLiteral = "\"Delete \u{201C}\\(workstream.name)\u{201D}?\""
+        let titleRange = try #require(header.range(of: titleLiteral), "scan premise: the delete dialog's title literal is found")
+        let afterTitle = String(header[titleRange.upperBound...])
+        let buttons = try #require(Self.span(of: afterTitle, from: "isPresented: $isConfirmingDelete", to: "} message: {"), "scan premise: the delete dialog has buttons and a message")
+        let messageBlock = try #require(Self.span(of: afterTitle, from: "} message: {", to: "}"), "scan premise: the delete dialog has a message block")
+
+        let arm = try #require(Self.span(of: header, from: "case .delete:", to: "isConfirmingDelete = true"), "scan premise: the Delete item presents the dialog")
+        let flag = try #require(Self.assignedIdentifier(in: arm, fromExpressionContaining: "orkstreamCloseStopsHermesPane"), "the Delete item does not record the Hermes flag before presenting the dialog")
+        #expect(arm.contains("\(flag) = onWorkstreamCloseStopsHermesPane()"), "the Delete item does not record exactly onWorkstreamCloseStopsHermesPane()")
+        #expect(!header.contains("= !onWorkstreamCloseStopsHermesPane"), "the header records a negated Hermes flag")
+
+        let call = "deleteConfirmationMessage(paneCount: paneCount, worktreeCount: worktreeCount, mcpServerCount: mcpServerCount, includesHermesPane: \(flag))"
+        #expect(messageBlock.contains("Text(Self." + call + ")") || messageBlock.contains("Text(WorkstreamHeaderRowView." + call + ")"), "the delete dialog's Text does not pass the recorded flag to deleteConfirmationMessage: \(messageBlock)")
+
+        #expect(buttons.contains("onDeleteWorkstream(\(flag))"), "the destructive button does not pass the recorded flag")
+        #expect(NewWorktreeTargetTests.occurrences(of: "onDeleteWorkstream(", in: header) == 1, "the header calls onDeleteWorkstream other than once")
+        #expect(!buttons.contains("action: onDeleteWorkstream"), "the destructive button still calls the closure with no flag")
+        #expect(!header.contains("_ = onDeleteWorkstream("), "the header discards the delete outcome (the re-ask would be lost)")
+        let bareCalls = header.components(separatedBy: "\n").filter { line in
+            line.trimmingCharacters(in: .whitespaces).hasPrefix("onDeleteWorkstream(")
+        }
+        #expect(bareCalls.isEmpty, "a delete outcome is computed and dropped: \(bareCalls)")
+
+        let rail = try NewWorktreeTargetTests.strippedSource("UI/WorkstreamRailView.swift")
+        try #require(rail.contains("WorkstreamHeaderRowView("), "scan premise: the rail builds the header")
+        let closure = try #require(Self.closureSource(in: rail, after: "onDeleteWorkstream: {"), "scan premise: the rail wires onDeleteWorkstream with a closure")
+        let parameters = Self.closureParameters(closure)
+        let warned = try #require(parameters.count == 1 ? parameters.first : nil, "the rail's delete closure does not take the warned flag: \(closure)")
+        #expect(closure.contains("deleteWorkstream(id: section.id, hermesDisconnectWarned: \(warned))"), "the rail does not pass the header's flag through to deleteWorkstream: \(closure)")
+    }
+
+    /// The scan helpers added for T7 and T3d-w, against synthetic sources:
+    /// `closureSource` returns the body up to the closure's own closing
+    /// brace; `closureParameters` reads `a, b in` and returns `[]` for a
+    /// closure with no parameter list.
+    ///
+    /// Production edit that makes this fail: none; this pins the matchers,
+    /// so loosening them (reading past the closing brace, or splitting a
+    /// parameterless body into names) fails a case.
+    ///
+    /// **Green before implementation by design** (it tests test code; a
+    /// declared characterisation row of the scanner).
+    @Test func theClosureMatchersReadOnlyTheClosuresOwnParameters() throws {
+        let two = "x(onCloseWorkstream: { stopping, warned in w.closeWorkstream(id, stoppingActivePanes: stopping, hermesDisconnectWarned: warned) }, onDeleteWorkstream: { w.deleteWorkstream(id: id) })"
+        let twoBody = try #require(Self.closureSource(in: two, after: "onCloseWorkstream: {"))
+        #expect(Self.closureParameters(twoBody) == ["stopping", "warned"])
+        #expect(!twoBody.contains("deleteWorkstream"), "the closure source ran past its own closing brace")
+
+        let none = try #require(Self.closureSource(in: two, after: "onDeleteWorkstream: {"))
+        #expect(Self.closureParameters(none) == [], "a parameterless closure yielded parameter names")
+        #expect(Self.closureSource(in: two, after: "onResumeWorkstream: {") == nil)
+    }
+
+    /// The text of the closure that opens right after `marker` (which ends
+    /// with its `{`), up to and excluding its matching `}`; `nil` when the
+    /// marker is absent or the braces do not balance.
+    private static func closureSource(in source: String, after marker: String) -> String? {
+        guard let range = source.range(of: marker) else { return nil }
+        var depth = 1
+        var index = range.upperBound
+        while index < source.endIndex {
+            let character = source[index]
+            if character == "{" {
+                depth += 1
+            } else if character == "}" {
+                depth -= 1
+                if depth == 0 {
+                    return String(source[range.upperBound..<index])
+                }
+            }
+            index = source.index(after: index)
+        }
+        return nil
+    }
+
+    /// The parameter names of a closure body (`a, b in ...` gives
+    /// `["a", "b"]`); `[]` when the body has no `in` parameter list.
+    private static func closureParameters(_ body: String) -> [String] {
+        guard let inRange = body.range(of: " in ") else { return [] }
+        let head = body[body.startIndex..<inRange.lowerBound]
+        let names = head.split(separator: ",").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+        guard !names.isEmpty, names.allSatisfy({ name in
+            !name.isEmpty && name.allSatisfy { $0.isLetter || $0.isNumber || $0 == "_" }
+        }) else { return [] }
+        return names
     }
 
     // MARK: - Scan helpers

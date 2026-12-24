@@ -24,11 +24,15 @@ struct HermesCLIKindTests {
 
     /// The plan's L3 fixture UUID.
     static let fixtureUUIDString = "E621E1F8-C36C-495A-93FC-0C247A3E6E5F"
-    /// `"KlassTerm " + fixtureUUIDString.lowercased() + " - resume handle of
-    /// a KlassTerm pane; do not rename it"`, written out by hand (Amendment
-    /// 1, D1 and section 3.1): exactly 100 characters, Hermes's whole title
-    /// budget, so no `<title> #...` sibling can be stored.
-    static let fixtureTitle = "KlassTerm e621e1f8-c36c-495a-93fc-0c247a3e6e5f - resume handle of a KlassTerm pane; do not rename it"
+    /// `"KlassTerm " + fixtureUUIDString.lowercased() + " - do not rename"`,
+    /// written out by hand (Amendment 2, D7 and section 5.1): 10 + 36 + 16
+    /// = 62 characters, leaving room under Hermes's 100-character cap for
+    /// the ` #N` lineage suffix a `/branch` child gets.
+    static let fixtureTitle = "KlassTerm e621e1f8-c36c-495a-93fc-0c247a3e6e5f - do not rename"
+
+    /// Amendment 2 section 5.1: the dormant line, `"Hermes session: "` (16)
+    /// + the 62-character title = 78 characters, written out by hand.
+    static let fixtureSessionLine = "Hermes session: KlassTerm e621e1f8-c36c-495a-93fc-0c247a3e6e5f - do not rename"
 
     /// Amendment 1 step 1, verbatim (adds the environment clause).
     static let capabilityLimitsLiteral = "Hermes Agent runs its sessions in a shared background gateway that KlassTerm cannot configure per pane, so Hermes panes have no attention status, no peer messaging, and no KlassTerm MCP servers; they use your Hermes configuration and do not receive KlassTerm's environment variables. Closing a pane disconnects it from the session and may leave a running turn going."
@@ -408,9 +412,15 @@ struct HermesCLIKindTests {
     /// Production edit that makes this fail: show `"Session: <UPPERCASE
     /// uuid>"` for Hermes (the title would then not match what Hermes
     /// stores), or treat Hermes like the shell. **Predicted RED**: `"STUB"`.
+    /// **Predicted RED at the B6 stub** (Amendment 2): only the Hermes line
+    /// with a handle (the stub's title is Amendment 1's 100 characters, so
+    /// the line is 116, not the 78-character literal).
     @Test func aHermesSessionLineNamesTheHermesTitle() throws {
+        try #require(Self.fixtureTitle.count == 62, "premise: the fixture title literal is 62 characters")
+        try #require(Self.fixtureSessionLine.count == 16 + 62, "premise: the session line literal is 78 characters")
+        try #require(Self.fixtureSessionLine == "Hermes session: " + Self.fixtureTitle, "premise: the two literals agree")
         let id = try Self.fixtureUUID()
-        #expect(DormantPaneView.sessionLineText(cli: .hermes, sessionID: id) == "Hermes session: " + Self.fixtureTitle)
+        #expect(DormantPaneView.sessionLineText(cli: .hermes, sessionID: id) == Self.fixtureSessionLine)
         #expect(DormantPaneView.sessionLineText(cli: .hermes, sessionID: nil) == "No session yet")
         #expect(DormantPaneView.sessionLineText(cli: .claude, sessionID: id) == "Session: " + Self.fixtureUUIDString, "the Claude line must be unchanged")
     }
@@ -432,12 +442,15 @@ struct HermesCLIKindTests {
     /// show the uppercase id or the 46-character plan-era title for Hermes,
     /// or change the Claude/Codex sentence.
     /// **Predicted RED**: every arm of the stub is `"STUB"`.
+    /// **Predicted RED at the B6 stub** (Amendment 2, section 5.1 literal):
+    /// only the Hermes arm (the stub's quoted title is Amendment 1's
+    /// 100-character one); the Claude and Codex arms pass.
     @Test func resumeFailedDetailNamesTheHermesTitleAndKeepsTheOtherCLIsText() throws {
         let id = try Self.fixtureUUID()
         let reason = "exited with status 1"
         #expect(
             DormantPaneView.resumeFailedDetailText(cli: .hermes, sessionID: id, exitReason: reason)
-                == "Hermes could not resume the session titled \u{201C}KlassTerm e621e1f8-c36c-495a-93fc-0c247a3e6e5f - resume handle of a KlassTerm pane; do not rename it\u{201D} (exited with status 1). If that session still exists under another title, renaming it back to this title in Hermes reconnects this pane. Start fresh session creates a new Hermes session for this pane."
+                == "Hermes could not resume the session titled \u{201C}KlassTerm e621e1f8-c36c-495a-93fc-0c247a3e6e5f - do not rename\u{201D} (exited with status 1). If that session still exists under another title, renaming it back to this title in Hermes reconnects this pane. Start fresh session creates a new Hermes session for this pane."
         )
         #expect(
             DormantPaneView.resumeFailedDetailText(cli: .claude, sessionID: id, exitReason: reason)
