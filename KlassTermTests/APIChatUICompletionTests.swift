@@ -398,14 +398,15 @@ struct APIChatUICompletionTests {
     }
 
     /// Row A12 and plan 6.2 (rewrite of `composerSendButtonOwnsCommandReturn`,
-    /// whose pinned behaviour this change inverts). Cmd+Return belongs to the
-    /// message field's text view, which sees the IME state; Send owns no
-    /// shortcut. Production edit that makes this fail: put
-    /// `.keyboardShortcut(.return, modifiers: .command)` back on Send (SwiftUI
-    /// can resolve it before the text view's input context and send during
-    /// IME composition), drop the composer's `onSubmit: { submitComposer() }`,
-    /// give Send its own send body instead of `submitComposer()`, or drop
-    /// the hint that tells VoiceOver users about the chord.
+    /// whose pinned behaviour this change inverts), revised for Amendment 1
+    /// (session-owned composer). Cmd+Return belongs to the message field's
+    /// text view, which sees the IME state; Send owns no shortcut. Production
+    /// edit that makes this fail: put `.keyboardShortcut(.return, modifiers:
+    /// .command)` back on Send (SwiftUI can resolve it before the text view's
+    /// input context and send during IME composition), bind the text view to
+    /// anything but `$session.composer.text`, have the text view's `onSubmit`
+    /// or the Send button do anything other than `session.submitComposer()`,
+    /// or drop the hint that tells VoiceOver users about the chord.
     @Test func composerTextViewOwnsCommandReturnAndSendHasNoShortcut() throws {
         let source = LaunchWiringSourceScanTests.strippingComments(try Self.source("UI/APIChatPaneView.swift"))
         let send = try #require(
@@ -415,9 +416,10 @@ struct APIChatUICompletionTests {
         try #require(send.contains(".disabled("), "anti-vacuity: the Send region includes its modifiers")
         #expect(!send.contains(".keyboardShortcut"))
         #expect(!source.contains(".keyboardShortcut(.return"))
-        #expect(source.contains("APIChatComposerTextView(text: $composerState.text"))
-        #expect(source.contains("onSubmit: { submitComposer() }"))
-        #expect(source.contains("Button(\"Send\") { submitComposer() }"))
+        #expect(source.contains("APIChatComposerTextView(text: $session.composer.text"))
+        let onSubmit = try #require(Self.bracedClosure(after: "onSubmit:", in: source), "the composer passes an onSubmit closure")
+        #expect(onSubmit.contains("session.submitComposer()"))
+        #expect(send.contains("session.submitComposer()"))
         #expect(send.contains("Command-Return in the message field also sends."))
     }
 

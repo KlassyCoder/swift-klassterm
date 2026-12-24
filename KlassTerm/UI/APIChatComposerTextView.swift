@@ -3,6 +3,7 @@ import AppKit
 nonisolated enum APIChatComposerKeyAction: Equatable, Sendable {
     case submit
     case passThrough
+    case consume
 }
 
 nonisolated enum APIChatComposerKeyPolicy {
@@ -11,7 +12,7 @@ nonisolated enum APIChatComposerKeyPolicy {
 
     /// STUB (test-first): sentinel `.passThrough` for every input.
     static func action(keyCode: UInt16, modifierFlags: NSEvent.ModifierFlags,
-                       hasMarkedText: Bool) -> APIChatComposerKeyAction {
+                       hasMarkedText: Bool, isARepeat: Bool = false) -> APIChatComposerKeyAction {
         .passThrough
     }
 }

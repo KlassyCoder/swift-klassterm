@@ -63,6 +63,7 @@ final class APIChatSession: Identifiable {
     private(set) var pendingDestinationConsent: APIChatDestinationConsent?
     private(set) var pendingSystemPromptChangeID: UUID?
     private(set) var hasUnseenReply = false
+    var composer = APIChatComposerState()
 
     @ObservationIgnored private let providers: AIProviderRegistry
     @ObservationIgnored private let store: any APIChatStore
@@ -152,6 +153,27 @@ final class APIChatSession: Identifiable {
         case .retry(let turnID, _, _, _): return await retry(turnID: turnID, authorizedDestination: configuration.destination) ? .started : .refused
         }
     }
+
+    /// STUB (test-first): sentinel `.refused`; never calls `requestSend`.
+    func submitComposer() async -> APIChatActionResult? {
+        .refused
+    }
+
+    /// STUB (test-first): sentinel `.refused`; no state change.
+    func confirmComposerConsent(id: UUID, rememberForProvider: Bool) async -> APIChatActionResult? {
+        .refused
+    }
+
+    /// STUB (test-first): no-op.
+    func declineComposerConsent(id: UUID) {}
+
+    /// STUB (test-first): sentinel `.refused`; never calls `requestRetry`.
+    func retryFromComposer(turnID: UUID) async -> APIChatActionResult {
+        .refused
+    }
+
+    /// STUB (test-first): no-op.
+    func withdrawPendingDestinationConsent() {}
 
     func declineDestinationConsent(id: UUID) {
         if pendingDestinationConsent?.id == id {

@@ -153,6 +153,20 @@ struct APIChatComposerTests {
         #expect(Self.key(Self.keypadEnterKey, [.command], marked: false) == .submit)
     }
 
+    /// A17 (Amendment 1, 3.2). Production edit that makes this fail: submit
+    /// on a key repeat (holding Cmd+Return sends twice), pass a repeat
+    /// through (inserting a newline), check `isARepeat` before the marked
+    /// text check (a held chord during IME composition would be swallowed),
+    /// or consume a repeated plain Return. Paired positive: the same chord
+    /// without the repeat flag submits.
+    @Test func repeatedCommandReturnIsConsumed() {
+        #expect(APIChatComposerKeyPolicy.action(keyCode: Self.returnKey, modifierFlags: [.command], hasMarkedText: false, isARepeat: true) == .consume)
+        #expect(APIChatComposerKeyPolicy.action(keyCode: Self.keypadEnterKey, modifierFlags: [.command], hasMarkedText: false, isARepeat: true) == .consume)
+        #expect(APIChatComposerKeyPolicy.action(keyCode: Self.returnKey, modifierFlags: [.command], hasMarkedText: true, isARepeat: true) == .passThrough)
+        #expect(APIChatComposerKeyPolicy.action(keyCode: Self.returnKey, modifierFlags: [], hasMarkedText: false, isARepeat: true) == .passThrough)
+        #expect(APIChatComposerKeyPolicy.action(keyCode: Self.returnKey, modifierFlags: [.command], hasMarkedText: false, isARepeat: false) == .submit)
+    }
+
     // MARK: - Submittability (A7)
 
     /// A7. Production edit that makes this fail: check `isEmpty` without
@@ -168,7 +182,67 @@ struct APIChatComposerTests {
         #expect(APIChatComposerState.isSubmittable("\n.\n") == true)
     }
 
+    /// A18 (Amendment 1, 3.7). The cap is the UTF-8 byte count, 262,144
+    /// (`APIChatLimits.userMessageBytes`, verified at the premise).
+    /// Production edit that makes this fail: count characters or UTF-16
+    /// units instead of UTF-8 bytes (87,382 "€" are 87,382 characters but
+    /// 3 * 87,382 = 262,146 bytes), use `>=` (refusing exactly the cap), or
+    /// fold the check into `isSubmittable`.
+    @Test func messageLimitIsTheUTF8ByteCap() throws {
+        try #require(APIChatLimits.userMessageBytes == 262_144)
+        let atCap = String(repeating: "a", count: 262_144)
+        let overCap = String(repeating: "a", count: 262_145)
+        let euroOver = String(repeating: "\u{20AC}", count: 87_382)
+        let euroUnder = String(repeating: "\u{20AC}", count: 87_381)
+        try #require(atCap.utf8.count == 262_144)
+        try #require(overCap.utf8.count == 262_145)
+        try #require(euroOver.utf8.count == 262_146)   // 3 * 87,382
+        try #require(euroUnder.utf8.count == 262_143)  // 3 * 87,381
+        try #require(euroOver.count == 87_382)
+
+        #expect(APIChatComposerState.exceedsMessageLimit(atCap) == false)
+        #expect(APIChatComposerState.exceedsMessageLimit(overCap) == true)
+        #expect(APIChatComposerState.exceedsMessageLimit(euroOver) == true)
+        #expect(APIChatComposerState.exceedsMessageLimit(euroUnder) == false)
+        #expect(APIChatComposerState.exceedsMessageLimit("") == false)
+    }
+
     // MARK: - Consent confirmation marker (B2, B3, B6, B7)
+
+    /// Amendment 1, 3.1: the draft locks while a Send consent is pending or
+    /// confirming, so the visible draft is what will be sent; a Retry
+    /// consent never locks the unrelated draft. Production edit that makes
+    /// this fail: lock for Retry markers, unlock on `beginConsentConfirmation`,
+    /// stay locked after the confirmation result or after `synchronize(nil)`
+    /// drops a pending Send marker, or lock with no marker at all.
+    @Test func sendMarkersLockTheDraftButRetryMarkersDoNot() {
+        let none = APIChatComposerState(text: "draft")
+        #expect(none.locksDraftForPendingSend == false)
+
+        let sendConsent = Self.consent()
+        var send = APIChatComposerState(text: "send draft")
+        send.applySendRequest(capturedText: "send draft", result: .consentRequired(sendConsent))
+        #expect(send.pendingConsentID == sendConsent.id)
+        #expect(send.locksDraftForPendingSend == true)
+        let start = send.beginConsentConfirmation(id: sendConsent.id)
+        #expect(start == .begin)
+        #expect(send.locksDraftForPendingSend == true)
+        send.applyConsentConfirmation(id: sendConsent.id, result: .started)
+        #expect(send.locksDraftForPendingSend == false)
+
+        let retryConsent = Self.consent()
+        var retry = APIChatComposerState(text: "retry draft")
+        retry.applyRetryRequest(result: .consentRequired(retryConsent))
+        #expect(retry.pendingConsentID == retryConsent.id)
+        #expect(retry.locksDraftForPendingSend == false)
+
+        let droppedConsent = Self.consent()
+        var dropped = APIChatComposerState(text: "dropped draft")
+        dropped.applySendRequest(capturedText: "dropped draft", result: .consentRequired(droppedConsent))
+        dropped.synchronize(activeConsentID: nil)
+        #expect(dropped.pendingConsentID == nil)
+        #expect(dropped.locksDraftForPendingSend == false)
+    }
 
     /// B3 permit and state baseline. Production edit that makes this fail:
     /// report a fresh or merely pending composer as confirming (which would
@@ -330,14 +404,18 @@ struct APIChatComposerTests {
         #expect(Self.height(500, lineHeight: 16, inset: 5) == 138)
     }
 
-    /// C4. Production edit that makes this fail: pass NaN through the clamp
-    /// (`min`/`max` with NaN yields an order-dependent result), return
-    /// infinity for infinite content, or let negative content go below the
-    /// floor. NaN and +inf give max 138; -5 + 10 = 5 clamps up to 58.
+    /// C4 (with the Amendment 1 rule: NaN and +inf give max; any negative,
+    /// including -inf, gives min). Production edit that makes this fail:
+    /// pass NaN through the clamp (`min`/`max` with NaN yields an
+    /// order-dependent result), return infinity for infinite content, treat
+    /// -inf as non-finite and give it the max, or let negative content go
+    /// below the floor. NaN and +inf give max 138; -5 + 10 = 5 clamps up to
+    /// 58; -inf gives min 58.
     @Test func nonFiniteAndNegativeContentStayInsideTheBounds() {
         #expect(Self.height(.nan, lineHeight: 16, inset: 5) == 138)
         #expect(Self.height(.infinity, lineHeight: 16, inset: 5) == 138)
         #expect(Self.height(-5, lineHeight: 16, inset: 5) == 58)
+        #expect(Self.height(-.infinity, lineHeight: 16, inset: 5) == 58)
     }
 
     /// C5. Production edit that makes this fail: accept a line height

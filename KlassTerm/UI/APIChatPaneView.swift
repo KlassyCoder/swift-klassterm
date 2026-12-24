@@ -76,6 +76,12 @@ extension APIChatComposerState {
 
     /// STUB (test-first): sentinel `false`.
     static func isSubmittable(_ text: String) -> Bool { false }
+
+    /// STUB (test-first): sentinel `true`.
+    var locksDraftForPendingSend: Bool { true }
+
+    /// STUB (test-first): sentinel `true`.
+    static func exceedsMessageLimit(_ text: String) -> Bool { true }
 }
 
 struct APIChatPaneView: View {
