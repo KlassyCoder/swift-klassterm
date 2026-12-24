@@ -324,7 +324,15 @@ struct APIChatComposerHostedTests {
     /// from `textDidChange`. Prints `API_CHAT_COMPOSER_COST` with the median
     /// and max of 50 single-character edits on the capped paste; the
     /// coordinator records it against the plan's 8 ms median budget. The
-    /// timing is reported, not asserted.
+    /// timing is reported, not asserted. `API_CHAT_COMPOSER_COST` times each
+    /// edit from the `insertText` call through the main-actor turn the
+    /// composer coalesces its height measurement onto (`await Task.yield()`
+    /// inside the span), so it is the full cost a user waits for: AppKit text
+    /// storage and layout, `textDidChange`, the binding write, and the
+    /// deferred `reportHeight`. `API_CHAT_COMPOSER_BASELINE` times the same
+    /// edits, with the same yield, on a plain `NSTextView` in a scroll view
+    /// of the same width and height: AppKit's cost alone. The difference is
+    /// the composer's own overhead.
     @Test func pasteAtTheMessageCapClampsToEightLinesWithAnInnerScroller() async throws {
         let s = try await Self.standalone()
         defer { s.close() }
@@ -344,21 +352,21 @@ struct APIChatComposerHostedTests {
         #expect(s.textView.frame.height > scroll.contentView.bounds.height, "the paste scrolls inside the composer")
 
         let writesBefore = s.box.textWrites
-        let clock = ContinuousClock()
-        var samples: [Double] = []
-        for index in 0..<50 {
-            let length = (s.textView.string as NSString).length
-            let start = clock.now
-            s.textView.insertText(index.isMultiple(of: 2) ? "y" : "z", replacementRange: NSRange(location: length - 1, length: 1))
-            samples.append(Self.milliseconds(clock.now - start))
-        }
-        samples.sort()
-        try #require(samples.count == 50, "premise: fifty timed edits")
-        let lowerMiddle = try #require(samples.dropFirst(24).first)
-        let upperMiddle = try #require(samples.dropFirst(25).first)
-        let median = (lowerMiddle + upperMiddle) / 2
-        let maximum = try #require(samples.last)
-        print("API_CHAT_COMPOSER_COST bytes=262144 edits=50 medianMs=\(median) maxMs=\(maximum)")
+        let composerTiming = try await Self.timeEdits(on: s.textView)
+        print("API_CHAT_COMPOSER_COST bytes=262144 edits=50 medianMs=\(composerTiming.median) maxMs=\(composerTiming.maximum)")
+
+        // Control: a plain NSTextView (no delegate, same font, same paste,
+        // same edits, same window and timed span), so the cost can be read
+        // against what AppKit itself charges for the same edits.
+        let control = try Self.plainControl(font: try #require(s.textView.font, "premise: the composer has a font"),
+            width: 360, height: s.box.height)
+        defer { control.window.close() }
+        control.textView.insertText(paste, replacementRange: NSRange(location: 0, length: 0))
+        try await Self.settle(window: control.window)
+        try #require(control.textView.string.utf8.count == 262_144, "premise: the control received the whole paste")
+        try #require(control.textView.delegate == nil, "premise: the control has no delegate")
+        let controlTiming = try await Self.timeEdits(on: control.textView)
+        print("API_CHAT_COMPOSER_BASELINE bytes=262144 edits=50 medianMs=\(controlTiming.median) maxMs=\(controlTiming.maximum)")
         #expect(s.box.textWrites - writesBefore == 50, "each edit went through textDidChange")
         #expect(s.box.text.utf8.count == 262_144)
     }
@@ -383,14 +391,20 @@ struct APIChatComposerHostedTests {
         #expect(s.box.height <= bounds.max + max(2, bounds.max * 0.06), "and never above eight lines")
     }
 
-    /// Row C11. Production edit that makes this fail: measure at zero width
-    /// (every character wraps, so the first report is the 8-line maximum),
-    /// or never report after the width arrives. The zero-width arm is the
-    /// negative; the arm after the width arrives is the positive.
+    /// Row C11. Production edit that makes this fail: delete the
+    /// usable-width guard in `reportHeight` (the first report then measures a
+    /// view whose every character wraps and writes the eight-line maximum, so
+    /// `heightWrites == 0` and the unreported sentinel assertions go red), or
+    /// never report after the width arrives (the positive arm goes red). The
+    /// premise states what the row needs: AppKit may clamp the zero-width
+    /// frame to 1 pt, so it requires no usable text width (the guard's own
+    /// formula, read from the live view), not a literal width <= 0.
     @Test func zeroWidthFirstLayoutReportsNoHeightUntilTheComposerHasWidth() async throws {
         let s = try await Self.standalone(text: "hello", width: 0, firstResponder: false)
         defer { s.close() }
-        try #require(s.textView.bounds.width <= 0, "premise: the zero-width frame reached the text view")
+        let padding = s.textView.textContainer?.lineFragmentPadding ?? 0
+        let usableWidth = s.textView.bounds.width - 2 * s.textView.textContainerInset.width - 2 * padding
+        try #require(usableWidth <= 0, "premise: the composer has no usable text width at first layout (bounds \(s.textView.bounds.width))")
         #expect(s.box.heightWrites == 0, "no height is reported at zero width")
         #expect(s.box.height == ComposerBox.unreported)
 
@@ -787,6 +801,56 @@ struct APIChatComposerHostedTests {
 
     private static func approximately(_ value: CGFloat, _ expected: CGFloat) -> Bool {
         value.isFinite && abs(value - expected) <= Swift.max(2, expected * 0.06)
+    }
+
+    /// Times 50 single-character edits at the end of the text, each measured
+    /// from `insertText` through one main-actor yield (the turn a composer
+    /// coalesces its deferred height report onto). Bounded: 50 iterations.
+    private static func timeEdits(on textView: NSTextView) async throws -> (median: Double, maximum: Double) {
+        let clock = ContinuousClock()
+        var samples: [Double] = []
+        for index in 0..<50 {
+            let length = (textView.string as NSString).length
+            let start = clock.now
+            textView.insertText(index.isMultiple(of: 2) ? "y" : "z", replacementRange: NSRange(location: length - 1, length: 1))
+            await Task.yield()
+            samples.append(milliseconds(clock.now - start))
+        }
+        samples.sort()
+        try #require(samples.count == 50, "premise: fifty timed edits")
+        let lowerMiddle = try #require(samples.dropFirst(24).first)
+        let upperMiddle = try #require(samples.dropFirst(25).first)
+        let maximum = try #require(samples.last)
+        return ((lowerMiddle + upperMiddle) / 2, maximum)
+    }
+
+    /// A delegate-less `NSTextView` in a scroll view inside a window set up
+    /// like `Host` (titled, offscreen, 600 x 400).
+    private static func plainControl(
+        font: NSFont,
+        width: CGFloat,
+        height: CGFloat
+    ) throws -> (window: NSWindow, textView: NSTextView) {
+        let scroll = NSTextView.scrollableTextView()
+        let textView = try #require(scroll.documentView as? NSTextView, "premise: the control has a text view")
+        textView.font = font
+        scroll.hasVerticalScroller = true
+        scroll.frame = NSRect(x: 0, y: 0, width: width, height: height)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 600, height: 400),
+            styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let content = NSView(frame: NSRect(x: 0, y: 0, width: 600, height: 400))
+        content.addSubview(scroll)
+        window.contentView = content
+        content.layoutSubtreeIfNeeded()
+        return (window, textView)
+    }
+
+    private static func settle(window: NSWindow) async throws {
+        for _ in 0..<3 {
+            window.contentView?.layoutSubtreeIfNeeded()
+            try await Task.sleep(for: .milliseconds(10))
+        }
     }
 
     private static func milliseconds(_ duration: Duration) -> Double {
