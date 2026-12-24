@@ -435,12 +435,19 @@ struct HermesCLIKindTests {
 
     /// **Row U-4, `resumeFailedDetailText` (X1, X10; Amendment 1 step 7).**
     /// The Hermes detail names the title in curly quotes, says renaming the
-    /// session back reconnects the pane, and says what Start fresh does. Claude's and Codex's are byte-identical to
-    /// the literal inline in `DormantPaneView.stateContent` at the base.
+    /// session back CAN reconnect the pane (review row 32: not guaranteed,
+    /// since a newer `<title> #N` row still wins and an exact-title holder
+    /// can block the rename), and says what Start fresh does. Claude's and
+    /// Codex's are byte-identical to the literal inline in
+    /// `DormantPaneView.stateContent` at the base.
     ///
-    /// Production edit that makes this fail: drop the rename-back recovery,
-    /// show the uppercase id or the 46-character plan-era title for Hermes,
-    /// or change the Claude/Codex sentence.
+    /// Production edit that makes this fail: promise that renaming back
+    /// "reconnects this pane" (unhedged) instead of "can reconnect this
+    /// pane"; drop the rename-back recovery; show the uppercase id or the
+    /// 46-character plan-era title for Hermes; or change the Claude/Codex
+    /// sentence.
+    /// **Predicted RED at `fd2ff1f` (review row 32)**: only the Hermes arm,
+    /// whose production text still says "reconnects this pane".
     /// **Predicted RED**: every arm of the stub is `"STUB"`.
     /// **Predicted RED at the B6 stub** (Amendment 2, section 5.1 literal):
     /// only the Hermes arm (the stub's quoted title is Amendment 1's
@@ -450,7 +457,7 @@ struct HermesCLIKindTests {
         let reason = "exited with status 1"
         #expect(
             DormantPaneView.resumeFailedDetailText(cli: .hermes, sessionID: id, exitReason: reason)
-                == "Hermes could not resume the session titled \u{201C}KlassTerm e621e1f8-c36c-495a-93fc-0c247a3e6e5f - do not rename\u{201D} (exited with status 1). If that session still exists under another title, renaming it back to this title in Hermes reconnects this pane. Start fresh session creates a new Hermes session for this pane."
+                == "Hermes could not resume the session titled \u{201C}KlassTerm e621e1f8-c36c-495a-93fc-0c247a3e6e5f - do not rename\u{201D} (exited with status 1). If that session still exists under another title, renaming it back to this title in Hermes can reconnect this pane. Start fresh session creates a new Hermes session for this pane."
         )
         #expect(
             DormantPaneView.resumeFailedDetailText(cli: .claude, sessionID: id, exitReason: reason)
