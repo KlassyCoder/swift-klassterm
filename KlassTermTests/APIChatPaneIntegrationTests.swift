@@ -955,18 +955,25 @@ struct APIChatPaneIntegrationTests {
         #expect(workspaceSource.contains("folderPath"))
     }
 
-    /// Provider/model UI reachability. Production edit that makes this fail:
-    /// render the Settings or chat pane shell without the reviewed controls.
+    /// Provider/model UI reachability, rewritten per plan 6.2: the old
+    /// `chat.contains("TextEditor")` became vacuous for the composer because
+    /// the system-prompt editor alone satisfies it. Production edit that
+    /// makes this fail: render the Settings or chat pane shell without the
+    /// reviewed controls, drop the composer text view, or leave the message
+    /// field without its visible "Message" label and accessible name (plan
+    /// step 4a; project rule: every text field has both).
     @Test func providerSettingsAndChatPaneExposeTheRequiredControls() throws {
         let settings = try Self.productionSource("UI/AIProviderSettingsView.swift")
-        let chat = try Self.productionSource("UI/APIChatPaneView.swift")
+        let chat = LaunchWiringSourceScanTests.strippingComments(try Self.productionSource("UI/APIChatPaneView.swift"))
         for label in ["Add", "Edit", "Delete", "Test Connection", "Enabled"] {
             #expect(settings.contains(label), "missing provider setting control \(label)")
         }
         for label in ["Send", "Retry", "Retry Save"] {
             #expect(chat.contains(label), "missing chat control \(label)")
         }
-        #expect(chat.contains("TextEditor"))
+        #expect(chat.contains("APIChatComposerTextView("))
+        #expect(chat.contains("Text(\"Message\")"))
+        #expect(chat.contains("accessibilityLabel: \"Message\""))
         #expect(chat.contains("LazyVStack"))
     }
 
@@ -1259,31 +1266,333 @@ struct APIChatPaneIntegrationTests {
         #expect(await transport.callCount() == 1)
     }
 
-    /// Amendment 6 rendered chain. Production edit that makes this fail:
-    /// bypass the tested composer state from any request/confirmation/decline
-    /// control, bind the editor elsewhere, or directly clear Retry/confirm.
+    // MARK: - API Chat Composer batch 2 (real session and scans)
+
+    /// Row B1 (race, SP7; plan section 5 fixture). The custom consent is
+    /// cleared at confirm start, so the view's `onChange` runs
+    /// `synchronize(activeConsentID: nil)` while the confirmation is still
+    /// in `client.prepare`. Production edit that makes this fail: let
+    /// `synchronize` drop a confirming marker (the item 2 defect: the started
+    /// send leaves its draft in the composer), or make the first
+    /// `beginConsentConfirmation` refuse. Paired positives: the request is
+    /// really issued (turn row and one transport call) and the draft is
+    /// untouched until the result arrives.
+    @Test func confirmedCustomSendClearsItsDraftWhenTheConsentClearsMidConfirmation() async throws {
+        let gate = APIChatPreparationGate()
+        let fixture = Self.makeGatedChatFixture(
+            baseURL: "https://custom.example/v1",
+            beforePreparation: { await gate.pause() }
+        )
+        let session = fixture.session
+        var composer = APIChatComposerState(text: "race draft")
+        let capturedText = composer.text
+        let request = await session.requestSend(text: capturedText)
+        composer.applySendRequest(capturedText: capturedText, result: request)
+        guard case .consentRequired(let consent) = request else {
+            Issue.record("premise: custom Send did not request consent")
+            return
+        }
+        try #require(composer.pendingConsentID == consent.id, "premise: the composer marker matches the real consent")
+        let start = composer.beginConsentConfirmation(id: consent.id)
+        try #require(start == .begin, "first Allow click must begin the confirmation")
+
+        let confirm = Task { await session.confirmDestinationConsent(id: consent.id) }
+        guard await Self.waitUntil({ Self.isPreparing(session) }) else {
+            await gate.release()
+            _ = await confirm.value
+            Issue.record("premise: the confirmation did not pause in preparation")
+            return
+        }
+        await gate.waitUntilEntered()
+        #expect(session.pendingDestinationConsent == nil, "premise: the consent the view observes is already gone")
+        composer.synchronize(activeConsentID: session.pendingDestinationConsent?.id)
+        #expect(composer.pendingConsentID == consent.id)
+        #expect(composer.text == capturedText)
+
+        await gate.release()
+        let result = await confirm.value
+        composer.applyConsentConfirmation(id: consent.id, result: result)
+        await Self.yieldForWork()
+
+        #expect(result == .started)
+        #expect(composer.text == "")
+        #expect(composer.pendingConsentID == nil)
+        #expect(composer.isConfirmingConsent == false)
+        #expect(fixture.store.turns.last?.userText == capturedText)
+        #expect(await fixture.transport.callCount() == 1)
+    }
+
+    /// Row A8. A composer chord while a request is `.preparing` and then
+    /// `.sending`. Production edit that makes this fail: route the chord
+    /// around `requestSend`'s in-flight guard (a second request starts),
+    /// clear the draft on the refusal, or leave `isSubmittable` refusing real
+    /// text so the chord never reaches the session (the composer path is
+    /// `isSubmittable` then `requestSend` then `applySendRequest`). The
+    /// session refusals themselves are existing behaviour (characterisation);
+    /// the final permit proves they come from the in-flight state.
+    @Test func composerChordDuringPreparingOrSendingIsRefusedAndKeepsTheDraft() async throws {
+        try #require(APIChatComposerState.isSubmittable("second while preparing"), "the chord's submit guard must accept real text")
+        try #require(APIChatComposerState.isSubmittable("second while sending"), "the chord's submit guard must accept real text")
+        let prepareGate = APIChatPreparationGate()
+        let responseGate = APIChatPreparationGate()
+        let fixture = Self.makeGatedChatFixture(
+            baseURL: AIProviderPreset.openAIBaseURL,
+            beforePreparation: { await prepareGate.pause() },
+            beforeResponse: { await responseGate.pause() }
+        )
+        let session = fixture.session
+        let first = Task { await session.requestSend(text: "first message") }
+        guard await Self.waitUntil({ Self.isPreparing(session) }) else {
+            await prepareGate.release()
+            await responseGate.release()
+            _ = await first.value
+            Issue.record("premise: the official send did not pause in preparation")
+            return
+        }
+        await prepareGate.waitUntilEntered()
+
+        var composer = APIChatComposerState(text: "second while preparing")
+        let preparingDraft = composer.text
+        let preparingResult = await session.requestSend(text: preparingDraft)
+        composer.applySendRequest(capturedText: preparingDraft, result: preparingResult)
+        #expect(preparingResult == .refused)
+        #expect(composer.text == preparingDraft)
+        #expect(composer.pendingConsentID == nil)
+
+        await prepareGate.release()
+        let firstResult = await first.value
+        #expect(firstResult == .started)
+        guard case .sending = session.state else {
+            await responseGate.release()
+            await Self.yieldForWork()
+            Issue.record("premise: the official send is not in flight")
+            return
+        }
+        var transportEntered = false
+        for _ in 0..<200 {
+            if await fixture.transport.callCount() == 1 { transportEntered = true; break }
+            await Task.yield()
+        }
+        #expect(transportEntered, "premise: the first request reached the transport")
+
+        composer.text = "second while sending"
+        let sendingDraft = composer.text
+        let sendingResult = await session.requestSend(text: sendingDraft)
+        composer.applySendRequest(capturedText: sendingDraft, result: sendingResult)
+        #expect(sendingResult == .refused)
+        #expect(composer.text == sendingDraft)
+        #expect(fixture.store.turns.count == 1)
+        #expect(await fixture.transport.callCount() == 1)
+
+        await responseGate.release()
+        let settled = await Self.waitUntil({ session.state == .ready })
+        #expect(settled, "premise: the first reply completed")
+        let permitted = await session.requestSend(text: sendingDraft)
+        composer.applySendRequest(capturedText: sendingDraft, result: permitted)
+        await Self.yieldForWork()
+        #expect(permitted == .started)
+        #expect(composer.text == "")
+        #expect(fixture.store.turns.count == 2)
+        #expect(await fixture.transport.callCount() == 2)
+    }
+
+    /// Row A9. A composer chord while the custom consent prompt is open.
+    /// Production edit that makes this fail: let the chord auto-confirm the
+    /// open consent, start a request, replace the pending marker, or clear
+    /// the draft; or leave `isSubmittable` refusing real text. The session
+    /// refusal is existing behaviour (characterisation). Permit: after
+    /// Decline, the same chord asks for a fresh consent.
+    @Test func composerChordWhileConsentIsPendingIsRefusedAndLeavesThePromptOpen() async throws {
+        try #require(APIChatComposerState.isSubmittable("draft while consent is open"), "the chord's submit guard must accept real text")
+        let fixture = Self.makeGatedChatFixture(baseURL: "https://custom.example/v1", beforePreparation: {})
+        let session = fixture.session
+        var composer = APIChatComposerState(text: "first draft")
+        let first = await session.requestSend(text: "first draft")
+        composer.applySendRequest(capturedText: "first draft", result: first)
+        guard case .consentRequired(let consent) = first else {
+            Issue.record("premise: custom Send did not request consent")
+            return
+        }
+
+        composer.text = "draft while consent is open"
+        let chordDraft = composer.text
+        let chord = await session.requestSend(text: chordDraft)
+        composer.applySendRequest(capturedText: chordDraft, result: chord)
+        #expect(chord == .refused)
+        #expect(session.pendingDestinationConsent?.id == consent.id)
+        #expect(composer.pendingConsentID == consent.id)
+        #expect(composer.text == chordDraft)
+        #expect(fixture.store.turns.isEmpty)
+        #expect(await fixture.transport.callCount() == 0)
+
+        session.declineDestinationConsent(id: consent.id)
+        composer.applyConsentDecline(id: consent.id)
+        let afterDecline = await session.requestSend(text: chordDraft)
+        guard case .consentRequired(let fresh) = afterDecline else {
+            Issue.record("permit: the chord after Decline did not request a fresh consent")
+            return
+        }
+        #expect(fresh.id != consent.id)
+        #expect(await fixture.transport.callCount() == 0)
+    }
+
+    /// Row A7 (scan) and plan step 4c. Production edit that makes this fail:
+    /// drop the `isSubmittable` guard from `submitComposer` (Cmd+Return on an
+    /// empty or whitespace-only draft would call `requestSend`), move it
+    /// after the request Task starts, keep a second send body outside
+    /// `submitComposer`, or leave Send's `.disabled` on its own trimming
+    /// rule instead of the shared check.
+    @Test func submitComposerGuardsSubmittabilityBeforeStartingTheRequestTask() throws {
+        let chat = LaunchWiringSourceScanTests.strippingComments(
+            try Self.productionSource("UI/APIChatPaneView.swift")
+        )
+        let body = try #require(
+            Self.bracedClosure(after: "private func submitComposer()", in: chat),
+            "anti-vacuity: submitComposer is declared"
+        )
+        let guardRange = try #require(body.range(of: "guard APIChatComposerState.isSubmittable("))
+        let taskRange = try #require(body.range(of: "Task {"))
+        #expect(guardRange.lowerBound < taskRange.lowerBound)
+        #expect(body.contains("await session.requestSend(text:"))
+        #expect(body.contains("composerState.applySendRequest(capturedText:"))
+        #expect(Self.occurrences(of: "session.requestSend(", in: chat) == 1)
+        #expect(chat.contains(".disabled(!APIChatComposerState.isSubmittable(composerState.text))"))
+    }
+
+    /// Row A15 (SP9, plan finding 8). Production edit that makes this fail:
+    /// remove `.id(session.id)` from the chat pane, so switching a window
+    /// between two chat panes keeps one view identity and pane A's draft and
+    /// submit closure send to pane B's provider.
+    @Test func chatPaneViewIdentityFollowsTheSession() throws {
+        let root = LaunchWiringSourceScanTests.strippingComments(
+            try Self.productionSource("UI/ConsoleRootView.swift")
+        )
+        let chatCase = try #require(
+            Self.region(from: "case .apiChat(let session):", to: "case .unavailable", in: root),
+            "anti-vacuity: the root view renders the chat case"
+        )
+        try #require(chatCase.contains("APIChatPaneView(session: session, providers: providers)"), "premise: the chat case renders the pane view")
+        #expect(chatCase.contains(".id(session.id)"))
+    }
+
+    /// Row C9 (scan). Production edit that makes this fail: drop the
+    /// `ScrollViewReader`, the transcript-revision `onChange`, its
+    /// `scrollTo(transcriptBottomID, anchor: .bottom)`, or the bottom marker,
+    /// so new turns and replies stay below the fold.
+    @Test func transcriptScrollsToTheLatestTurnOnEachRevision() throws {
+        let chat = LaunchWiringSourceScanTests.strippingComments(
+            try Self.productionSource("UI/APIChatPaneView.swift")
+        )
+        try #require(chat.contains("ScrollViewReader"), "anti-vacuity: the transcript has a scroll reader")
+        let onChange = try #require(
+            Self.bracedClosure(after: ".onChange(of: APIChatTranscriptRevision.make(turns: session.turns))", in: chat),
+            "the transcript revision drives an onChange"
+        )
+        #expect(onChange.contains("scrollTo(transcriptBottomID, anchor: .bottom)"))
+        #expect(chat.contains(".id(transcriptBottomID)"))
+        #expect(chat.contains(".id(turn.id)"))
+    }
+
+    /// Row D18 (scan). Production edit that makes this fail: render "Always
+    /// Allow for This Provider" outside `if session.canRememberDestinationApproval`
+    /// (a read-only registry or a failed approval load would offer an
+    /// approval that cannot be saved), render it twice, or put Allow Once
+    /// behind the same condition (one-shot consent must stay available).
+    @Test func alwaysAllowIsRenderedOnlyWhenApprovalsCanBeRemembered() throws {
+        let chat = LaunchWiringSourceScanTests.strippingComments(
+            try Self.productionSource("UI/APIChatPaneView.swift")
+        )
+        let gated = try #require(
+            Self.bracedClosure(after: "if session.canRememberDestinationApproval", in: chat),
+            "anti-vacuity: the approval condition is rendered"
+        )
+        #expect(gated.contains("Button(\"Always Allow for This Provider\")"))
+        #expect(Self.occurrences(of: "Button(\"Always Allow for This Provider\")", in: chat) == 1)
+        #expect(chat.contains("Button(\"Allow Once\")"))
+        #expect(!gated.contains("Button(\"Allow Once\")"))
+    }
+
+    /// SP6 (scan). Production edit that makes this fail: remove the
+    /// `window?.firstResponder === self` guard or the `hasMarkedText()` input
+    /// from the composer's `performKeyEquivalent`, drop the `keyDown`
+    /// fallback, add an NSEvent monitor, `.onKeyPress`, or a
+    /// `keyboardShortcut` to the composer or the chat pane, or claim Return
+    /// as a menu key equivalent in PaneCommands (always-enabled reserved
+    /// items would take Cmd+Return from every terminal pane).
+    @Test func commandReturnChordIsScopedToTheFirstResponderComposer() throws {
+        let composer = LaunchWiringSourceScanTests.strippingComments(
+            try Self.productionSource("UI/APIChatComposerTextView.swift")
+        )
+        let chat = LaunchWiringSourceScanTests.strippingComments(
+            try Self.productionSource("UI/APIChatPaneView.swift")
+        )
+        let commands = LaunchWiringSourceScanTests.strippingComments(
+            try Self.productionSource("App/PaneCommands.swift")
+        )
+        let keyEquivalent = try #require(
+            Self.bracedClosure(after: "override func performKeyEquivalent(with", in: composer),
+            "anti-vacuity: the composer overrides performKeyEquivalent"
+        )
+        #expect(keyEquivalent.contains("window?.firstResponder === self"))
+        #expect(keyEquivalent.contains("APIChatComposerKeyPolicy.action("))
+        #expect(keyEquivalent.contains("hasMarkedText()"))
+        #expect(composer.contains("override func keyDown(with"))
+        for forbidden in ["addLocalMonitorForEvents", "addGlobalMonitorForEvents", "onKeyPress", "keyboardShortcut"] {
+            #expect(!composer.contains(forbidden), "composer uses \(forbidden)")
+            #expect(!chat.contains(forbidden), "chat pane uses \(forbidden)")
+        }
+        try #require(commands.contains(".keyboardShortcut("), "anti-vacuity: PaneCommands still declares shortcuts")
+        #expect(!commands.contains("keyboardShortcut(.return"))
+        #expect(!commands.contains("KeyEquivalent.return"))
+        #expect(!commands.contains("keyboardShortcut(\"\\r\""))
+    }
+
+    /// Amendment 6 rendered chain, rewritten per plan 6.2 for the composer
+    /// change (also the B3 view scan). Production edit that makes this fail:
+    /// bypass the tested composer state from any control; start a consent
+    /// Task before, or without, `beginConsentConfirmation` returning
+    /// `.begin` (a double-click would start a second confirmation); drop
+    /// `rememberForProvider: true` from Always or add it to Allow Once; bind
+    /// the composer elsewhere; leave the consent buttons enabled while
+    /// confirming; or directly clear the draft from Retry or a confirmation.
     @Test func chatViewRoutesConsentComposerChangesThroughTheTestedState() throws {
         let chat = LaunchWiringSourceScanTests.strippingComments(
             try Self.productionSource("UI/APIChatPaneView.swift")
         )
+        let submit = try #require(Self.bracedClosure(after: "private func submitComposer()", in: chat), "premise: submitComposer exists")
         let send = try #require(Self.bracedClosure(after: "Button(\"Send\")", in: chat), "premise: Send button closure exists")
         let retry = try #require(Self.bracedClosure(after: "Button(\"Retry\")", in: chat), "premise: Retry button closure exists")
-        let confirm = try #require(Self.bracedClosure(after: "Button(\"Allow conversation send\")", in: chat), "premise: consent confirmation closure exists")
+        let once = try #require(Self.bracedClosure(after: "Button(\"Allow Once\")", in: chat), "premise: Allow Once closure exists")
+        let always = try #require(Self.bracedClosure(after: "Button(\"Always Allow for This Provider\")", in: chat), "premise: Always closure exists")
         let decline = try #require(Self.bracedClosure(after: "Button(\"Decline\"", in: chat), "premise: decline closure exists")
 
         #expect(chat.contains("@State private var composerState"))
-        #expect(chat.contains("TextEditor(text: $composerState.text)"))
-        #expect(send.contains("composerState.applySendRequest(capturedText:"))
-        #expect(send.contains("result:"))
+        #expect(chat.contains("APIChatComposerTextView(text: $composerState.text"))
+        #expect(send.contains("submitComposer()"))
+        #expect(submit.contains("composerState.applySendRequest(capturedText:"))
+        #expect(submit.contains("result:"))
         #expect(retry.contains("composerState.applyRetryRequest(result:"))
-        #expect(confirm.contains("composerState.applyConsentConfirmation(id:"))
-        #expect(confirm.contains("result:"))
+        for (name, closure) in [("Allow Once", once), ("Always Allow", always)] {
+            let begin = closure.range(of: "guard composerState.beginConsentConfirmation(id: consent.id) == .begin else")
+            let task = closure.range(of: "Task {")
+            if let begin, let task {
+                #expect(begin.lowerBound < task.lowerBound, "\(name) starts its Task before beginning the confirmation")
+            } else {
+                Issue.record("\(name) lacks the begin guard or its Task")
+            }
+            #expect(closure.contains("composerState.applyConsentConfirmation(id:"), "\(name) bypasses applyConsentConfirmation")
+            #expect(closure.contains("result:"), "\(name) does not pass the result")
+            #expect(!closure.contains("composerState.text = \"\""), "\(name) clears the draft directly")
+            #expect(!closure.contains("composer = \"\""), "\(name) clears the draft directly")
+        }
+        #expect(always.contains("rememberForProvider: true"))
+        #expect(!once.contains("rememberForProvider: true"))
+        #expect(chat.contains(".disabled(composerState.isConfirmingConsent)"))
+        #expect(!chat.contains("Button(\"Allow conversation send\")"))
         #expect(decline.contains("composerState.applyConsentDecline(id:"))
         #expect(chat.contains("composerState.synchronize(activeConsentID:"))
         #expect(!retry.contains("composer = \"\""))
         #expect(!retry.contains("composerState.text = \"\""))
-        #expect(!confirm.contains("composer = \"\""))
-        #expect(!confirm.contains("composerState.text = \"\""))
     }
 
     /// U1 approved presets. Production edit that makes this fail: omit one
@@ -1461,6 +1770,68 @@ struct APIChatPaneIntegrationTests {
             transport: transport,
             retryableTurn: retryableTurn
         )
+    }
+
+    private struct GatedChatFixture {
+        let session: APIChatSession
+        let store: FakeAPIChatStore
+        let transport: RecordingWorkspaceChatTransport
+    }
+
+    /// A keyed chat session with no turns whose client pauses in
+    /// `beforePreparation` and whose transport pauses in `beforeResponse`.
+    private static func makeGatedChatFixture(
+        baseURL: String,
+        beforePreparation: @escaping @Sendable () async -> Void,
+        beforeResponse: @escaping @Sendable () async -> Void = {}
+    ) -> GatedChatFixture {
+        let provider = AIProviderRecord(
+            name: "Gated",
+            kind: .openAICompatible,
+            baseURL: baseURL,
+            defaultModel: "model"
+        )
+        let account = AIProviderRegistry.account(for: provider.id)
+        let providers = AIProviderRegistry(
+            store: IntegrationProviderStore(rows: [provider]),
+            secureStore: RecordingSecureValueStore(items: [account: "key"])
+        )
+        providers.load()
+        let pane = PaneRecord(
+            workstreamId: WorkstreamID(),
+            projectId: nil,
+            folderPath: "/private/composer-gated",
+            displayName: "Chat",
+            cli: .claude,
+            kind: .apiChat,
+            ordinal: 0
+        )
+        let record = APIChatPaneRecord(paneId: pane.id, providerId: provider.id, model: "model")
+        let store = FakeAPIChatStore(pane: record)
+        let transport = RecordingWorkspaceChatTransport(beforeResponse: beforeResponse)
+        let session = APIChatSession(
+            pane: pane,
+            record: record,
+            turns: [],
+            providers: providers,
+            store: store,
+            client: APIChatClient(transport: transport, beforePreparation: beforePreparation)
+        )
+        return GatedChatFixture(session: session, store: store, transport: transport)
+    }
+
+    /// The bounded wait from `yieldForWork` (200 yields), stopping early.
+    private static func waitUntil(_ condition: () -> Bool) async -> Bool {
+        for _ in 0..<200 {
+            if condition() { return true }
+            await Task.yield()
+        }
+        return condition()
+    }
+
+    private static func isPreparing(_ session: APIChatSession) -> Bool {
+        if case .preparing = session.state { return true }
+        return false
     }
 
     private static func region(from startNeedle: String, to nextNeedle: String, in source: String) -> String? {
