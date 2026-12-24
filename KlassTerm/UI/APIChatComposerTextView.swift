@@ -134,9 +134,10 @@ final class APIChatComposerNSTextView: NSTextView {
     /// The laid-out text height, without the container inset. Layout stops
     /// once the text is taller than `limit`, so a draft of many paragraphs
     /// costs no more than the visible paragraphs. TextKit 2 lays out a whole
-    /// paragraph at a time, so one very long paragraph is laid out in full;
-    /// that is the same layout the text view itself performs to draw it.
+    /// paragraph at a time, so a draft that is one very long paragraph is
+    /// first checked by `overflowBound`, which lays out only a prefix.
     func measuredContentHeight(limit: CGFloat) -> CGFloat {
+        if let bound = overflowBound(limit: limit) { return bound }
         if let layoutManager = textLayoutManager {
             var bottom: CGFloat = 0
             layoutManager.enumerateTextLayoutFragments(
@@ -151,6 +152,35 @@ final class APIChatComposerNSTextView: NSTextView {
         guard let layoutManager, let container = textContainer else { return 0 }
         layoutManager.ensureLayout(for: container)
         return layoutManager.usedRect(for: container).height
+    }
+
+    /// A height above `limit`, or `nil` when a prefix cannot show the text is
+    /// taller than that. Greedy line breaking gives the lines of a prefix the
+    /// same breaks they have in the whole text, except the prefix's last line,
+    /// so a prefix that already wraps past `limit` by two lines proves the
+    /// whole text is taller than `limit`, and a long paragraph then costs a
+    /// prefix layout instead of its full layout. Zero-width or very narrow
+    /// text does not wrap past the limit in the prefix and returns `nil`, so
+    /// it takes the full measurement and is never overstated.
+    private func overflowBound(limit: CGFloat) -> CGFloat? {
+        guard let storage = textStorage, let container = textContainer else { return nil }
+        let font = self.font ?? NSFont.systemFont(ofSize: NSFont.systemFontSize)
+        let width = container.size.width - 2 * container.lineFragmentPadding
+        guard width > 0, width < 100_000 else { return nil }
+        let line = font.ascender - font.descender + font.leading
+        guard line > 0 else { return nil }
+        // Enough characters to wrap past the limit even at about 3 pt each.
+        let wanted = Int(((limit / line) + 3) * width / 3)
+        let prefixLength = Swift.min(6_000, Swift.max(512, wanted))
+        guard storage.length > prefixLength else { return nil }
+        let prefix = storage.attributedSubstring(from: NSRange(location: 0, length: prefixLength)).string
+        let height = (prefix as NSString).boundingRect(
+            with: NSSize(width: width, height: .greatestFiniteMagnitude),
+            options: [.usesLineFragmentOrigin, .usesFontLeading],
+            attributes: [.font: font]
+        ).height
+        let proven = height - 2 * line
+        return proven > limit ? proven : nil
     }
 }
 
@@ -190,6 +220,7 @@ struct APIChatComposerTextView: NSViewRepresentable {
         textView.setAccessibilityLabel(accessibilityLabel)
         textView.string = text
         context.coordinator.syncedText = text
+        context.coordinator.observeEdits(of: textView)
         textView.delegate = context.coordinator
         textView.onSubmit = onSubmit
         textView.onLayout = { [weak coordinator = context.coordinator] in coordinator?.scheduleHeightReport() }
@@ -213,7 +244,9 @@ struct APIChatComposerTextView: NSViewRepresentable {
         guard text != coordinator.syncedText, !textView.hasMarkedText() else { return }
         coordinator.syncedText = text
         guard textView.string != text else { return }
+        coordinator.isWritingProgrammatically = true
         textView.string = text
+        coordinator.isWritingProgrammatically = false
         // A programmatic write is not recorded for undo, so the earlier
         // typing records would replay against text that is no longer there.
         if let undoManager = textView.undoManager {
@@ -229,6 +262,7 @@ struct APIChatComposerTextView: NSViewRepresentable {
         textView.delegate = nil
         textView.onSubmit = nil
         textView.onLayout = nil
+        coordinator.stopObservingEdits()
         if coordinator.parent.handle.textView === textView {
             coordinator.parent.handle.textView = nil
         }
@@ -239,6 +273,9 @@ struct APIChatComposerTextView: NSViewRepresentable {
         weak var textView: APIChatComposerNSTextView?
         /// The draft as last synchronized between the view and the binding.
         var syncedText = ""
+        var isWritingProgrammatically = false
+        private var editObserver: NSObjectProtocol?
+        private var editNeedsSync = false
         private var reportScheduled = false
         private var cachedLineHeight: (font: NSFont, height: CGFloat)?
 
@@ -248,15 +285,49 @@ struct APIChatComposerTextView: NSViewRepresentable {
 
         func textDidChange(_ notification: Notification) {
             guard let textView = notification.object as? APIChatComposerNSTextView else { return }
-            // The edit came from the view, so the text differs from the binding
-            // and no compare is needed. The storage string is bridged once and
-            // made contiguous UTF-8, so the byte counts the pane takes are
-            // stored lengths rather than a walk of the text.
+            editNeedsSync = false
+            syncDraft(from: textView)
+        }
+
+        /// The edit came from the view, so the text differs from the binding
+        /// and no compare is needed. The storage string is bridged once and
+        /// made contiguous UTF-8, so the byte counts the pane takes are
+        /// stored lengths rather than a walk of the text.
+        private func syncDraft(from textView: APIChatComposerNSTextView) {
             var string = textView.string
             string.makeContiguousUTF8()
             syncedText = string
             parent.text = string
             scheduleHeightReport()
+        }
+
+        /// Undo and redo can change the storage without sending
+        /// `textDidChange`. Every storage edit that is not our own write marks
+        /// the draft for a check one turn later; `textDidChange` clears the
+        /// mark, so a typed edit costs no second sync.
+        func observeEdits(of textView: APIChatComposerNSTextView) {
+            guard editObserver == nil, let storage = textView.textStorage else { return }
+            editObserver = NotificationCenter.default.addObserver(
+                forName: NSTextStorage.didProcessEditingNotification, object: storage, queue: .main
+            ) { [weak self] _ in
+                MainActor.assumeIsolated { self?.storageEdited() }
+            }
+        }
+
+        func stopObservingEdits() {
+            if let editObserver { NotificationCenter.default.removeObserver(editObserver) }
+            editObserver = nil
+        }
+
+        private func storageEdited() {
+            guard !isWritingProgrammatically else { return }
+            editNeedsSync = true
+            Task { @MainActor [weak self] in
+                guard let self, self.editNeedsSync else { return }
+                self.editNeedsSync = false
+                guard let textView = self.textView, !textView.hasMarkedText() else { return }
+                if textView.string != self.syncedText { self.syncDraft(from: textView) }
+            }
         }
 
         /// Measures after the current layout or update pass, so the height

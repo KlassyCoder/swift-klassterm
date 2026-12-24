@@ -126,10 +126,6 @@ struct APIChatPaneView: View {
     @State private var presentationID = UUID()
 
     var body: some View {
-        // Each check runs once per body; the draft is a native string, so
-        // the byte count is a stored length.
-        let draftIsSubmittable = APIChatComposerState.isSubmittable(session.composer.text)
-        let draftExceedsLimit = APIChatComposerState.exceedsMessageLimit(session.composer.text)
         let unsavedReplyTurnID = Self.unsavedReplyTurnID(session.state)
         return VStack(alignment: .leading, spacing: 6) {
             Text(session.pane.displayName).font(.headline)
@@ -243,7 +239,9 @@ struct APIChatPaneView: View {
             // The composer takes its measured height when the pane has room
             // and shrinks to three lines before anything else does.
             .frame(minHeight: min(composerHeight, composerFloor), maxHeight: composerHeight)
-            if draftExceedsLimit {
+            // The draft is a native string, so the byte count is a stored length
+            // and the submittable scan stops at the first visible character.
+            if APIChatComposerState.exceedsMessageLimit(session.composer.text) {
                 Text("This message is longer than 262,144 bytes and cannot be sent.")
                     .font(.caption).foregroundStyle(.red)
             }
@@ -252,7 +250,8 @@ struct APIChatPaneView: View {
                     guard !composerHandle.hasMarkedText else { return }
                     Task { _ = await session.submitComposer() }
                 }
-                .disabled(!draftIsSubmittable || draftExceedsLimit)
+                .disabled(!APIChatComposerState.isSubmittable(session.composer.text)
+                    || APIChatComposerState.exceedsMessageLimit(session.composer.text))
                 .accessibilityHint("A custom provider asks for destination confirmation first unless you chose Always Allow for it. Command-Return in the message field also sends.")
                 Button("Retry") {
                     guard let turn = session.turns.last(where: { $0.state == .failed || $0.state == .interrupted }) else { return }
