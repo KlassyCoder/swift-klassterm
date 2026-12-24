@@ -73,7 +73,7 @@ final class APIChatSession: Identifiable {
     private(set) var hasUnseenReply = false
     var composer = APIChatComposerState()
     /// Set when an "Always Allow" send started but its approval could not be
-    /// saved.
+    /// saved. A send or retry that starts, or a change of provider, clears it.
     private(set) var destinationApprovalNotice: String?
 
     @ObservationIgnored private let providers: AIProviderRegistry
@@ -114,7 +114,6 @@ final class APIChatSession: Identifiable {
 
     @discardableResult
     func requestSend(text: String) async -> APIChatActionResult {
-        destinationApprovalNotice = nil
         guard textIsSendable(text), newSendIsPermitted, !store.isReadOnly,
               pendingDestinationConsent == nil, pendingSystemPromptChangeID == nil,
               let configuration = destinationConfiguration()
@@ -136,7 +135,6 @@ final class APIChatSession: Identifiable {
 
     @discardableResult
     func requestRetry(turnID: UUID) async -> APIChatActionResult {
-        destinationApprovalNotice = nil
         guard retryIsPermitted(turnID: turnID), !store.isReadOnly,
               pendingDestinationConsent == nil, pendingSystemPromptChangeID == nil,
               let configuration = destinationConfiguration()
@@ -168,7 +166,6 @@ final class APIChatSession: Identifiable {
         else { return .refused }
         setPendingDestinationConsent(nil)
         pendingDestinationAction = nil
-        destinationApprovalNotice = nil
         guard let configuration = destinationConfiguration(),
               configuration.provider.id == action.providerID,
               configuration.provider.kind == action.kind,
@@ -187,6 +184,13 @@ final class APIChatSession: Identifiable {
             destinationApprovalNotice = "Sent. KlassTerm could not save Always Allow for this provider, so it will ask again next time."
         }
         return .started
+    }
+
+    /// True when the pending consent is for resending a failed turn rather
+    /// than sending the composer draft, so the prompt can say what is sent.
+    var pendingConsentIsForRetry: Bool {
+        if case .retry? = pendingDestinationAction { return true }
+        return false
     }
 
     /// Whether "Always Allow for This Provider" can be offered.
@@ -285,6 +289,7 @@ final class APIChatSession: Identifiable {
             let history = try store.createPendingTurn(turn)
             turns.append(turn)
             let remaining = APIChatLimits.historyBytes - history
+            destinationApprovalNotice = nil
             startRequest(turnID: turn.id, prepared: request, responseByteLimit: min(APIChatLimits.responseBytes, remaining))
             return true
         } catch {
@@ -337,6 +342,7 @@ final class APIChatSession: Identifiable {
         turns[index].providerIdAtSend = snapshot.providerID.uuidString.lowercased()
         turns[index].providerNameAtSend = snapshot.providerName
         turns[index].modelAtSend = snapshot.model
+        destinationApprovalNotice = nil
         startRequest(turnID: turnID, prepared: request, responseByteLimit: min(APIChatLimits.responseBytes, APIChatLimits.historyBytes - history))
         return true
     }
@@ -408,6 +414,8 @@ final class APIChatSession: Identifiable {
     private func persistSelection(_ update: APIChatSelectionUpdate) -> Bool {
         do {
             try store.updateSelection(paneID: id, providerID: update.providerID, model: update.model, systemPrompt: update.systemPrompt)
+            // The notice describes the provider the last send used.
+            if record.providerId != update.providerID { destinationApprovalNotice = nil }
             record.providerId = update.providerID
             record.model = update.model
             record.systemPrompt = update.systemPrompt

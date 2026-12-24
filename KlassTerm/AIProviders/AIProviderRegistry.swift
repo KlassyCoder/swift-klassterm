@@ -134,13 +134,18 @@ final class AIProviderRegistry {
 
     /// Reads the store on every call, never the map, so a revoke or void by
     /// any writer takes effect at once. A failed read fails closed and
-    /// leaves providers and the read-only flag alone.
+    /// leaves providers and the read-only flag alone. A failure also empties
+    /// the settings map and records the unknown state; the first success after
+    /// one refreshes the map and ends that state.
     func hasConversationApproval(providerID: UUID, kind: AIProviderKind, origin: APIChatOrigin) -> Bool {
         do {
-            return try store.loadConversationApprovals().contains {
+            let rows = try store.loadConversationApprovals()
+            if conversationApprovalLoadFailure != nil { applyConversationApprovals(rows) }
+            return rows.contains {
                 $0.providerId == providerID && $0.kind == kind && $0.origin == origin
             }
         } catch {
+            conversationApprovals = [:]
             conversationApprovalLoadFailure = Self.unknownApprovalStateMessage
             return false
         }
@@ -170,14 +175,26 @@ final class AIProviderRegistry {
     /// failure instead of keeping a stale map.
     func reloadConversationApprovals() {
         do {
-            let live = Set(providers.map(\.id))
-            let rows = try store.loadConversationApprovals().filter { live.contains($0.providerId) }
-            conversationApprovals = Dictionary(rows.map { ($0.providerId, $0) }, uniquingKeysWith: { _, last in last })
-            conversationApprovalLoadFailure = nil
+            applyConversationApprovals(try store.loadConversationApprovals())
         } catch {
             conversationApprovals = [:]
             conversationApprovalLoadFailure = Self.unknownApprovalStateMessage
         }
+    }
+
+    /// Keeps the rows whose provider is listed and whose kind and origin
+    /// match that provider's current binding, the same test a send applies,
+    /// so Settings never shows an approval a send would reject.
+    private func applyConversationApprovals(_ rows: [AIProviderConversationApproval]) {
+        let bindings = Dictionary(providers.map { provider in
+            (provider.id, AIProviderConversationBinding.make(kind: provider.kind, baseURL: provider.baseURL))
+        }, uniquingKeysWith: { _, last in last })
+        let current = rows.filter { row in
+            guard let binding = bindings[row.providerId] ?? nil else { return false }
+            return binding.kind == row.kind && binding.origin == row.origin
+        }
+        conversationApprovals = Dictionary(current.map { ($0.providerId, $0) }, uniquingKeysWith: { _, last in last })
+        conversationApprovalLoadFailure = nil
     }
 
     private static let unknownApprovalStateMessage =

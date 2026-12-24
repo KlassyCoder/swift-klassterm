@@ -132,8 +132,10 @@ final class APIChatComposerNSTextView: NSTextView {
     }
 
     /// The laid-out text height, without the container inset. Layout stops
-    /// once the text is taller than `limit`, so a very long draft costs no
-    /// more than the visible lines.
+    /// once the text is taller than `limit`, so a draft of many paragraphs
+    /// costs no more than the visible paragraphs. TextKit 2 lays out a whole
+    /// paragraph at a time, so one very long paragraph is laid out in full;
+    /// that is the same layout the text view itself performs to draw it.
     func measuredContentHeight(limit: CGFloat) -> CGFloat {
         if let layoutManager = textLayoutManager {
             var bottom: CGFloat = 0
@@ -187,6 +189,7 @@ struct APIChatComposerTextView: NSViewRepresentable {
         textView.isEditable = isEditable
         textView.setAccessibilityLabel(accessibilityLabel)
         textView.string = text
+        context.coordinator.syncedText = text
         textView.delegate = context.coordinator
         textView.onSubmit = onSubmit
         textView.onLayout = { [weak coordinator = context.coordinator] in coordinator?.scheduleHeightReport() }
@@ -202,10 +205,23 @@ struct APIChatComposerTextView: NSViewRepresentable {
         textView.onSubmit = onSubmit
         textView.isEditable = isEditable
         textView.setAccessibilityLabel(accessibilityLabel)
-        if textView.string != text, !textView.hasMarkedText() {
-            textView.string = text
-            context.coordinator.scheduleHeightReport()
+        // An edit made in the view is written to the binding with the very
+        // string recorded in `syncedText`, so the common update (the echo of
+        // that edit) is identical storage and compares in constant time. Only
+        // a binding change from elsewhere reaches the full compare.
+        let coordinator = context.coordinator
+        guard text != coordinator.syncedText, !textView.hasMarkedText() else { return }
+        coordinator.syncedText = text
+        guard textView.string != text else { return }
+        textView.string = text
+        // A programmatic write is not recorded for undo, so the earlier
+        // typing records would replay against text that is no longer there.
+        if let undoManager = textView.undoManager {
+            undoManager.removeAllActions(withTarget: textView)
+            if let storage = textView.textStorage { undoManager.removeAllActions(withTarget: storage) }
+            if undoManager.canUndo { undoManager.removeAllActions() }
         }
+        coordinator.scheduleHeightReport()
     }
 
     static func dismantleNSView(_ scrollView: NSScrollView, coordinator: Coordinator) {
@@ -221,7 +237,10 @@ struct APIChatComposerTextView: NSViewRepresentable {
     final class Coordinator: NSObject, NSTextViewDelegate {
         var parent: APIChatComposerTextView
         weak var textView: APIChatComposerNSTextView?
+        /// The draft as last synchronized between the view and the binding.
+        var syncedText = ""
         private var reportScheduled = false
+        private var cachedLineHeight: (font: NSFont, height: CGFloat)?
 
         init(parent: APIChatComposerTextView) {
             self.parent = parent
@@ -229,8 +248,14 @@ struct APIChatComposerTextView: NSViewRepresentable {
 
         func textDidChange(_ notification: Notification) {
             guard let textView = notification.object as? APIChatComposerNSTextView else { return }
-            let string = textView.string
-            if parent.text != string { parent.text = string }
+            // The edit came from the view, so the text differs from the binding
+            // and no compare is needed. The storage string is bridged once and
+            // made contiguous UTF-8, so the byte counts the pane takes are
+            // stored lengths rather than a walk of the text.
+            var string = textView.string
+            string.makeContiguousUTF8()
+            syncedText = string
+            parent.text = string
             scheduleHeightReport()
         }
 
@@ -246,6 +271,13 @@ struct APIChatComposerTextView: NSViewRepresentable {
             }
         }
 
+        private func lineHeight(for font: NSFont) -> CGFloat {
+            if let cached = cachedLineHeight, cached.font == font { return cached.height }
+            let height = NSLayoutManager().defaultLineHeight(for: font)
+            cachedLineHeight = (font, height)
+            return height
+        }
+
         /// Reports nothing while the view has no usable text width (every
         /// character would wrap; AppKit may clamp a zero-width frame to 1 pt) and writes the binding only when the height changed.
         private func reportHeight(of textView: APIChatComposerNSTextView) {
@@ -253,7 +285,7 @@ struct APIChatComposerTextView: NSViewRepresentable {
             let usableWidth = textView.bounds.width - 2 * textView.textContainerInset.width - 2 * padding
             guard usableWidth > 0 else { return }
             let font = textView.font ?? NSFont.systemFont(ofSize: NSFont.systemFontSize)
-            let line = NSLayoutManager().defaultLineHeight(for: font)
+            let line = lineHeight(for: font)
             let inset = textView.textContainerInset.height
             let limit = CGFloat(APIChatComposerMetrics.maximumLines + 1) * line
             let height = APIChatComposerMetrics.height(

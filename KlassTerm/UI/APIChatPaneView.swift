@@ -91,8 +91,11 @@ extension APIChatComposerState {
 
     var isConfirmingConsent: Bool { confirmingConsentID != nil }
 
+    /// True when the text holds a character outside whitespace and newlines.
+    /// The scan stops at the first such character, so a draft that starts
+    /// with text costs one step rather than a trimmed copy.
     static func isSubmittable(_ text: String) -> Bool {
-        !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        text.unicodeScalars.contains { !CharacterSet.whitespacesAndNewlines.contains($0) }
     }
 
     /// True while a Send consent is pending or confirming, so the visible
@@ -123,7 +126,12 @@ struct APIChatPaneView: View {
     @State private var presentationID = UUID()
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        // Each check runs once per body; the draft is a native string, so
+        // the byte count is a stored length.
+        let draftIsSubmittable = APIChatComposerState.isSubmittable(session.composer.text)
+        let draftExceedsLimit = APIChatComposerState.exceedsMessageLimit(session.composer.text)
+        let unsavedReplyTurnID = Self.unsavedReplyTurnID(session.state)
+        return VStack(alignment: .leading, spacing: 6) {
             Text(session.pane.displayName).font(.headline)
             Button("Conversation Settings") { showsSettings.toggle() }
                 .popover(isPresented: $showsSettings) {
@@ -188,7 +196,9 @@ struct APIChatPaneView: View {
                                 case .interrupted:
                                     Text("Interrupted. You can retry after authorization.").font(.caption).foregroundStyle(.orange)
                                 case .pending:
-                                    Text("Sending…").font(.caption).foregroundStyle(.secondary)
+                                    if turn.id != unsavedReplyTurnID {
+                                        Text("Sending…").font(.caption).foregroundStyle(.secondary)
+                                    }
                                 case .complete, .unsupported:
                                     EmptyView()
                                 }
@@ -209,8 +219,15 @@ struct APIChatPaneView: View {
                         Color.clear.frame(height: 1).id(transcriptBottomID)
                     }
                 }
-                .frame(minHeight: 80, maxHeight: .infinity)
+                // The transcript gives up height first: its 80 pt floor applies
+                // until a destination consent asks for a decision, and it is
+                // the last view to receive space.
+                .frame(minHeight: session.pendingDestinationConsent == nil ? 80 : 0, maxHeight: .infinity)
+                .layoutPriority(-1)
                 .onChange(of: APIChatTranscriptRevision.make(turns: session.turns)) {
+                    proxy.scrollTo(transcriptBottomID, anchor: .bottom)
+                }
+                .onChange(of: unsavedReplyTurnID) {
                     proxy.scrollTo(transcriptBottomID, anchor: .bottom)
                 }
                 .onAppear { proxy.scrollTo(transcriptBottomID, anchor: .bottom) }
@@ -223,8 +240,10 @@ struct APIChatPaneView: View {
                 handle: composerHandle,
                 onSubmit: { Task { _ = await session.submitComposer() } }
             )
-            .frame(height: composerHeight)
-            if APIChatComposerState.exceedsMessageLimit(session.composer.text) {
+            // The composer takes its measured height when the pane has room
+            // and shrinks to three lines before anything else does.
+            .frame(minHeight: min(composerHeight, composerFloor), maxHeight: composerHeight)
+            if draftExceedsLimit {
                 Text("This message is longer than 262,144 bytes and cannot be sent.")
                     .font(.caption).foregroundStyle(.red)
             }
@@ -233,23 +252,26 @@ struct APIChatPaneView: View {
                     guard !composerHandle.hasMarkedText else { return }
                     Task { _ = await session.submitComposer() }
                 }
-                .disabled(!APIChatComposerState.isSubmittable(session.composer.text)
-                    || APIChatComposerState.exceedsMessageLimit(session.composer.text))
-                .accessibilityHint("Custom providers ask for destination confirmation before sending. Command-Return in the message field also sends.")
+                .disabled(!draftIsSubmittable || draftExceedsLimit)
+                .accessibilityHint("A custom provider asks for destination confirmation first unless you chose Always Allow for it. Command-Return in the message field also sends.")
                 Button("Retry") {
                     guard let turn = session.turns.last(where: { $0.state == .failed || $0.state == .interrupted }) else { return }
                     Task { await session.retryFromComposer(turnID: turn.id) }
                 }
                 .disabled(!hasRetryableTurn)
-                .accessibilityHint("Custom providers ask for destination confirmation before retrying.")
+                .accessibilityHint("Resends the failed message. A custom provider asks for destination confirmation first unless you chose Always Allow for it.")
                 if case .unsavedResponse(_, _, .persistenceFailure) = session.state {
                     Button("Retry Save") { session.retrySave() }
                 }
             }
             if let consent = session.pendingDestinationConsent,
                consent.payloadClass == .conversationHistoryAndConfiguredCredential {
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("Send the new message and conversation history, along with the configured API credential, to \(consent.origin.displayName)?")
+                VStack(alignment: .leading, spacing: 4) {
+                    if session.pendingConsentIsForRetry {
+                        Text("Resend the failed message and conversation history, along with the configured API credential, to \(consent.origin.displayName)?")
+                    } else {
+                        Text("Send the new message and conversation history, along with the configured API credential, to \(consent.origin.displayName)?")
+                    }
                     HStack {
                         Button("Allow Once") {
                             Task { _ = await session.confirmComposerConsent(id: consent.id, rememberForProvider: false) }
@@ -258,6 +280,7 @@ struct APIChatPaneView: View {
                             Button("Always Allow for This Provider") {
                                 Task { _ = await session.confirmComposerConsent(id: consent.id, rememberForProvider: true) }
                             }
+                            .accessibilityHint("Remembers this approval for this provider until you revoke it in provider settings.")
                         }
                         Button("Decline", role: .cancel) {
                             session.declineComposerConsent(id: consent.id)
@@ -285,6 +308,16 @@ struct APIChatPaneView: View {
         .onDisappear {
             session.endPresentation(id: presentationID)
         }
+    }
+
+    private var composerFloor: CGFloat {
+        CGFloat(APIChatComposerMetrics.minimumLines) * APIChatComposerMetrics.fallbackLineHeight
+    }
+
+    /// The turn whose reply is held unsaved, if any.
+    private static func unsavedReplyTurnID(_ state: APIChatSessionState) -> UUID? {
+        if case .unsavedResponse(let id, _, _) = state { return id }
+        return nil
     }
 
     private var hasRetryableTurn: Bool {
