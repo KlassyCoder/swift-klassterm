@@ -4696,7 +4696,9 @@ final class PaneWorkspace {
         /// Hermes Agent Support Amendment 1, step 9 (SP-H10): the CLI of
         /// the pane this prompt closes, read from its live session by
         /// `presentTeardownPrompt`; `nil` when no pane is closed (the
-        /// Worktrees sheet path, the row 22 reconfirmation). A `var` with
+        /// Worktrees sheet path). The row 22 change-count re-confirmation
+        /// carries the closed pane's CLI from the teardown request
+        /// (Amendment 2, D9). A `var` with
         /// a default so every existing construction compiles unchanged.
         /// `WorktreeTeardownConfirmation.message(for:)` adds the Hermes
         /// line when this is `.hermes`. It changes nothing about what a
