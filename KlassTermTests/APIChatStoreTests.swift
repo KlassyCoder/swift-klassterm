@@ -1,4 +1,5 @@
 import Foundation
+import GRDB
 import Testing
 @testable import KlassTerm
 
@@ -309,7 +310,7 @@ struct APIChatStoreTests {
         let chatStore = GRDBAPIChatStore(queue: fixture.database.queue)
         let provider = AIProviderRecord(name: "Selected", kind: .openAICompatible, baseURL: AIProviderPreset.openAIBaseURL, defaultModel: "m")
         try providerStore.insert(provider)
-        let storedProviderID = try fixture.database.queue.read {
+        let storedProviderID = try await fixture.database.queue.read {
             try String.fetchOne($0, sql: "SELECT typeof(id) || '|' || id FROM aiProvider")
         }
         try #require(storedProviderID == "text|\(provider.id.uuidString.lowercased())", "premise: provider ids are stored as lowercase text")
@@ -324,7 +325,7 @@ struct APIChatStoreTests {
         }
         #expect(thrown == nil, "updateSelection with an existing provider threw: \(String(describing: thrown))")
 
-        let stored = try fixture.database.queue.read {
+        let stored = try await fixture.database.queue.read {
             try String.fetchOne($0, sql: "SELECT typeof(providerId) || '|' || ifnull(providerId, 'NULL') || '|' || model FROM apiChatPane")
         }
         #expect(stored == "text|\(provider.id.uuidString.lowercased())|model-after", "the provider id is stored in the foreign key's representation")
