@@ -708,6 +708,105 @@ struct APIChatSessionTests {
         #expect(fixture.session.turns.count == 1)
     }
 
+    /// Review finding 34 (Codex 15; session half). Which consent prompt the
+    /// pane shows is keyed on `pendingConsentIsForRetry`, so the flag must be
+    /// true exactly while a retry consent is pending and false for a send
+    /// consent, and a confirm or decline must reset it. Expected values are
+    /// the two request kinds themselves. Production edit that makes this
+    /// fail: invert the property, derive it from the turn count or the draft,
+    /// return a constant, or leave `pendingDestinationAction` set after a
+    /// confirm or decline.
+    @Test func pendingConsentIsForRetryTracksTheRequestKindAndResetsOnConfirmAndDecline() async throws {
+        let provider = Self.makeProvider(baseURL: "https://custom.example/v1")
+        let account = AIProviderRegistry.account(for: provider.id)
+        let failed = Self.turn(state: .failed, failure: .timeout)
+
+        let retrying = try Self.fixture(provider: provider, secrets: [account: "custom-key"], turns: [failed])
+        try #require(!retrying.session.pendingConsentIsForRetry, "premise: nothing is pending before the request")
+        guard case .consentRequired(let retryConsent) = await retrying.session.requestRetry(turnID: failed.id) else {
+            Issue.record("expected custom Retry consent")
+            return
+        }
+        #expect(retrying.session.pendingConsentIsForRetry, "a pending retry consent is for a retry")
+        retrying.session.declineDestinationConsent(id: retryConsent.id)
+        #expect(!retrying.session.pendingConsentIsForRetry, "declining resets the flag")
+        guard case .consentRequired(let secondRetry) = await retrying.session.requestRetry(turnID: failed.id) else {
+            Issue.record("expected a second custom Retry consent")
+            return
+        }
+        try #require(retrying.session.pendingConsentIsForRetry, "premise: the second retry consent is pending")
+        #expect(await retrying.session.confirmDestinationConsent(id: secondRetry.id) == .started)
+        #expect(!retrying.session.pendingConsentIsForRetry, "confirming resets the flag")
+
+        let sending = try Self.fixture(provider: provider, secrets: [account: "custom-key"])
+        guard case .consentRequired(let sendConsent) = await sending.session.requestSend(text: "new text") else {
+            Issue.record("expected custom Send consent")
+            return
+        }
+        #expect(!sending.session.pendingConsentIsForRetry, "permit: a pending send consent is not for a retry")
+        sending.session.declineDestinationConsent(id: sendConsent.id)
+        guard case .consentRequired(let secondSend) = await sending.session.requestSend(text: "new text") else {
+            Issue.record("expected a second custom Send consent")
+            return
+        }
+        #expect(!sending.session.pendingConsentIsForRetry)
+        #expect(await sending.session.confirmDestinationConsent(id: secondSend.id) == .started)
+        #expect(!sending.session.pendingConsentIsForRetry, "permit: the flag stays false after a send confirms")
+        await Self.yieldForWork()
+    }
+
+    /// Review finding 39 (Codex 11). A pending custom-destination consent
+    /// belongs to the provider it was offered for. Changing the
+    /// conversation's provider selection must withdraw it, so the old prompt
+    /// is gone and the draft it locked is editable again, with the draft kept.
+    /// The paired positive changes only the model of the same provider and
+    /// leaves the consent pending (the consent does not cover the model).
+    /// Production edit that makes this fail: do not withdraw the pending
+    /// consent in `persistSelection` when the provider id changes (current
+    /// code), or withdraw it for a model-only change.
+    @Test func changingTheProviderSelectionWithdrawsAPendingSendConsentAndUnlocksTheDraft() async throws {
+        let first = Self.makeProvider(baseURL: "https://custom.example/v1")
+        let second = Self.makeProvider(baseURL: "https://other.example/v1")
+        try #require(first.id != second.id, "premise: two distinct providers")
+        let secrets = [AIProviderRegistry.account(for: first.id): "k1", AIProviderRegistry.account(for: second.id): "k2"]
+
+        let withdrawn = try Self.fixture(provider: first, additionalProviders: [second], secrets: secrets)
+        withdrawn.session.composer.text = "keep this draft"
+        guard case .consentRequired(let consent)? = await withdrawn.session.submitComposer() else {
+            Issue.record("expected the composer send to ask for consent")
+            return
+        }
+        try #require(withdrawn.session.pendingDestinationConsent == consent, "premise: the consent is pending")
+        try #require(withdrawn.session.composer.locksDraftForPendingSend, "premise: the pending send locks the draft")
+        try #require(withdrawn.session.record.providerId == first.id, "premise: the first provider is selected")
+
+        let result = withdrawn.session.requestSelectionUpdate(
+            APIChatSelectionUpdate(providerID: second.id, model: "pane-model", systemPrompt: nil)
+        )
+        try #require(result == .saved, "premise: the provider change is saved")
+        try #require(withdrawn.session.record.providerId == second.id, "premise: the second provider is now selected")
+
+        #expect(withdrawn.session.pendingDestinationConsent == nil, "the consent for the old provider is withdrawn")
+        #expect(!withdrawn.session.composer.locksDraftForPendingSend, "the draft is editable again")
+        #expect(withdrawn.session.composer.text == "keep this draft", "the draft is kept")
+        #expect(await withdrawn.session.confirmDestinationConsent(id: consent.id) == .refused, "the old consent cannot be confirmed")
+        #expect(await withdrawn.transport.callCount() == 0)
+        #expect(withdrawn.secure.reads.isEmpty)
+
+        let kept = try Self.fixture(provider: first, additionalProviders: [second], secrets: secrets)
+        kept.session.composer.text = "keep this draft"
+        guard case .consentRequired(let keptConsent)? = await kept.session.submitComposer() else {
+            Issue.record("expected the composer send to ask for consent")
+            return
+        }
+        let modelOnly = kept.session.requestSelectionUpdate(
+            APIChatSelectionUpdate(providerID: first.id, model: "another-model", systemPrompt: nil)
+        )
+        try #require(modelOnly == .saved, "premise: the model change is saved")
+        #expect(kept.session.pendingDestinationConsent == keptConsent, "permit: a model-only change leaves the consent pending")
+        #expect(kept.session.composer.locksDraftForPendingSend, "permit: and the draft stays locked")
+    }
+
     /// C20 / DC-SP13. Production edit that makes this fail: treat loopback as
     /// official and send before consent, or require a credential after the
     /// user confirms a keyless LM Studio destination.

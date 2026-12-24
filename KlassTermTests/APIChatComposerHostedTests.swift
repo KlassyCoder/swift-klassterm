@@ -584,6 +584,111 @@ struct APIChatComposerHostedTests {
         #expect(s.box.text == s.textView.string, "the undo reached the draft")
     }
 
+    /// Review finding 33 (opus N1, Codex 1; plan row C-undo). Two composers
+    /// in one window can share the window's undo manager (the control in
+    /// `requireWindowSharesOneUndoManager` shows plain text views do), so
+    /// clearing one composer's draft programmatically, which the pane does on
+    /// every successful send, must not wipe the other composer's undo
+    /// history. Sequence: type in A, type in B (each in its own run-loop
+    /// turn, so they are separate undo groups), clear A programmatically.
+    /// Then B's typing must still be undoable and undoing it empties B and
+    /// leaves A empty. Whether the two composers share one manager is
+    /// reported in the failure text, not required: a composer-owned manager
+    /// also satisfies the test. The test never undoes more than once and
+    /// never undoes when B's history is gone, so no stale range is replayed.
+    /// Production edit that makes this fail: fall back to
+    /// `removeAllActions()` on a window-shared manager in `updateNSView`
+    /// (current code), or clear the manager of the wrong composer.
+    @Test func clearingOneComposersDraftKeepsTheOtherComposersUndoHistory() async throws {
+        try Self.requireWindowSharesOneUndoManager()
+        let first = ComposerBox(text: "")
+        let second = ComposerBox(text: "")
+        let host = Host(TwinComposerHarness(first: first, second: second), width: 600, height: 400)
+        defer { host.window.close() }
+        try await host.settle()
+        let (a, b) = try Self.twin(in: host)
+        let shared = a.undoManager === b.undoManager
+        let bUndo = try #require(b.undoManager, "premise: composer B has an undo manager")
+        try #require(a.undoManager != nil, "premise: composer A has an undo manager")
+
+        try #require(host.window.makeFirstResponder(a), "premise: A accepts first responder")
+        a.insertText("aaa", replacementRange: NSRange(location: NSNotFound, length: 0))
+        try await host.settle()
+        try #require(host.window.makeFirstResponder(b), "premise: B accepts first responder")
+        b.insertText("bbb", replacementRange: NSRange(location: NSNotFound, length: 0))
+        try await host.settle()
+        try #require(a.string == "aaa" && first.text == "aaa", "premise: typing in A reached its draft")
+        try #require(b.string == "bbb" && second.text == "bbb", "premise: typing in B reached its draft")
+        try #require(bUndo.canUndo, "premise: typing in B registered an undo action")
+
+        first.text = ""
+        try await host.settle()
+        try #require(a.string.isEmpty, "premise: the programmatic clear reached A")
+        #expect(b.string == "bbb", "clearing A leaves B's text alone")
+
+        let survives = bUndo.canUndo
+        #expect(survives, "clearing A wiped B's undo history (managers shared: \(shared))")
+        if !survives { return }
+        bUndo.undo()
+        try await host.settle()
+        #expect(b.string.isEmpty, "undo in B undoes B's typing")
+        #expect(second.text.isEmpty, "the undo reached B's draft")
+        #expect(a.string.isEmpty && first.text.isEmpty, "undo in B does not bring back A's cleared draft")
+    }
+
+    /// Review finding 33 (Codex 2; redo-only stack). After an undo the manager
+    /// holds only a redo entry whose range points into the draft as it was.
+    /// A programmatic clear must not leave that entry reachable: redo would
+    /// replay a range into the cleared draft. Sequence: restored draft
+    /// (programmatic), insert at the end, undo the insert (redo-only), clear.
+    /// Then redo must be unavailable; the test stops there instead of
+    /// redoing when it is not, because replaying the stale range raises an
+    /// Objective-C range exception. The paired positive types again after
+    /// the clear, undoes, and redoes that typing (a valid range), so a fix
+    /// that kills redo altogether fails. Production edit that makes this
+    /// fail: clear only when `canUndo` (current code), or leave the redo
+    /// stack of the composer's own manager in place when the draft is
+    /// replaced.
+    @Test func programmaticClearAfterAnUndoLeavesNoRedoIntoTheClearedDraft() async throws {
+        let s = try await Self.standalone()
+        defer { s.close() }
+        let undoManager = try #require(s.textView.undoManager, "premise: the hosted composer has an undo manager")
+        s.box.text = "restored draft"
+        try await s.host.settle()
+        try #require(s.textView.string == "restored draft", "premise: the restored draft reached the view")
+        s.textView.setSelectedRange(NSRange(location: ("restored draft" as NSString).length, length: 0))
+        s.textView.insertText(" more", replacementRange: NSRange(location: NSNotFound, length: 0))
+        try await s.host.settle()
+        try #require(s.textView.string == "restored draft more", "premise: AppKit inserted at the end")
+        try #require(undoManager.canUndo, "premise: the insert registered an undo action")
+        undoManager.undo()
+        try await s.host.settle()
+        try #require(s.textView.string == "restored draft", "premise: undo removed the insert")
+        try #require(undoManager.canRedo, "premise: the undo left a redo entry")
+        try #require(!undoManager.canUndo, "premise: the stack is redo-only, the case the finding names")
+
+        s.box.text = ""
+        try await s.host.settle()
+        try #require(s.textView.string.isEmpty, "premise: the programmatic clear reached the view")
+
+        let staleRedo = undoManager.canRedo
+        #expect(!staleRedo, "the programmatic clear left a redo entry that points into the cleared draft")
+        if staleRedo { return }
+
+        s.textView.insertText("abc", replacementRange: NSRange(location: NSNotFound, length: 0))
+        try await s.host.settle()
+        try #require(s.textView.string == "abc", "premise: AppKit inserted the text typed after the clear")
+        try #require(undoManager.canUndo, "permit: typing after the clear is undoable")
+        undoManager.undo()
+        try await s.host.settle()
+        #expect(s.textView.string.isEmpty, "permit: undo removes the typing after the clear")
+        try #require(undoManager.canRedo, "permit: that undo leaves a redo entry")
+        undoManager.redo()
+        try await s.host.settle()
+        #expect(s.textView.string == "abc", "permit: redo restores the typing after the clear")
+        #expect(s.box.text == "abc", "permit: the redo reached the draft")
+    }
+
     // MARK: - Finding 7: an unsaved reply after a completion-write failure
 
     /// Review finding 7 (scroll half; Codex 20). A completion-write failure
@@ -681,7 +786,7 @@ struct APIChatComposerHostedTests {
         let compact = source.filter { !$0.isWhitespace }
         #expect(compact.contains("case.pending:ifturn.id!=unsavedReplyTurnID{Text(\"Sending\u{2026}\")"),
             "the pending caption is drawn only for a turn that is not the unsaved-reply turn")
-        #expect(compact.contains("let unsavedReplyTurnID=Self.unsavedReplyTurnID(session.state)"),
+        #expect(compact.contains("letunsavedReplyTurnID=Self.unsavedReplyTurnID(session.state)"),
             "the guard reads the unsaved-reply turn from the session state")
         #expect(compact.contains("ifcase.unsavedResponse(letid,_,_)=state{returnid}"),
             "the helper returns the unsaved response's turn id")
@@ -885,14 +990,18 @@ struct APIChatComposerHostedTests {
     /// custom-destination consent block (three buttons, wrapped prompt)
     /// visible together. SwiftUI buttons are not observable through
     /// accessibility in an offscreen host, so the observation is the hosting
-    /// view's `fittingSize`: it must not exceed the 460 x 360 pane. The roomy
+    /// view's `fittingSize` height, which must not exceed the 360 pt pane
+    /// (ideal width is not a criterion; frame checks cover width). The roomy
     /// 520 x 900 host is the harness premise: there the composer is at eight
     /// lines and the consent is pending in session state, so the
     /// configuration rendered. The composer and transcript scroll-view
     /// frames are also required inside the pane. Production edit that makes
     /// this fail: add a fixed floor to the transcript while consent is
     /// pending (or wider spacing, or `fixedSize` on the composer or consent
-    /// block), so the pane's ideal height exceeds 360.
+    /// block), so the pane's ideal height exceeds 360. Row 36 is also pinned
+    /// here (the composer frame is at least three lines plus its inset);
+    /// `minimumPaneStarvedOfHeightKeepsTheComposerAtThreeLinesPlusItsInset`
+    /// is the arm that squeezes the composer.
     @Test func minimumPaneWithATallComposerAndTheConsentBlockKeepsEveryActionButtonInside() async throws {
         let tall = (1...10).map { "line \($0)" }.joined(separator: "\n")
 
@@ -925,10 +1034,14 @@ struct APIChatComposerHostedTests {
         try #require(Self.approximately(composerScroll.frame.height, bounds.max), "premise: the ten-line draft holds the composer at eight lines")
 
         let fit = host.view.fittingSize
-        #expect(fit.height <= 360 && fit.width <= 460, "the pane's fitting size \(fit) fits 460 x 360 (roomy host reported \(roomyFit))")
+        // The ideal width is not a fit criterion (the hosting view reports the
+        // widest unwrapped line); the frame checks below prove the width.
+        #expect(fit.height <= 360, "the pane's ideal height \(fit.height) fits 360 (fitting size \(fit), roomy host reported \(roomyFit))")
         let hostBounds = host.view.bounds.insetBy(dx: -1, dy: -1)
         let composerRect = composerScroll.convert(composerScroll.bounds, to: host.view)
         #expect(hostBounds.contains(composerRect), "the composer stays inside the pane")
+        #expect(composerScroll.frame.height >= bounds.min - 1,
+            "row 36: the composer keeps three lines plus its text inset (\(composerScroll.frame.height) vs \(bounds.min))")
         let scrolls = host.views.compactMap { $0 as? NSScrollView }.filter {
             $0 !== composerScroll && !$0.isDescendant(of: composerScroll)
         }
@@ -937,6 +1050,108 @@ struct APIChatComposerHostedTests {
             #expect(hostBounds.contains(rect), "a transcript scroll view stays inside the pane")
             #expect(!composerRect.intersects(rect.insetBy(dx: 0, dy: 1)), "the composer and transcript do not overlap")
         }
+    }
+
+    /// Review finding 36 (opus N5, Codex 12; row C8 floor). The composer's
+    /// minimum is three lines plus the text view's own vertical inset on both
+    /// sides, in the text view's own font. A pane too short for everything
+    /// gives the composer its minimum and no less, so the composer frame must
+    /// be at least `3 * line + 2 * inset`, both read from the live text view.
+    /// The roomy 520 x 900 pane is the harness premise (eight lines there)
+    /// and the paired positive: the composer is not forced down to the floor
+    /// when there is room. Production edit that makes this fail: compute
+    /// `composerFloor` from lines alone, without the 2 x inset (current
+    /// code), or drop the floor.
+    @Test func minimumPaneStarvedOfHeightKeepsTheComposerAtThreeLinesPlusItsInset() async throws {
+        let tall = (1...10).map { "line \($0)" }.joined(separator: "\n")
+
+        let roomy = Self.paneFixture(baseURL: Self.customBaseURL)
+        roomy.session.composer.text = tall
+        let big = Host(APIChatPaneView(session: roomy.session, providers: roomy.providers), width: 520, height: 900)
+        defer { big.window.close() }
+        try await big.settle()
+        try await big.settle()
+        let bigText = try Self.composer(in: big)
+        let bigScroll = try #require(bigText.enclosingScrollView, "premise: the composer sits in its scroll view")
+        let bigBounds = try Self.expectedBounds(bigText)
+        try #require(Self.approximately(bigScroll.frame.height, bigBounds.max), "premise: the roomy pane holds the ten-line draft at eight lines")
+
+        let f = Self.paneFixture(baseURL: Self.customBaseURL)
+        f.session.composer.text = tall
+        let host = Host(APIChatPaneView(session: f.session, providers: f.providers), width: 460, height: 200)
+        defer { host.window.close() }
+        try await host.settle()
+        try await host.settle()
+        let textView = try Self.composer(in: host)
+        let composerScroll = try #require(textView.enclosingScrollView, "premise: the composer sits in its scroll view")
+        let bounds = try Self.expectedBounds(textView)
+        try #require(composerScroll.frame.height.isFinite, "premise: the composer frame is finite")
+        try #require(bounds.max > bounds.min + 10, "premise: eight lines are taller than three lines plus slack")
+
+        #expect(composerScroll.frame.height >= bounds.min - 1,
+            "the starved composer is \(composerScroll.frame.height) pt, below three lines plus the inset (\(bounds.min))")
+        #expect(composerScroll.frame.height < bigBounds.max - 1, "the 200 pt pane really squeezed the composer below its eight-line height")
+    }
+
+    // MARK: - Finding 38: submit right after an edit that bypasses textDidChange
+
+    /// Review finding 38 (Codex 3). An edit made straight to the text storage
+    /// (the path an undo or redo takes) sends no `textDidChange`; the
+    /// composer notices it through the storage notification and syncs one
+    /// turn later. A submit in the same main-actor turn must still send the
+    /// edited text, not the previous binding value. The edit is a direct
+    /// `NSTextStorage` replacement (deterministic; the same observer path as
+    /// undo) and the submit is the composer's own `onSubmit` closure, which
+    /// is what Cmd+Return calls. Premises: the view shows the edit and the
+    /// session draft is still the old text at that instant. Production edit
+    /// that makes this fail: leave the sync to the deferred task and do not
+    /// flush the view's text into the draft before submitting (current
+    /// code).
+    @Test func submitInTheSameTurnAsAStorageEditSendsTheEditedText() async throws {
+        let f = Self.paneFixture(baseURL: AIProviderPreset.openAIBaseURL)
+        let host = Host(APIChatPaneView(session: f.session, providers: f.providers), width: 520, height: 600)
+        defer { host.window.close() }
+        try await host.settle()
+        let textView = try Self.composer(in: host)
+        try #require(host.window.makeFirstResponder(textView), "premise: the composer accepts first responder")
+        textView.insertText("original", replacementRange: NSRange(location: NSNotFound, length: 0))
+        try await host.settle()
+        try #require(f.session.composer.text == "original", "premise: typing reached the session draft")
+        try #require(f.session.turns.isEmpty, "premise: nothing has been sent")
+        let submit = try #require(textView.onSubmit, "premise: the composer has a submit closure")
+        let storage = try #require(textView.textStorage, "premise: the text view has a storage")
+
+        storage.replaceCharacters(in: NSRange(location: 0, length: storage.length), with: "edited")
+        try #require(textView.string == "edited", "premise: the storage edit shows in the view")
+        try #require(f.session.composer.text == "original", "premise: no sync has run yet, so the draft is the old text")
+        submit()
+
+        let sent = await host.waitUntil { !f.session.turns.isEmpty }
+        try #require(sent, "the submit started a send")
+        #expect(f.session.turns.first?.userText == "edited", "the send carried \(String(describing: f.session.turns.first?.userText))")
+    }
+
+    /// Review finding 38 (paired positive). A typed edit syncs the draft
+    /// before the submit in the same turn, so it already sends the typed
+    /// text; the fix for the storage-edit arm must keep that. Production
+    /// edit that makes this fail: flush the wrong string, or submit a stale
+    /// copy captured before the flush.
+    @Test func submitInTheSameTurnAsTypingSendsTheTypedText() async throws {
+        let f = Self.paneFixture(baseURL: AIProviderPreset.openAIBaseURL)
+        let host = Host(APIChatPaneView(session: f.session, providers: f.providers), width: 520, height: 600)
+        defer { host.window.close() }
+        try await host.settle()
+        let textView = try Self.composer(in: host)
+        try #require(host.window.makeFirstResponder(textView), "premise: the composer accepts first responder")
+        let submit = try #require(textView.onSubmit, "premise: the composer has a submit closure")
+        try #require(f.session.turns.isEmpty, "premise: nothing has been sent")
+
+        textView.insertText("typed", replacementRange: NSRange(location: NSNotFound, length: 0))
+        submit()
+
+        let sent = await host.waitUntil { !f.session.turns.isEmpty }
+        try #require(sent, "the submit started a send")
+        #expect(f.session.turns.first?.userText == "typed", "the send carried \(String(describing: f.session.turns.first?.userText))")
     }
 
     // MARK: - B10, B11: drafts across view swaps
@@ -1098,6 +1313,34 @@ struct APIChatComposerHostedTests {
         let textViews = host.views.compactMap { $0 as? APIChatComposerNSTextView }
         try #require(textViews.count == 1, "exactly one APIChatComposerNSTextView is hosted")
         return try #require(textViews.first)
+    }
+
+    /// Control for finding 33: two plain text views in one window report the
+    /// same undo manager (the window's), independent of the composer. If
+    /// this fails, the two-composer arm cannot show the shared-manager hazard.
+    private static func requireWindowSharesOneUndoManager() throws {
+        let container = NSView(frame: NSRect(x: 0, y: 0, width: 300, height: 200))
+        let a = NSTextView(frame: NSRect(x: 0, y: 0, width: 300, height: 90))
+        let b = NSTextView(frame: NSRect(x: 0, y: 100, width: 300, height: 90))
+        a.allowsUndo = true
+        b.allowsUndo = true
+        container.addSubview(a)
+        container.addSubview(b)
+        let window = NSWindow(contentRect: container.frame, styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = container
+        defer { window.close() }
+        let first = try #require(a.undoManager, "premise: a plain text view in a window has an undo manager")
+        try #require(first === b.undoManager, "premise: two plain text views in one window share its undo manager")
+    }
+
+    /// The two composers of `TwinComposerHarness`, told apart by label.
+    private static func twin(in host: Host) throws -> (APIChatComposerNSTextView, APIChatComposerNSTextView) {
+        let textViews = host.views.compactMap { $0 as? APIChatComposerNSTextView }
+        try #require(textViews.count == 2, "exactly two composers are hosted")
+        let first = try #require(textViews.first { $0.accessibilityLabel() == "First" }, "the first composer is hosted")
+        let second = try #require(textViews.first { $0.accessibilityLabel() == "Second" }, "the second composer is hosted")
+        return (first, second)
     }
 
     private static func focusOtherField(_ s: Standalone) throws {
@@ -1517,6 +1760,38 @@ private struct ComposerHarness: View {
             }
             Spacer(minLength: 0)
         }
+    }
+}
+
+/// Two composers in one window, each with its own draft binding.
+private struct TwinComposerHarness: View {
+    let first: ComposerBox
+    let second: ComposerBox
+    private let firstHandle = APIChatComposerHandle()
+    private let secondHandle = APIChatComposerHandle()
+
+    init(first: ComposerBox, second: ComposerBox) {
+        self.first = first
+        self.second = second
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            composer(first, label: "First", handle: firstHandle)
+            composer(second, label: "Second", handle: secondHandle)
+        }
+    }
+
+    private func composer(_ box: ComposerBox, label: String, handle: APIChatComposerHandle) -> some View {
+        APIChatComposerTextView(
+            text: Binding(get: { box.text }, set: { box.text = $0; box.textWrites += 1 }),
+            height: Binding(get: { box.height }, set: { box.height = $0; box.heightWrites += 1 }),
+            accessibilityLabel: label,
+            isEditable: true,
+            handle: handle,
+            onSubmit: {}
+        )
+        .frame(width: 360, height: 120)
     }
 }
 

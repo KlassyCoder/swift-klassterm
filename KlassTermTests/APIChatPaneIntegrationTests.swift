@@ -1838,18 +1838,23 @@ struct APIChatPaneIntegrationTests {
         #expect(block.contains("Text(notice)"), "the block draws the notice text")
     }
 
-    /// Review finding 10 (Codex 26). A retry consent resends the failed
-    /// turn's text, not the composer draft, so its prompt must say so; the
-    /// send prompt keeps its wording (the paired positive). The scan reads
-    /// the string literals of the consent block (from `if let consent =
-    /// session.pendingDestinationConsent` to the notice): exactly one keeps
-    /// the plan's send wording, and at least one other names a resend of the
-    /// failed message ("resend", "retry", or "failed message"), does not say
-    /// "the new message", names the credential, and interpolates the
-    /// destination. Production edit that makes this fail: show the single
-    /// "Send the new message ..." prompt for both send and retry consents
-    /// (current code), or reword the send prompt.
-    @Test func retryConsentNamesTheFailedMessageResendAndTheSendConsentKeepsItsWording() throws {
+    /// Review finding 10 (Codex 26), tightened by findings 34 and 40. A retry
+    /// consent resends an earlier turn's text, not the composer draft, so its
+    /// prompt must say so; the send prompt keeps its wording (the paired
+    /// positive). The scan reads the string literals of the consent block
+    /// (from `if let consent = session.pendingDestinationConsent` to the
+    /// notice). The retry prompt is the only literal inside the braces of
+    /// `if session.pendingConsentIsForRetry {`; it says resend or retry, does
+    /// not say "failed message" (interrupted turns retry too) or "the new
+    /// message", names the credential, and interpolates the destination. The
+    /// plan's send wording appears exactly once, outside those braces. The
+    /// Retry button's accessibility hint does not say "failed message"
+    /// either. Production edit that makes this fail: invert or drop the
+    /// `pendingConsentIsForRetry` branch (the send prompt would sit inside it
+    /// or the retry prompt outside it), reword the send prompt, say "failed
+    /// message" in the retry prompt or the Retry hint (current code), or
+    /// drop the destination or credential from the retry prompt.
+    @Test func retryConsentNamesTheResendAndTheSendConsentKeepsItsWording() throws {
         let chat = LaunchWiringSourceScanTests.strippingComments(
             try Self.productionSource("UI/APIChatPaneView.swift")
         )
@@ -1859,17 +1864,33 @@ struct APIChatPaneIntegrationTests {
         )
         let literals = Self.stringLiterals(in: block)
         try #require(!literals.isEmpty, "anti-vacuity: the consent block has string literals")
+        let retryBranch = try #require(
+            Self.bracedClosure(after: "if session.pendingConsentIsForRetry", in: block),
+            "anti-vacuity: the consent block branches on pendingConsentIsForRetry"
+        )
+        let retryLiterals = Self.stringLiterals(in: retryBranch)
         let sendPrompt = "\"Send the new message and conversation history, along with the configured API credential, to \\(consent.origin.displayName)?\""
-        #expect(literals.filter { $0 == sendPrompt }.count == 1, "the send consent keeps its wording")
+        try #require(retryLiterals.count == 1, "the retry branch holds exactly one prompt literal: \(retryLiterals)")
+        let retryPrompt = try #require(retryLiterals.first)
 
-        let retryPrompts = literals.filter { literal in
-            let lowered = literal.lowercased()
-            return (lowered.contains("resend") || lowered.contains("retry") || lowered.contains("failed message"))
-                && !lowered.contains("the new message")
-        }
-        #expect(!retryPrompts.isEmpty, "a retry consent prompt names the failed message being resent")
-        #expect(retryPrompts.contains { $0.contains("credential") && $0.contains("\\(consent.origin.displayName)") },
+        #expect(literals.filter { $0 == sendPrompt }.count == 1, "the send consent keeps its wording")
+        #expect(!retryLiterals.contains(sendPrompt), "the send prompt is outside the retry branch")
+        let lowered = retryPrompt.lowercased()
+        #expect(lowered.contains("resend") || lowered.contains("retry"), "the retry prompt says it resends")
+        #expect(!lowered.contains("failed message"), "an interrupted turn retries too, so the prompt cannot call it failed")
+        #expect(!lowered.contains("the new message"), "the retry prompt is not the send prompt")
+        #expect(retryPrompt.contains("credential") && retryPrompt.contains("\\(consent.origin.displayName)"),
             "the retry prompt names the credential and the destination")
+
+        let retryButton = try #require(
+            Self.region(from: "Button(\"Retry\")", to: "if case .unsavedResponse", in: chat),
+            "anti-vacuity: the pane renders the Retry button before Retry Save"
+        )
+        let hint = try #require(
+            Self.stringLiterals(in: retryButton).first { $0.lowercased().contains("destination confirmation") },
+            "the Retry button has its accessibility hint"
+        )
+        #expect(!hint.lowercased().contains("failed message"), "the Retry hint does not call every retryable turn failed")
     }
 
     /// SP6 (scan; Amendment 1, 3.2). Production edit that makes this fail:
