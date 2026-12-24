@@ -629,7 +629,7 @@ struct APIChatComposerHostedTests {
         try #require(await Self.waitForCalls(f.transport, count: 1, host: host), "premise: the request is held at the transport")
         try await host.settle()
         try #require(Self.accessibleStrings(in: host.view).contains { $0.contains(Self.sendingLabel) },
-            "premise: the accessibility probe sees Sending… while the request is held")
+            "premise: the accessibility probe sees Sending… while the request is held; saw \(Self.accessibleStrings(in: host.view))")
 
         f.store.completeError = HostedFixtureError.storeWrite
         await f.transport.resumeNext(with: Self.okResponse("short reply"))
@@ -1333,49 +1333,55 @@ struct APIChatComposerHostedTests {
         return visible.minY <= 2
     }
 
-    /// Every non-empty accessibility label and title under `root`, depth
-    /// first. Bounded: depth 60, 20,000 elements.
+    /// Every non-empty accessibility label, title and string value under
+    /// `root`. Same walk as the settings layout tests' probe: typed
+    /// `NSAccessibilityProtocol` nodes, de-duplicated, following
+    /// `accessibilityChildren()` from the hosting view AND from every real
+    /// descendant NSView (SwiftUI exposes its virtual elements beneath native
+    /// views its hosting group can omit). SwiftUI `Text` reports its string as
+    /// the label or the value of a static-text element.
     private static func accessibleStrings(in root: NSView) -> [String] {
-        var strings: [String] = []
-        visitAccessibility(root) { object in
-            if let label = object.accessibilityLabel?() ?? nil, !label.isEmpty { strings.append(label) }
-            if let title = object.accessibilityTitle?() ?? nil, !title.isEmpty { strings.append(title) }
+        accessibilityNodes(in: root).flatMap { node -> [String] in
+            [node.accessibilityLabel(), node.accessibilityTitle(), node.accessibilityValue() as? String]
+                .compactMap { $0 }.filter { !$0.isEmpty }
         }
-        return strings
     }
 
-    private static func visitAccessibility(_ root: NSView, _ body: (AnyObject) -> Void) {
-        var budget = 20_000
-        func visit(_ element: Any, depth: Int) {
-            guard depth < 60, budget > 0 else { return }
-            budget -= 1
-            let object = element as AnyObject
-            body(object)
-            for child in (object.accessibilityChildren?() ?? nil) ?? [] { visit(child, depth: depth + 1) }
+    /// Bounded: depth 60, 20,000 nodes.
+    private static func accessibilityNodes(in root: NSView) -> [any NSAccessibilityProtocol] {
+        var found: [any NSAccessibilityProtocol] = []
+        var seen: Set<ObjectIdentifier> = []
+        func visit(_ object: Any, depth: Int) {
+            guard depth < 60, found.count < 20_000, let node = object as? any NSAccessibilityProtocol else { return }
+            guard seen.insert(ObjectIdentifier(node as AnyObject)).inserted else { return }
+            found.append(node)
+            for child in node.accessibilityChildren() ?? [] { visit(child, depth: depth + 1) }
         }
+        func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(descendants) }
         visit(root, depth: 0)
+        for view in descendants(root) { visit(view, depth: 0) }
+        return found
     }
 
     /// The frame, in `host.view` coordinates, of the button titled `title`:
-    /// an `NSButton` if SwiftUI backs it with one, otherwise an
-    /// accessibility button with that label or title. `nil` if neither is
-    /// found.
+    /// an `NSButton` if SwiftUI backs it with one, otherwise an accessibility
+    /// node with the button role whose label, title or string value is
+    /// `title` (SwiftUI Buttons in an NSHostingView are virtual accessibility
+    /// elements, not NSButtons). The element's screen frame is converted
+    /// through the host window. `nil` if neither is found.
     private static func controlFrame(titled title: String, in host: Host) -> NSRect? {
         if let button = host.views.compactMap({ $0 as? NSButton }).first(where: { $0.title == title }) {
             return button.convert(button.bounds, to: host.view)
         }
-        var found: NSRect?
-        visitAccessibility(host.view) { object in
-            guard found == nil else { return }
-            let role: NSAccessibility.Role? = object.accessibilityRole?() ?? nil
-            guard role == .button else { return }
-            let label = object.accessibilityLabel?() ?? nil
-            let name = object.accessibilityTitle?() ?? nil
-            guard label == title || name == title, let screenFrame = object.accessibilityFrame?() else { return }
-            let windowFrame = host.window.convertFromScreen(screenFrame)
-            found = host.view.convert(windowFrame, from: nil)
+        for node in accessibilityNodes(in: host.view) {
+            guard node.accessibilityRole() == .button else { continue }
+            let names = [node.accessibilityLabel(), node.accessibilityTitle(), node.accessibilityValue() as? String]
+            guard names.contains(where: { $0 == title }) else { continue }
+            let screenFrame = node.accessibilityFrame()
+            guard screenFrame.width > 0, screenFrame.height > 0 else { continue }
+            return host.view.convert(host.window.convertFromScreen(screenFrame), from: nil)
         }
-        return found
+        return nil
     }
 
     private static func productionSource(_ relativePath: String) throws -> String {
