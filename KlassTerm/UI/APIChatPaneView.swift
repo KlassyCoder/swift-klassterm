@@ -108,10 +108,13 @@ extension APIChatComposerState {
     }
 }
 
+private let transcriptBottomID = "apiChatTranscriptBottom"
+
 struct APIChatPaneView: View {
-    let session: APIChatSession
+    @Bindable var session: APIChatSession
     let providers: AIProviderRegistry
-    @State private var composerState = APIChatComposerState()
+    @State private var composerHandle = APIChatComposerHandle()
+    @State private var composerHeight = APIChatComposerMetrics.height(contentHeight: 0, lineHeight: 0, verticalInset: 0)
     @State private var modelDraft = ""
     @State private var providerDraft: UUID?
     @State private var systemPromptDraft = ""
@@ -162,52 +165,81 @@ struct APIChatPaneView: View {
                     }
                     .padding()
                 }
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 12) {
-                    ForEach(session.turns) { turn in
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text("You").font(.caption.bold())
-                            Text(turn.userText).textSelection(.enabled)
-                            Text("Sent with \(turn.providerNameAtSend) · \(turn.modelAtSend)")
-                                .font(.caption2).foregroundStyle(.secondary)
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 12) {
+                        ForEach(session.turns) { turn in
+                            VStack(alignment: .leading, spacing: 12) {
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text("You").font(.caption.bold())
+                                    Text(turn.userText).textSelection(.enabled)
+                                    Text("Sent with \(turn.providerNameAtSend) · \(turn.modelAtSend)")
+                                        .font(.caption2).foregroundStyle(.secondary)
+                                }
+                                if let assistant = turn.assistantText {
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        Text("Assistant").font(.caption.bold())
+                                        Text(assistant).textSelection(.enabled).foregroundStyle(.secondary)
+                                    }
+                                }
+                                switch turn.state {
+                                case .failed:
+                                    Text("Failed: \(turn.failureCode?.rawValue ?? "unknown error")").font(.caption).foregroundStyle(.red)
+                                case .interrupted:
+                                    Text("Interrupted. You can retry after authorization.").font(.caption).foregroundStyle(.orange)
+                                case .pending:
+                                    Text("Sending…").font(.caption).foregroundStyle(.secondary)
+                                case .complete, .unsupported:
+                                    EmptyView()
+                                }
+                            }
+                            .id(turn.id)
                         }
-                        if let assistant = turn.assistantText {
+                        if case .unsavedResponse(_, let text, let reason) = session.state {
                             VStack(alignment: .leading, spacing: 3) {
-                                Text("Assistant").font(.caption.bold())
-                                Text(assistant).textSelection(.enabled).foregroundStyle(.secondary)
+                                Text("Assistant response (not saved)").font(.caption.bold())
+                                Text(text).textSelection(.enabled)
+                                if reason == .historyLimit {
+                                    Text("Conversation history is full. Copy this response before closing the pane.").foregroundStyle(.orange)
+                                } else {
+                                    Text("Response received but not saved. Retry Save stores it locally without sending another request.").foregroundStyle(.orange)
+                                }
                             }
                         }
-                        switch turn.state {
-                        case .failed:
-                            Text("Failed: \(turn.failureCode?.rawValue ?? "unknown error")").font(.caption).foregroundStyle(.red)
-                        case .interrupted:
-                            Text("Interrupted. You can retry after authorization.").font(.caption).foregroundStyle(.orange)
-                        case .pending:
-                            Text("Sending…").font(.caption).foregroundStyle(.secondary)
-                        case .complete, .unsupported:
-                            EmptyView()
-                        }
+                        Color.clear.frame(height: 1).id(transcriptBottomID)
                     }
                 }
+                .frame(minHeight: 80, maxHeight: .infinity)
+                .onChange(of: APIChatTranscriptRevision.make(turns: session.turns)) {
+                    proxy.scrollTo(transcriptBottomID, anchor: .bottom)
+                }
+                .onAppear { proxy.scrollTo(transcriptBottomID, anchor: .bottom) }
             }
-            TextEditor(text: $composerState.text).frame(minHeight: 90).accessibilityLabel("Message")
+            Text("Message").font(.caption)
+            APIChatComposerTextView(
+                text: $session.composer.text,
+                height: $composerHeight,
+                accessibilityLabel: "Message",
+                isEditable: !session.composer.locksDraftForPendingSend,
+                handle: composerHandle,
+                onSubmit: { Task { _ = await session.submitComposer() } }
+            )
+            .frame(height: composerHeight)
+            if APIChatComposerState.exceedsMessageLimit(session.composer.text) {
+                Text("This message is longer than 262,144 bytes and cannot be sent.")
+                    .font(.caption).foregroundStyle(.red)
+            }
             HStack {
                 Button("Send") {
-                    let capturedText = composerState.text
-                    Task {
-                        let result = await session.requestSend(text: capturedText)
-                        composerState.applySendRequest(capturedText: capturedText, result: result)
-                    }
+                    guard !composerHandle.hasMarkedText else { return }
+                    Task { _ = await session.submitComposer() }
                 }
-                .disabled(composerState.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                .keyboardShortcut(.return, modifiers: .command)
-                .accessibilityHint("Custom providers ask for destination confirmation before sending.")
+                .disabled(!APIChatComposerState.isSubmittable(session.composer.text)
+                    || APIChatComposerState.exceedsMessageLimit(session.composer.text))
+                .accessibilityHint("Custom providers ask for destination confirmation before sending. Command-Return in the message field also sends.")
                 Button("Retry") {
                     guard let turn = session.turns.last(where: { $0.state == .failed || $0.state == .interrupted }) else { return }
-                    Task {
-                        let result = await session.requestRetry(turnID: turn.id)
-                        composerState.applyRetryRequest(result: result)
-                    }
+                    Task { await session.retryFromComposer(turnID: turn.id) }
                 }
                 .disabled(!hasRetryableTurn)
                 .accessibilityHint("Custom providers ask for destination confirmation before retrying.")
@@ -220,31 +252,24 @@ struct APIChatPaneView: View {
                 VStack(alignment: .leading, spacing: 8) {
                     Text("Send the new message and conversation history, along with the configured API credential, to \(consent.origin.displayName)?")
                     HStack {
-                        Button("Allow conversation send") {
-                            Task {
-                                let result = await session.confirmDestinationConsent(id: consent.id)
-                                composerState.applyConsentConfirmation(id: consent.id, result: result)
+                        Button("Allow Once") {
+                            Task { _ = await session.confirmComposerConsent(id: consent.id, rememberForProvider: false) }
+                        }
+                        if session.canRememberDestinationApproval {
+                            Button("Always Allow for This Provider") {
+                                Task { _ = await session.confirmComposerConsent(id: consent.id, rememberForProvider: true) }
                             }
                         }
                         Button("Decline", role: .cancel) {
-                            session.declineDestinationConsent(id: consent.id)
-                            composerState.applyConsentDecline(id: consent.id)
+                            session.declineComposerConsent(id: consent.id)
                         }
                     }
+                    .disabled(session.composer.isConfirmingConsent)
                 }
                 .font(.caption)
                 .foregroundStyle(.secondary)
             }
             if case .unavailable(let reason) = session.state { Text(reason).foregroundStyle(.red) }
-            if case .unsavedResponse(_, let text, let reason) = session.state {
-                Text("Assistant response (not saved)").font(.caption.bold())
-                Text(text).textSelection(.enabled)
-                if reason == .historyLimit {
-                    Text("Conversation history is full. Copy this response before closing the pane.").foregroundStyle(.orange)
-                } else {
-                    Text("Response received but not saved. Retry Save stores it locally without sending another request.").foregroundStyle(.orange)
-                }
-            }
             if case .sending = session.state { Text("Sending…").foregroundStyle(.secondary) }
             if let selectionMessage { Text(selectionMessage).font(.caption).foregroundStyle(.red) }
         }
@@ -257,9 +282,6 @@ struct APIChatPaneView: View {
         }
         .onDisappear {
             session.endPresentation(id: presentationID)
-        }
-        .onChange(of: session.pendingDestinationConsent?.id) { _, activeConsentID in
-            composerState.synchronize(activeConsentID: activeConsentID)
         }
     }
 

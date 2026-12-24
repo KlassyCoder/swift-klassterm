@@ -73,14 +73,83 @@ nonisolated struct APIChatTranscriptRevision: Equatable, Sendable {
 final class APIChatComposerHandle {
     weak var textView: NSTextView?
 
-    /// STUB (test-first): sentinel `true` whatever the text view holds.
-    var hasMarkedText: Bool { true }
+    var hasMarkedText: Bool { textView?.hasMarkedText() ?? false }
 }
 
-/// STUB (test-first): no key-equivalent or keyDown handling, no height
-/// reporting. `onSubmit` is stored and never called.
+/// The message field's text view. Cmd+Return (and Cmd+keypad Enter) submits
+/// through `onSubmit`, but only while this view is the first responder and
+/// not composing marked text; every other key goes to `NSTextView`.
 final class APIChatComposerNSTextView: NSTextView {
     var onSubmit: (() -> Void)?
+    /// Called when the width changes or the view lays out, so the owner can
+    /// re-measure the content height.
+    var onLayout: (() -> Void)?
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        guard window?.firstResponder === self else { return false }
+        switch APIChatComposerKeyPolicy.action(
+            keyCode: event.keyCode,
+            modifierFlags: event.modifierFlags,
+            hasMarkedText: hasMarkedText(),
+            isARepeat: event.isARepeat
+        ) {
+        case .submit:
+            onSubmit?()
+            return true
+        case .consume:
+            return true
+        case .passThrough:
+            return super.performKeyEquivalent(with: event)
+        }
+    }
+
+    override func keyDown(with event: NSEvent) {
+        guard window?.firstResponder === self else {
+            super.keyDown(with: event)
+            return
+        }
+        switch APIChatComposerKeyPolicy.action(
+            keyCode: event.keyCode,
+            modifierFlags: event.modifierFlags,
+            hasMarkedText: hasMarkedText(),
+            isARepeat: event.isARepeat
+        ) {
+        case .submit: onSubmit?()
+        case .consume: break
+        case .passThrough: super.keyDown(with: event)
+        }
+    }
+
+    override func setFrameSize(_ newSize: NSSize) {
+        let widthChanged = abs(newSize.width - frame.width) > 0.5
+        super.setFrameSize(newSize)
+        if widthChanged { onLayout?() }
+    }
+
+    override func layout() {
+        super.layout()
+        onLayout?()
+    }
+
+    /// The laid-out text height, without the container inset. Layout stops
+    /// once the text is taller than `limit`, so a very long draft costs no
+    /// more than the visible lines.
+    func measuredContentHeight(limit: CGFloat) -> CGFloat {
+        if let layoutManager = textLayoutManager {
+            var bottom: CGFloat = 0
+            layoutManager.enumerateTextLayoutFragments(
+                from: layoutManager.documentRange.location,
+                options: [.ensuresLayout]
+            ) { fragment in
+                bottom = max(bottom, fragment.layoutFragmentFrame.maxY)
+                return bottom <= limit
+            }
+            return bottom
+        }
+        guard let layoutManager, let container = textContainer else { return 0 }
+        layoutManager.ensureLayout(for: container)
+        return layoutManager.usedRect(for: container).height
+    }
 }
 
 struct APIChatComposerTextView: NSViewRepresentable {
@@ -91,17 +160,105 @@ struct APIChatComposerTextView: NSViewRepresentable {
     let handle: APIChatComposerHandle
     let onSubmit: () -> Void
 
-    /// STUB (test-first): a plain scroll view around an
-    /// `APIChatComposerNSTextView` with no delegate, no binding writes, no
-    /// handle registration, and no configuration from the parameters.
+    func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
+
     func makeNSView(context: Context) -> NSScrollView {
         let scrollView = NSScrollView()
-        let textView = APIChatComposerNSTextView(frame: .zero)
+        scrollView.hasVerticalScroller = true
+        scrollView.hasHorizontalScroller = false
+        scrollView.autohidesScrollers = true
+        scrollView.drawsBackground = false
+        scrollView.borderType = .bezelBorder
+
+        let textView = APIChatComposerNSTextView(frame: NSRect(x: 0, y: 0, width: 0, height: 0))
+        textView.minSize = NSSize(width: 0, height: 0)
+        textView.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
+        textView.isVerticallyResizable = true
+        textView.isHorizontallyResizable = false
         textView.autoresizingMask = [.width]
+        textView.textContainer?.widthTracksTextView = true
+        textView.textContainer?.containerSize = NSSize(width: 0, height: CGFloat.greatestFiniteMagnitude)
+        textView.textContainerInset = NSSize(width: 4, height: 5)
+        textView.font = NSFont.systemFont(ofSize: NSFont.systemFontSize)
+        textView.isRichText = false
+        textView.allowsUndo = true
+        textView.isAutomaticQuoteSubstitutionEnabled = false
+        textView.isAutomaticDashSubstitutionEnabled = false
+        textView.isEditable = isEditable
+        textView.setAccessibilityLabel(accessibilityLabel)
+        textView.string = text
+        textView.delegate = context.coordinator
+        textView.onSubmit = onSubmit
+        textView.onLayout = { [weak coordinator = context.coordinator] in coordinator?.scheduleHeightReport() }
         scrollView.documentView = textView
+        context.coordinator.textView = textView
+        handle.textView = textView
         return scrollView
     }
 
-    /// STUB (test-first): writes nothing.
-    func updateNSView(_ nsView: NSScrollView, context: Context) {}
+    func updateNSView(_ scrollView: NSScrollView, context: Context) {
+        context.coordinator.parent = self
+        guard let textView = scrollView.documentView as? APIChatComposerNSTextView else { return }
+        textView.onSubmit = onSubmit
+        textView.isEditable = isEditable
+        textView.setAccessibilityLabel(accessibilityLabel)
+        if textView.string != text, !textView.hasMarkedText() {
+            textView.string = text
+            context.coordinator.scheduleHeightReport()
+        }
+    }
+
+    static func dismantleNSView(_ scrollView: NSScrollView, coordinator: Coordinator) {
+        guard let textView = scrollView.documentView as? APIChatComposerNSTextView else { return }
+        textView.delegate = nil
+        textView.onSubmit = nil
+        textView.onLayout = nil
+        if coordinator.parent.handle.textView === textView {
+            coordinator.parent.handle.textView = nil
+        }
+    }
+
+    final class Coordinator: NSObject, NSTextViewDelegate {
+        var parent: APIChatComposerTextView
+        weak var textView: APIChatComposerNSTextView?
+        private var reportScheduled = false
+
+        init(parent: APIChatComposerTextView) {
+            self.parent = parent
+        }
+
+        func textDidChange(_ notification: Notification) {
+            guard let textView = notification.object as? APIChatComposerNSTextView else { return }
+            if parent.text != textView.string { parent.text = textView.string }
+            reportHeight(of: textView)
+        }
+
+        /// Measures after the current layout or update pass, so the height
+        /// binding is never written from inside either.
+        func scheduleHeightReport() {
+            guard !reportScheduled else { return }
+            reportScheduled = true
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.reportScheduled = false
+                if let textView = self.textView { self.reportHeight(of: textView) }
+            }
+        }
+
+        /// Reports nothing while the view has no width (every character would
+        /// wrap) and writes the binding only when the height changed.
+        private func reportHeight(of textView: APIChatComposerNSTextView) {
+            guard textView.bounds.width > 0 else { return }
+            let font = textView.font ?? NSFont.systemFont(ofSize: NSFont.systemFontSize)
+            let line = NSLayoutManager().defaultLineHeight(for: font)
+            let inset = textView.textContainerInset.height
+            let limit = CGFloat(APIChatComposerMetrics.maximumLines + 1) * line
+            let height = APIChatComposerMetrics.height(
+                contentHeight: textView.measuredContentHeight(limit: limit),
+                lineHeight: line,
+                verticalInset: inset
+            )
+            if abs(parent.height - height) > 0.5 { parent.height = height }
+        }
+    }
 }
