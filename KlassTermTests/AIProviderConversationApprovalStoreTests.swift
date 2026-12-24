@@ -315,6 +315,72 @@ struct AIProviderConversationApprovalStoreTests {
         }
     }
 
+    /// Review finding 13 (Codex 28). A fractional port inside 1...65535
+    /// passes `BETWEEN` and fails only the storage-class check, so it
+    /// discriminates `typeof(effectivePort) = 'integer'`, which "x" (failing
+    /// both) cannot. The premise shows the value is in range by SQLite's own
+    /// comparison; port 443 through the same helper is the paired permit.
+    /// Production edit that makes this fail: drop `typeof(effectivePort) =
+    /// 'integer'` from the CHECK and keep the range.
+    @Test func fractionalInRangePortIsRefusedByTheStorageClassCheck() throws {
+        let f = try Self.fixture()
+        try Self.requireTable(f)
+        let inRange = try f.database.queue.read { try Int.fetchOne($0, sql: "SELECT 443.5 BETWEEN 1 AND 65535") }
+        try #require(inRange == 1, "premise: 443.5 is inside the range check, so only the storage-class check can refuse it")
+
+        let fractional = try Self.insertProvider(f, name: "Fractional")
+        #expect(throws: DatabaseError.self, "a fractional port is refused") { try Self.insertApproval(f, providerID: fractional.id, port: 443.5) }
+        #expect(try Self.count(f, fractional.id) == 0)
+
+        let whole = try Self.insertProvider(f, name: "Whole")
+        try Self.insertApproval(f, providerID: whole.id, port: 443)
+        #expect(try Self.count(f, whole.id) == 1, "permit: the integer port is accepted")
+    }
+
+    /// Review finding 11 (blind mutation 20) and Amendment 1, 3.5 ("`nil` on
+    /// either side counts as changed"). Three arms, each with its own
+    /// provider and a raw-SQL approval: a parseable endpoint edited to an
+    /// unparseable one, an unparseable stored endpoint edited to a parseable
+    /// one (the store does not validate URLs, so such a row is reachable by
+    /// raw insert or an older build), and an unparseable endpoint kept
+    /// unparseable through a rename. The premises prove each "unparseable"
+    /// URL has no binding. Production edit that makes this fail: compare
+    /// only when both bindings exist (`if let old, let new, old != new`;
+    /// all three arms keep the approval), or drop the explicit nil checks
+    /// (`oldBinding != newBinding` alone; the third arm keeps it). The
+    /// rename of a parseable provider is the paired permit.
+    @Test func editsWithAnUnparseableEndpointOnEitherSideVoidTheApproval() throws {
+        let f = try Self.fixture()
+        try Self.requireTable(f)
+        let unparseable = "https://custom.example/v1#frag"
+        try #require(AIProviderConversationBinding.make(kind: .openAICompatible, baseURL: unparseable) == nil, "premise: the fragment URL has no binding")
+        try #require(AIProviderConversationBinding.make(kind: .openAICompatible, baseURL: Self.customURL) != nil, "premise: the custom URL has a binding")
+
+        var toBad = try Self.insertProvider(f, name: "To bad")
+        try Self.insertApproval(f, providerID: toBad.id)
+        toBad.baseURL = unparseable
+        try f.store.update(toBad)
+        #expect(try Self.count(f, toBad.id) == 0, "parseable to unparseable voids the approval")
+
+        var fromBad = try Self.insertProvider(f, name: "From bad", baseURL: unparseable)
+        try Self.insertApproval(f, providerID: fromBad.id)
+        fromBad.baseURL = Self.customURL
+        try f.store.update(fromBad)
+        #expect(try Self.count(f, fromBad.id) == 0, "unparseable to parseable voids the approval")
+
+        var staysBad = try Self.insertProvider(f, name: "Stays bad", baseURL: unparseable)
+        try Self.insertApproval(f, providerID: staysBad.id)
+        staysBad.name = "Still bad"
+        try f.store.update(staysBad)
+        #expect(try Self.count(f, staysBad.id) == 0, "unparseable on both sides voids the approval")
+
+        var good = try Self.insertProvider(f, name: "Good")
+        try Self.insertApproval(f, providerID: good.id)
+        good.name = "Good renamed"
+        try f.store.update(good)
+        #expect(try Self.count(f, good.id) == 1, "permit: a rename with a parseable, unchanged binding keeps the approval")
+    }
+
     // MARK: - D11, D33, D34: delete, stale baselines, stale rows
 
     /// Row D11 (SP3). Production edit that makes this fail: remove both the

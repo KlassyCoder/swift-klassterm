@@ -290,6 +290,56 @@ struct APIChatStoreTests {
         #expect(foreignKeys.stdout.isEmpty)
     }
 
+    /// Review finding 8 (Codex 5; pre-existing). `apiChatPane.providerId` is
+    /// a TEXT foreign key to `aiProvider.id`, which provider records write
+    /// as a lowercase UUID string. `updateSelection` must store a non-nil
+    /// provider id in that same representation, so changing a chat's
+    /// provider in Conversation Settings satisfies the foreign key and reads
+    /// back. Provenance: the expected stored value is
+    /// `provider.id.uuidString.lowercased()` read with raw SQL (`typeof` and
+    /// value), independent of the record decoder; the provider row is
+    /// inserted through `GRDBAIProviderStore` and the raw read of its id is a
+    /// premise. Production edit that makes this fail: bind the bare `UUID`
+    /// (GRDB stores a 16-byte blob, which fails the foreign key) (current
+    /// code), or bind `uuidString` without lowercasing. Selecting no
+    /// provider afterwards is the paired positive.
+    @Test func selectionUpdateWithAProviderStoresItsLowercaseIDAndRoundTrips() async throws {
+        let fixture = try Self.databaseFixture()
+        let providerStore = GRDBAIProviderStore(queue: fixture.database.queue)
+        let chatStore = GRDBAPIChatStore(queue: fixture.database.queue)
+        let provider = AIProviderRecord(name: "Selected", kind: .openAICompatible, baseURL: AIProviderPreset.openAIBaseURL, defaultModel: "m")
+        try providerStore.insert(provider)
+        let storedProviderID = try fixture.database.queue.read {
+            try String.fetchOne($0, sql: "SELECT typeof(id) || '|' || id FROM aiProvider")
+        }
+        try #require(storedProviderID == "text|\(provider.id.uuidString.lowercased())", "premise: provider ids are stored as lowercase text")
+        let pair = try Self.insertChatPane(fixture)
+        try #require(try chatStore.loadPane(id: pair.pane.id)?.providerId == nil, "premise: the chat starts with no provider")
+
+        var thrown: (any Error)?
+        do {
+            try chatStore.updateSelection(paneID: pair.pane.id, providerID: provider.id, model: "model-after", systemPrompt: "prompt after")
+        } catch {
+            thrown = error
+        }
+        #expect(thrown == nil, "updateSelection with an existing provider threw: \(String(describing: thrown))")
+
+        let stored = try fixture.database.queue.read {
+            try String.fetchOne($0, sql: "SELECT typeof(providerId) || '|' || ifnull(providerId, 'NULL') || '|' || model FROM apiChatPane")
+        }
+        #expect(stored == "text|\(provider.id.uuidString.lowercased())|model-after", "the provider id is stored in the foreign key's representation")
+        let loaded = try #require(try chatStore.loadPane(id: pair.pane.id), "the chat pane still loads")
+        #expect(loaded.providerId == provider.id)
+        #expect(loaded.model == "model-after")
+        #expect(loaded.systemPrompt == "prompt after")
+        let foreignKeys = try await SQLite3CLI.run(fixture.dbURL.path, "PRAGMA foreign_key_check;")
+        #expect(foreignKeys.status == 0)
+        #expect(foreignKeys.stdout.isEmpty, "no foreign-key violations")
+
+        try chatStore.updateSelection(paneID: pair.pane.id, providerID: nil, model: "model-none", systemPrompt: nil)
+        #expect(try chatStore.loadPane(id: pair.pane.id)?.providerId == nil, "permit: clearing the provider still works")
+    }
+
     private struct DatabaseFixture {
         let dbURL: URL
         let database: KlassTermDatabase

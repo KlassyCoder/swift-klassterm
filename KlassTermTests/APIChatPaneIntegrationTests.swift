@@ -1821,6 +1821,57 @@ struct APIChatPaneIntegrationTests {
         #expect(!gated.contains("Button(\"Allow Once\")"))
     }
 
+    /// Review finding 4 (render half; plan step 4f; declared
+    /// characterisation: green before the fix, it pins what the fix must
+    /// keep). A SwiftUI `Text` has no `NSView`, so this is a scan, pinned to
+    /// what the block draws rather than to the property existing. Production
+    /// edit that makes this fail: drop the notice, draw something other than
+    /// `Text(notice)` under `if let notice = session.destinationApprovalNotice`.
+    @Test func approvalSaveNoticeIsDrawnUnderItsOwnCondition() throws {
+        let chat = LaunchWiringSourceScanTests.strippingComments(
+            try Self.productionSource("UI/APIChatPaneView.swift")
+        )
+        let block = try #require(
+            Self.bracedClosure(after: "if let notice = session.destinationApprovalNotice", in: chat),
+            "the pane renders the approval-save notice under its own condition"
+        )
+        #expect(block.contains("Text(notice)"), "the block draws the notice text")
+    }
+
+    /// Review finding 10 (Codex 26). A retry consent resends the failed
+    /// turn's text, not the composer draft, so its prompt must say so; the
+    /// send prompt keeps its wording (the paired positive). The scan reads
+    /// the string literals of the consent block (from `if let consent =
+    /// session.pendingDestinationConsent` to the notice): exactly one keeps
+    /// the plan's send wording, and at least one other names a resend of the
+    /// failed message ("resend", "retry", or "failed message"), does not say
+    /// "the new message", names the credential, and interpolates the
+    /// destination. Production edit that makes this fail: show the single
+    /// "Send the new message ..." prompt for both send and retry consents
+    /// (current code), or reword the send prompt.
+    @Test func retryConsentNamesTheFailedMessageResendAndTheSendConsentKeepsItsWording() throws {
+        let chat = LaunchWiringSourceScanTests.strippingComments(
+            try Self.productionSource("UI/APIChatPaneView.swift")
+        )
+        let block = try #require(
+            Self.region(from: "if let consent = session.pendingDestinationConsent", to: "if let notice = session.destinationApprovalNotice", in: chat),
+            "anti-vacuity: the pane renders the destination consent block before the notice"
+        )
+        let literals = Self.stringLiterals(in: block)
+        try #require(!literals.isEmpty, "anti-vacuity: the consent block has string literals")
+        let sendPrompt = "\"Send the new message and conversation history, along with the configured API credential, to \\(consent.origin.displayName)?\""
+        #expect(literals.filter { $0 == sendPrompt }.count == 1, "the send consent keeps its wording")
+
+        let retryPrompts = literals.filter { literal in
+            let lowered = literal.lowercased()
+            return (lowered.contains("resend") || lowered.contains("retry") || lowered.contains("failed message"))
+                && !lowered.contains("the new message")
+        }
+        #expect(!retryPrompts.isEmpty, "a retry consent prompt names the failed message being resent")
+        #expect(retryPrompts.contains { $0.contains("credential") && $0.contains("\\(consent.origin.displayName)") },
+            "the retry prompt names the credential and the destination")
+    }
+
     /// SP6 (scan; Amendment 1, 3.2). Production edit that makes this fail:
     /// remove the `window?.firstResponder === self` guard from the composer's
     /// `performKeyEquivalent` or its `keyDown` fallback, drop the
@@ -2181,6 +2232,35 @@ struct APIChatPaneIntegrationTests {
             index = source.index(after: index)
         }
         return nil
+    }
+
+    /// The double-quoted string literals in `source`, quotes included and
+    /// escapes (such as `\(`) left as written. Single-line literals only.
+    private static func stringLiterals(in source: String) -> [String] {
+        var literals: [String] = []
+        var current: String?
+        var escaped = false
+        for character in source {
+            if var literal = current {
+                literal.append(character)
+                if escaped {
+                    escaped = false
+                } else if character == "\\" {
+                    escaped = true
+                } else if character == "\"" {
+                    literals.append(literal)
+                    current = nil
+                    continue
+                } else if character == "\n" {
+                    current = nil
+                    continue
+                }
+                current = literal
+            } else if character == "\"" {
+                current = "\""
+            }
+        }
+        return literals
     }
 
     private static func occurrences(of needle: String, in source: String) -> Int {

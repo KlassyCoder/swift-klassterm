@@ -192,6 +192,74 @@ struct AIProviderConversationApprovalSettingsTests {
         #expect(f.settings.rows.first?.canRevokeConversationApproval == true)
     }
 
+    // MARK: - Review round 1 (findings 6 and 9)
+
+    /// Review finding 6 (Codex 14; Amendment 1, 3.4). A send-time approval
+    /// read (`hasConversationApproval`) that fails records the unknown state;
+    /// Settings must then show no approval line and no Revoke, as it does
+    /// after a failed reload. A later send-time read that succeeds ends the
+    /// unknown state, and Settings shows what that read found. Production
+    /// edit that makes this fail: record the failure in
+    /// `hasConversationApproval` without emptying `conversationApprovals`
+    /// (current code: the cached line and an enabled Revoke stay beside
+    /// "state is unknown"), or never clear `conversationApprovalLoadFailure`
+    /// on a later successful read (current code). The good first load is the
+    /// premise and paired positive.
+    @Test func sendTimeReadFailureHidesApprovalLinesAndALaterGoodReadEndsTheUnknownState() throws {
+        let f = Self.fixture(seeded: true)
+        try #require(f.settings.rows.first?.conversationApprovalText == Self.customLine, "premise: a good load shows the approval line")
+        try #require(f.settings.rows.first?.canRevokeConversationApproval == true, "premise: Revoke is enabled")
+
+        f.store.loadError = SettingsTestError.load
+        try #require(!f.registry.hasConversationApproval(providerID: f.provider.id, kind: .openAICompatible, origin: Self.customOrigin),
+                     "premise: the failed send-time read fails closed")
+
+        #expect(f.settings.statusMessages.contains(Self.unknownState), "the failed read reports the unknown state")
+        #expect(f.registry.conversationApprovals.isEmpty, "the cached approvals are not kept beside the unknown state")
+        #expect(f.settings.rows.first?.conversationApprovalText == nil, "no approval line while the state is unknown")
+        #expect(f.settings.rows.first?.canRevokeConversationApproval == false, "no Revoke while the state is unknown")
+
+        f.store.loadError = nil
+        try #require(f.registry.hasConversationApproval(providerID: f.provider.id, kind: .openAICompatible, origin: Self.customOrigin),
+                     "premise: the later send-time read finds the stored approval")
+
+        #expect(f.registry.conversationApprovalLoadFailure == nil, "a successful read ends the unknown state")
+        #expect(!f.settings.statusMessages.contains(Self.unknownState))
+        #expect(f.settings.rows.first?.conversationApprovalText == Self.customLine, "Settings shows the approval the read found, not a definite absence")
+    }
+
+    /// Review finding 9 (Codex 16). An approval row whose origin or kind no
+    /// longer matches the provider's live binding is never honoured by a send
+    /// (D34, D46), so Settings must not call it "Conversations allowed
+    /// without asking". Neither the plan nor Amendment 1 specifies text for
+    /// such a row; this test expects no approval line at all (and so no
+    /// Revoke). Production edit that makes this fail: render every approval
+    /// the registry loaded, filtered by provider id alone (current code). The
+    /// matching row at the end is the paired positive.
+    @Test func staleOriginOrWrongKindApprovalIsNotShownAsAllowed() throws {
+        let f = Self.fixture()
+        let otherOrigin = APIChatOrigin(scheme: "https", host: "other.example", effectivePort: 443)
+
+        f.store.approvals = [Self.approval(f.provider.id, origin: otherOrigin)]
+        f.registry.reloadConversationApprovals()
+        try #require(f.registry.conversationApprovalLoadFailure == nil, "premise: the reload succeeded")
+        let staleRow = try #require(f.settings.rows.first, "premise: the provider is listed")
+        #expect(!(staleRow.conversationApprovalText ?? "").contains("Conversations allowed without asking"), "a stale-origin row is not shown as allowed")
+        #expect(staleRow.conversationApprovalText == nil, "no approval line for a stale-origin row")
+
+        f.store.approvals = [AIProviderConversationApproval(providerId: f.provider.id, kind: .anthropic, origin: Self.customOrigin, approvedAt: Date(timeIntervalSince1970: 1_800_000_000))]
+        f.registry.reloadConversationApprovals()
+        try #require(f.registry.conversationApprovalLoadFailure == nil, "premise: the reload succeeded")
+        let wrongKindRow = try #require(f.settings.rows.first, "premise: the provider is listed")
+        #expect(!(wrongKindRow.conversationApprovalText ?? "").contains("Conversations allowed without asking"), "a wrong-kind row is not shown as allowed")
+        #expect(wrongKindRow.conversationApprovalText == nil, "no approval line for a wrong-kind row")
+
+        f.store.approvals = [Self.approval(f.provider.id, origin: Self.customOrigin)]
+        f.registry.reloadConversationApprovals()
+        #expect(f.settings.rows.first?.conversationApprovalText == Self.customLine, "permit: the live binding's approval is shown")
+        #expect(f.settings.rows.first?.canRevokeConversationApproval == true)
+    }
+
     // MARK: - D52: partial save (GRDB)
 
     /// Row D52. The origin change commits with the row and the credential

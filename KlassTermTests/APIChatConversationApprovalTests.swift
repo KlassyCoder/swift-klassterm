@@ -421,10 +421,15 @@ struct APIChatConversationApprovalTests {
         #expect(await f.transport.callCount() == 0)
     }
 
-    /// Row D16 (GRDB). Production edit that makes this fail: remove the
-    /// void-on-binding-change from `GRDBAIProviderStore.update` (the refusal
-    /// still comes from the live destination guard, but the approval
-    /// survives), or drop the live destination guard.
+    /// Row D16 (GRDB). What it discriminates (corrected in review finding
+    /// 13, Codex 27): the origin edit voids the approval, and the edited
+    /// provider's send is refused with no turn and no request. Production
+    /// edit that makes this fail: remove the void-on-binding-change from
+    /// `GRDBAIProviderStore.update` (the refusal still comes from the live
+    /// destination guard, but the approval survives). It cannot detect
+    /// removal of the live destination guard alone: the registry edit also
+    /// removes the approval, so the post-prepare approval recheck refuses
+    /// the send anyway.
     @Test func originEditDuringStandingApprovalPrepareRefusesAndVoidsTheApproval() async throws {
         let f = try Self.grdbFixture(gated: true)
         try Self.requireTable(f)
@@ -619,7 +624,10 @@ struct APIChatConversationApprovalTests {
     /// Row D40 (prepare refusal: the encoded request exceeds the wire
     /// limit; send and retry). Production edit that makes this fail: write
     /// the approval when preparation fails, or set the notice. The gate
-    /// proves each refusal came after preparation began.
+    /// proves each refusal came after preparation began: the send arm waits
+    /// for entry, and (review finding 13, Codex 35) the retry arm requires a
+    /// second gate entry, so a confirmed retry refused before encoding (for
+    /// example by a guard ahead of `client.prepare`) fails the retry arm.
     @Test func alwaysThenPrepareRefusalSavesNoApproval() async throws {
         let f = Self.fixture(failedTurn: true, overflowHistory: true, gated: true)
         let failedID = try #require(f.session.turns.last?.id, "premise: the fixture has a failed turn")
@@ -643,12 +651,14 @@ struct APIChatConversationApprovalTests {
         #expect(f.providerStore.saveAttempts.isEmpty)
         #expect(f.session.destinationApprovalNotice == nil)
         #expect(f.session.composer.text == "hello")
+        let entriesAfterSend = await f.gate.entryCount()
 
         guard case .consentRequired(let retryConsent) = await f.session.retryFromComposer(turnID: failedID) else {
             Issue.record("premise: the custom retry asks for consent")
             return
         }
         #expect(await f.session.confirmComposerConsent(id: retryConsent.id, rememberForProvider: true) == .refused)
+        #expect(await f.gate.entryCount() == entriesAfterSend + 1, "the confirmed retry reached preparation before it was refused")
         #expect(f.providerStore.saveAttempts.isEmpty)
         #expect(f.session.destinationApprovalNotice == nil)
         #expect(Self.creates(f.chatStore) == 0)
@@ -931,8 +941,16 @@ struct APIChatConversationApprovalTests {
     /// 64-provider cap on GRDB. Prints `API_CHAT_APPROVAL_READ_COST` with the
     /// median and max of 50 `hasConversationApproval` calls; the coordinator
     /// records it against the 2 ms median budget. The timing is reported,
-    /// not asserted. Production edit that makes this fail: stop reading the
-    /// store, or misread a row at the cap.
+    /// not asserted. What it discriminates (corrected in review finding 13,
+    /// Codex 29): a misread at the cap (a row the store holds that
+    /// `hasConversationApproval` does not find, or a read that throws). It
+    /// cannot tell a store read from a cached map: the registry has loaded
+    /// all 64 approvals before timing and the store does not change, so a
+    /// map lookup gives the same 50 answers. Store freshness is
+    /// `sendDecisionsReadTheStoreEveryTimeAndFailClosed` and
+    /// `independentWriterRevokeDuringPrepareRefusesAtThePostPrepareCheck`.
+    /// Production edit that makes this fail: compare a field wrongly so the
+    /// row at the cap is not found.
     @Test func approvalReadCostAtTheProviderCap() throws {
         let f = try Self.grdbFixture()
         try Self.requireTable(f)
@@ -993,9 +1011,121 @@ struct APIChatConversationApprovalTests {
         #expect(await parts.transport.callCount() == 1)
     }
 
+    // MARK: - Review round 1 (findings 4 and 13)
+
+    /// Review finding 4 (Codex 40). A refused attempt must not erase the
+    /// "Sent. ..." notice: nothing new was sent and the approval is still
+    /// unsaved. The request is held at the transport, so the session is
+    /// `.sending` and a new send or a retry of the pending turn is refused.
+    /// Production edit that makes this fail: clear
+    /// `destinationApprovalNotice` at the top of `requestSend` or
+    /// `requestRetry`, before their eligibility guards (current code). The
+    /// Allow Once send that starts at the end is the paired positive: a send
+    /// that starts clears the notice.
+    @Test func refusedAttemptsKeepTheApprovalNoticeAndAStartedSendClearsIt() async throws {
+        let f = Self.fixture(holdResponses: true)
+        f.providerStore.saveError = ApprovalTestError.write
+        f.session.composer.text = "hello"
+        guard case .consentRequired(let consent)? = await f.session.submitComposer() else {
+            Issue.record("premise: the custom send asks for consent")
+            return
+        }
+        #expect(await f.session.confirmComposerConsent(id: consent.id, rememberForProvider: true) == .started)
+        try #require(f.session.destinationApprovalNotice == Self.notice, "premise: the approval write failed after the send started")
+        try #require(await Self.eventually { await f.transport.callCount() == 1 }, "premise: the request is held at the transport")
+        try #require(Self.isSending(f.session), "premise: the session is sending")
+        let pendingID = try #require(f.session.turns.last?.id, "premise: the started send appended a turn")
+
+        #expect(await f.session.requestSend(text: "while sending") == .refused, "premise: a send during a request is refused")
+        #expect(f.session.destinationApprovalNotice == Self.notice, "a refused send keeps the notice")
+        #expect(await f.session.requestRetry(turnID: pendingID) == .refused, "premise: a pending turn cannot be retried")
+        #expect(f.session.destinationApprovalNotice == Self.notice, "a refused retry keeps the notice")
+
+        await f.transport.releaseResponses()
+        try #require(await Self.eventually { Self.isReady(f.session) }, "premise: the held reply completed")
+        guard case .consentRequired(let next) = await f.session.requestSend(text: "next") else {
+            Issue.record("premise: with no saved approval the next send asks for consent")
+            return
+        }
+        #expect(await f.session.confirmDestinationConsent(id: next.id) == .started)
+        #expect(f.session.destinationApprovalNotice == nil, "permit: a send that starts clears the notice")
+    }
+
+    /// Review finding 4 (provider-change half; R9). The notice says Always
+    /// Allow was not saved "for this provider"; once the conversation points
+    /// at another provider it describes nothing current. Production edit that
+    /// makes this fail: leave `destinationApprovalNotice` alone when a
+    /// selection change saves a different provider (current code). The
+    /// refused update (empty model) is the paired negative: a change that
+    /// does not save keeps the notice.
+    @Test func changingTheProviderSelectionClearsTheApprovalNotice() async throws {
+        let f = Self.fixture()
+        let other = AIProviderRecord(name: "Other", kind: .openAICompatible, baseURL: Self.otherURL, defaultModel: "model")
+        f.providerStore.rows.append(other)
+        f.registry.load()
+        try #require(f.registry.providers.contains { $0.id == other.id }, "premise: the second provider is listed")
+        f.providerStore.saveError = ApprovalTestError.write
+        f.session.composer.text = "hello"
+        guard case .consentRequired(let consent)? = await f.session.submitComposer() else {
+            Issue.record("premise: the custom send asks for consent")
+            return
+        }
+        #expect(await f.session.confirmComposerConsent(id: consent.id, rememberForProvider: true) == .started)
+        try #require(f.session.destinationApprovalNotice == Self.notice, "premise: the approval write failed after the send started")
+        try #require(await Self.eventually { Self.isReady(f.session) }, "premise: the reply completed, so selection changes are allowed")
+
+        #expect(f.session.requestSelectionUpdate(APIChatSelectionUpdate(providerID: other.id, model: " ", systemPrompt: nil)) == .refused,
+            "premise: a blank model is refused")
+        #expect(f.session.destinationApprovalNotice == Self.notice, "a refused selection change keeps the notice")
+
+        #expect(f.session.requestSelectionUpdate(APIChatSelectionUpdate(providerID: other.id, model: "model", systemPrompt: nil)) == .saved,
+            "premise: the provider change saved")
+        try #require(f.session.record.providerId == other.id, "premise: the conversation now points at the other provider")
+        #expect(f.session.destinationApprovalNotice == nil, "the notice about the previous provider is gone")
+    }
+
+    /// Review finding 13 (Codex 36; SP1 per provider). Providers A and B
+    /// share kind and origin; only A holds an approval. Production edit that
+    /// makes this fail: drop `$0.providerId == providerID` from
+    /// `hasConversationApproval` (kind and origin still match, so A's row
+    /// authorizes B). A's own send starting directly is the paired permit.
+    @Test func approvalForOneProviderDoesNotAuthorizeAnotherAtTheSameKindAndOrigin() async throws {
+        let a = AIProviderRecord(name: "A", kind: .openAICompatible, baseURL: Self.customURL, defaultModel: "model")
+        let b = AIProviderRecord(name: "B", kind: .openAICompatible, baseURL: Self.customURL, defaultModel: "model")
+        let store = ApprovalProviderStore(rows: [a, b])
+        store.approvals = [Self.approval(a.id, .openAICompatible, Self.customOrigin)]
+        let secure = RecordingSecureValueStore(items: [
+            AIProviderRegistry.account(for: a.id): "key",
+            AIProviderRegistry.account(for: b.id): "key",
+        ])
+        let registry = AIProviderRegistry(store: store, secureStore: secure)
+        registry.load()
+        try #require(registry.providers.map(\.id) == [a.id, b.id], "premise: both providers load")
+        let sessionA = Self.sessionParts(registry: registry, provider: a, turns: { _ in [] }, gated: false, holdResponses: false)
+        let sessionB = Self.sessionParts(registry: registry, provider: b, turns: { _ in [] }, gated: false, holdResponses: false)
+
+        #expect(!registry.hasConversationApproval(providerID: b.id, kind: .openAICompatible, origin: Self.customOrigin))
+        #expect(Self.isConsentRequest(await sessionB.session.requestSend(text: "to b")), "B asks for consent despite A's approval")
+        #expect(Self.creates(sessionB.chatStore) == 0)
+        #expect(await sessionB.transport.callCount() == 0)
+
+        #expect(await sessionA.session.requestSend(text: "to a") == .started, "permit: A's own approval counts")
+        #expect(sessionA.session.pendingDestinationConsent == nil)
+    }
+
     // MARK: - Fixtures
 
     private enum ApprovalTestError: Error { case write, load }
+
+    private static func isSending(_ session: APIChatSession) -> Bool {
+        if case .sending = session.state { return true }
+        return false
+    }
+
+    private static func isReady(_ session: APIChatSession) -> Bool {
+        if case .ready = session.state { return true }
+        return false
+    }
 
     private struct ApprovalFields: Equatable, CustomStringConvertible {
         let providerId: UUID
@@ -1352,6 +1482,7 @@ private final class ApprovalProviderStore: AIProviderStore {
 /// for ungated fixtures).
 private actor ApprovalPreparationGate {
     private var entered = false
+    private var entries = 0
     private var released: Bool
     private var releaseWaiters: [CheckedContinuation<Void, Never>] = []
 
@@ -1359,11 +1490,14 @@ private actor ApprovalPreparationGate {
 
     func pause() async {
         entered = true
+        entries += 1
         guard !released else { return }
         await withCheckedContinuation { releaseWaiters.append($0) }
     }
 
     func hasEntered() -> Bool { entered }
+    /// How many preparations have reached the gate.
+    func entryCount() -> Int { entries }
 
     func release() {
         released = true

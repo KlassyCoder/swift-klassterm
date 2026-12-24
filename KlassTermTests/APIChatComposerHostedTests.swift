@@ -195,7 +195,12 @@ struct APIChatComposerHostedTests {
     /// Row A17. Production edit that makes this fail: ignore `isARepeat`
     /// (a held chord submits repeatedly), or pass a repeat through to
     /// `super` (it inserts newlines) instead of consuming it, in either
-    /// override.
+    /// override. Review finding 13 (Codex 31): `dispatch` falls back to
+    /// `keyDown` when the key equivalent returns `false`, and that fallback
+    /// also consumes a repeat, so the direct `performKeyEquivalent` result is
+    /// asserted too. Returning `false` (or calling `super`) for `.consume` in
+    /// `performKeyEquivalent` fails that assertion even though the fallback
+    /// keeps the submit count and text unchanged.
     @Test func heldCommandReturnSubmitsOnceAndConsumesRepeats() async throws {
         let s = try await Self.standalone()
         defer { s.close() }
@@ -205,6 +210,8 @@ struct APIChatComposerHostedTests {
         Self.dispatch(first, to: s.textView)
         #expect(s.box.firstSubmits == 1, "the first chord submits")
 
+        #expect(s.textView.performKeyEquivalent(with: repeated), "the key equivalent itself consumes a held repeat, without the keyDown fallback")
+        #expect(s.box.firstSubmits == 1, "the consumed repeat did not submit")
         Self.dispatch(repeated, to: s.textView)
         Self.dispatch(repeated, to: s.textView)
         s.textView.keyDown(with: repeated)
@@ -330,9 +337,14 @@ struct APIChatComposerHostedTests {
     /// inside the span), so it is the full cost a user waits for: AppKit text
     /// storage and layout, `textDidChange`, the binding write, and the
     /// deferred `reportHeight`. `API_CHAT_COMPOSER_BASELINE` times the same
-    /// edits, with the same yield, on a plain `NSTextView` in a scroll view
-    /// of the same width and height: AppKit's cost alone. The difference is
-    /// the composer's own overhead.
+    /// edits, with the same yield, on a plain `NSTextView` configured like
+    /// the composer (review finding 1, Codex 30: same font, container inset,
+    /// `allowsUndo`, rich text and substitutions off) in a scroll view with
+    /// the composer scroll view's own frame size (the harness frames it at
+    /// 200 pt, not at the reported height): AppKit's cost alone. The
+    /// difference is the standalone composer's overhead. It excludes the
+    /// pane (session write, body re-evaluation, `updateNSView`); that is
+    /// `API_CHAT_COMPOSER_PANE_COST` in `paneLevelEditCostOnACappedPaste`.
     @Test func pasteAtTheMessageCapClampsToEightLinesWithAnInnerScroller() async throws {
         let s = try await Self.standalone()
         defer { s.close() }
@@ -358,17 +370,280 @@ struct APIChatComposerHostedTests {
         // Control: a plain NSTextView (no delegate, same font, same paste,
         // same edits, same window and timed span), so the cost can be read
         // against what AppKit itself charges for the same edits.
-        let control = try Self.plainControl(font: try #require(s.textView.font, "premise: the composer has a font"),
-            width: 360, height: s.box.height)
+        let control = try Self.plainControl(like: s.textView, size: scroll.frame.size)
         defer { control.window.close() }
         control.textView.insertText(paste, replacementRange: NSRange(location: 0, length: 0))
         try await Self.settle(window: control.window)
         try #require(control.textView.string.utf8.count == 262_144, "premise: the control received the whole paste")
         try #require(control.textView.delegate == nil, "premise: the control has no delegate")
+        try #require(control.textView.allowsUndo == s.textView.allowsUndo, "premise: the control records undo like the composer")
+        try #require(control.textView.textContainerInset == s.textView.textContainerInset, "premise: the control has the composer's inset")
+        let controlScroll = try #require(control.textView.enclosingScrollView, "premise: the control sits in a scroll view")
+        try #require(abs(controlScroll.frame.height - scroll.frame.height) <= 0.5 && abs(controlScroll.frame.width - scroll.frame.width) <= 0.5,
+            "premise: the control's scroll view has the composer scroll view's frame size")
         let controlTiming = try await Self.timeEdits(on: control.textView)
         print("API_CHAT_COMPOSER_BASELINE bytes=262144 edits=50 medianMs=\(controlTiming.median) maxMs=\(controlTiming.maximum)")
         #expect(s.box.textWrites - writesBefore == 50, "each edit went through textDidChange")
         #expect(s.box.text.utf8.count == 262_144)
+    }
+
+    /// Review finding 2 (single-paragraph arm; UNMEASURED cost). TextKit 2
+    /// lays text out in paragraph fragments, so the eight-line `limit` in
+    /// `measuredContentHeight(limit:)` can only stop between paragraphs; a
+    /// 262,144-byte draft with no line break is one fragment. Prints
+    /// `API_CHAT_COMPOSER_PARAGRAPH_COST` (median and max of 50
+    /// single-character edits, timed exactly like `API_CHAT_COMPOSER_COST`)
+    /// for the coordinator to read against the 8 ms median budget; the
+    /// timing is reported, not asserted. The premises pin that the arm runs
+    /// on TextKit 2 before the paste, after the height reports, and after the
+    /// timed edits. Production edit that makes this fail: touch the
+    /// composer's `layoutManager` (which switches an `NSTextView` to TextKit
+    /// 1 for good, so the premise goes red), drop the eight-line clamp (the
+    /// height assertion), or stop writing the binding from `textDidChange`.
+    @Test func singleParagraphPasteAtTheMessageCapClampsAndReportsItsCost() async throws {
+        let s = try await Self.standalone()
+        defer { s.close() }
+        try #require(s.textView.textLayoutManager != nil, "premise: the composer runs on TextKit 2, whose fragment granularity this arm measures")
+        let paste = String(repeating: "abcdefg ", count: 32_768)
+        try #require(paste.utf8.count == 262_144, "premise: 32,768 * 8 = 262,144 bytes")
+        try #require(!paste.contains("\n") && !paste.contains("\r"), "premise: the paste is a single paragraph")
+
+        s.textView.insertText(paste, replacementRange: NSRange(location: 0, length: 0))
+        try await s.host.settle()
+        try #require(s.textView.string.utf8.count == 262_144, "premise: AppKit inserted the whole paste")
+        try #require(s.textView.textLayoutManager != nil, "premise: still TextKit 2 after the paste and its height reports")
+        let bounds = try Self.expectedBounds(s.textView)
+
+        #expect(s.box.text.utf8.count == 262_144, "the binding carries the whole paste")
+        #expect(Self.approximately(s.box.height, bounds.max), "a one-paragraph paste clamps at eight lines")
+
+        let writesBefore = s.box.textWrites
+        let timing = try await Self.timeEdits(on: s.textView)
+        print("API_CHAT_COMPOSER_PARAGRAPH_COST bytes=262144 edits=50 medianMs=\(timing.median) maxMs=\(timing.maximum)")
+        try #require(s.textView.textLayoutManager != nil, "premise: the timed edits ran on TextKit 2")
+        #expect(s.box.textWrites - writesBefore == 50, "each edit went through textDidChange")
+        #expect(s.box.text.utf8.count == 262_144)
+    }
+
+    /// Review finding 1 (pane-level arm; UNMEASURED cost). Hosts the real
+    /// `APIChatPaneView` (official provider, so nothing is sent) beside a
+    /// probe view whose body reads `session.composer`. Each of 50
+    /// single-character edits on a 262,144-byte paste is timed from
+    /// `insertText` until the hosting view has re-evaluated the views that
+    /// read the draft and laid out again: `textDidChange` and the session
+    /// write, the pane's body (trimming and the byte-limit check for Send),
+    /// the composer's `updateNSView` string compare, and the deferred height
+    /// report all fall inside the span. The probe's body count is how the
+    /// span knows the SwiftUI update ran (an inference: the probe and the
+    /// pane read the same observed property, so they update in one pass).
+    /// Rounds of yield plus layout are tried first; only if those do not run
+    /// the update does the span nap 1 ms at a time (`sleptSamples` counts
+    /// those). Prints `API_CHAT_COMPOSER_PANE_COST`; the timing is reported,
+    /// not asserted. Production edit that makes this fail: stop writing the
+    /// session draft from `textDidChange` (the probe never updates, so the
+    /// premise goes red, and the draft no longer follows the view), or bind
+    /// the composer to anything but `$session.composer.text`.
+    @Test func paneLevelEditCostOnACappedPaste() async throws {
+        let f = Self.paneFixture(baseURL: AIProviderPreset.openAIBaseURL)
+        let probe = BodyProbe()
+        let host = Host(PaneTimingHarness(session: f.session, providers: f.providers, probe: probe), width: 520, height: 600)
+        defer { host.window.close() }
+        try await host.settle()
+        let textView = try Self.composer(in: host)
+        let line = String(repeating: "a", count: 79) + "\n"           // 80 bytes
+        let paste = String(repeating: line, count: 3_276) + String(repeating: "a", count: 64)
+        try #require(paste.utf8.count == 262_144, "premise: 3,276 * 80 + 64 = 262,144 bytes")
+
+        textView.insertText(paste, replacementRange: NSRange(location: 0, length: 0))
+        try await host.settle()
+        try #require(f.session.composer.text.utf8.count == 262_144, "premise: the paste reached the session draft")
+        try #require(probe.evaluations > 0, "premise: the probe view is rendered")
+
+        let clock = ContinuousClock()
+        var samples: [Double] = []
+        var synced = 0
+        var slept = 0
+        for index in 0..<50 {
+            let evaluationsBefore = probe.evaluations
+            let length = (textView.string as NSString).length
+            let start = clock.now
+            textView.insertText(index.isMultiple(of: 2) ? "y" : "z", replacementRange: NSRange(location: length - 1, length: 1))
+            var rounds = 0
+            while probe.evaluations == evaluationsBefore && rounds < 20 {
+                await Task.yield()
+                host.view.needsLayout = true
+                host.view.layoutSubtreeIfNeeded()
+                rounds += 1
+            }
+            var naps = 0
+            while probe.evaluations == evaluationsBefore && naps < 50 {
+                try await Task.sleep(for: .milliseconds(1))
+                host.view.needsLayout = true
+                host.view.layoutSubtreeIfNeeded()
+                naps += 1
+            }
+            await Task.yield()
+            host.view.layoutSubtreeIfNeeded()
+            samples.append(Self.milliseconds(clock.now - start))
+            if probe.evaluations != evaluationsBefore { synced += 1 }
+            if naps > 0 { slept += 1 }
+        }
+        samples.sort()
+        try #require(samples.count == 50, "premise: fifty timed edits")
+        let lowerMiddle = try #require(samples.dropFirst(24).first)
+        let upperMiddle = try #require(samples.dropFirst(25).first)
+        let maximum = try #require(samples.last)
+        print("API_CHAT_COMPOSER_PANE_COST bytes=262144 edits=50 medianMs=\((lowerMiddle + upperMiddle) / 2) maxMs=\(maximum) sleptSamples=\(slept)")
+        try #require(synced == 50, "premise: every timed span included a SwiftUI update of the views that read the draft")
+        #expect(f.session.composer.text.utf8.count == 262_144)
+        #expect(textView.string == f.session.composer.text, "the session draft followed every edit")
+    }
+
+    /// Review finding 3 (opus 4). `updateNSView` writes `textView.string`
+    /// for a programmatic clear while `allowsUndo` is on; `NSTextView` does
+    /// not register that write, so typing records made before it still name
+    /// ranges in the cleared draft. Any undo action left on the stack after
+    /// the clear can only replay one of those stale records, so the
+    /// discriminating observation is an empty undo stack right after the
+    /// clear; the "abc" arm then proves undo still works for what is typed
+    /// afterwards and never reaches the cleared draft. If stale actions
+    /// remain, the test stops on the recorded failure instead of undoing,
+    /// because replaying a stale range over an empty string raises an
+    /// Objective-C range exception that would end the whole test host.
+    /// Production edit that makes this fail: write `textView.string = text`
+    /// in `updateNSView` without removing the text view's undo actions
+    /// (current code), or turn `allowsUndo` off (the "abc" permit cannot
+    /// undo).
+    @Test func undoAfterAProgrammaticClearNeverReachesTheClearedDraft() async throws {
+        let s = try await Self.standalone()
+        defer { s.close() }
+        try #require(s.textView.allowsUndo, "premise: the composer allows undo")
+        let undoManager = try #require(s.textView.undoManager, "premise: the hosted composer has an undo manager")
+        s.textView.insertText("hello world", replacementRange: NSRange(location: NSNotFound, length: 0))
+        try await s.host.settle()
+        try #require(s.textView.string == "hello world", "premise: AppKit inserted the typed text")
+        try #require(s.box.text == "hello world", "premise: typing reached the draft")
+        try #require(undoManager.canUndo, "premise: typing registered an undo action")
+
+        s.box.text = ""
+        try await s.host.settle()
+        try #require(s.textView.string.isEmpty, "premise: the programmatic clear reached the view")
+
+        let staleActionsRemain = undoManager.canUndo
+        #expect(!staleActionsRemain, "the programmatic clear left undo actions that point into the cleared draft")
+        if staleActionsRemain { return }
+
+        s.textView.insertText("abc", replacementRange: NSRange(location: NSNotFound, length: 0))
+        try await s.host.settle()
+        try #require(s.textView.string == "abc", "premise: AppKit inserted the text typed after the clear")
+        #expect(undoManager.canUndo, "permit: typing after the clear is undoable")
+
+        var seen: [String] = []
+        var rounds = 0
+        while undoManager.canUndo && rounds < 20 {
+            undoManager.undo()
+            seen.append(s.textView.string)
+            rounds += 1
+        }
+        try await s.host.settle()
+
+        #expect(rounds > 0 && rounds < 20, "undo ran and reached the end of the stack")
+        #expect(s.textView.string.isEmpty, "undoing to the end returns to the cleared, empty draft")
+        #expect(!seen.contains { $0.contains("hello") || $0.contains("world") }, "undo never resurrects the cleared draft")
+        #expect(seen.allSatisfy { "abc".hasPrefix($0) }, "every undo step is a prefix of what was typed after the clear")
+        #expect(s.box.text == s.textView.string, "the undo reached the draft")
+    }
+
+    // MARK: - Finding 7: an unsaved reply after a completion-write failure
+
+    /// Review finding 7 (scroll half; Codex 20). A completion-write failure
+    /// moves the session to `.unsavedResponse` without changing the last
+    /// turn, so `APIChatTranscriptRevision.make(turns:)` does not change and
+    /// the transcript stays where the user left it, above the reply. The
+    /// observation is the transcript's own scroll position, so the fix may
+    /// change the revision or anything else that scrolls. Production edit
+    /// that makes this fail: derive the scroll trigger from `session.turns`
+    /// alone (current code). The premises prove the transcript can be
+    /// scrolled away from the bottom and stays there before the reply.
+    @Test func unsavedReplyAfterACompletionWriteFailureScrollsTheTranscriptToIt() async throws {
+        let filler = (1...30).map { "earlier line \($0)" }.joined(separator: "\n")
+        let f = Self.heldPaneFixture { paneID in
+            (0..<6).map { ordinal in
+                APIChatTurnRecord(
+                    paneId: paneID,
+                    ordinal: ordinal,
+                    userText: "question \(ordinal)",
+                    assistantText: filler,
+                    assistantBytes: filler.utf8.count,
+                    state: .complete,
+                    providerNameAtSend: "Official OpenAI",
+                    modelAtSend: "model"
+                )
+            }
+        }
+        let host = Host(APIChatPaneView(session: f.session, providers: f.providers), width: 520, height: 600)
+        defer { host.window.close() }
+        try await host.settle()
+        let transcript = try Self.transcriptScroll(in: host)
+
+        try #require(await f.session.requestSend(text: "question 6") == .started, "premise: the official send starts")
+        try #require(await Self.waitForCalls(f.transport, count: 1, host: host), "premise: the request is held at the transport")
+        try await host.settle()
+        let document = try #require(transcript.documentView, "premise: the transcript scroll view has a document view")
+        try #require(document.frame.height > 2 * transcript.contentView.bounds.height, "premise: the transcript is more than two screens tall")
+        Self.scrollToTop(transcript)
+        try await host.settle()
+        try #require(!Self.isAtBottom(transcript), "premise: the transcript stays scrolled away from its bottom")
+
+        f.store.completeError = HostedFixtureError.storeWrite
+        let reply = (1...40).map { "reply line \($0)" }.joined(separator: "\n")
+        await f.transport.resumeNext(with: Self.okResponse(reply))
+        let unsaved = await host.waitUntil {
+            if case .unsavedResponse(_, _, .persistenceFailure) = f.session.state { return true }
+            return false
+        }
+        try #require(unsaved, "premise: the completion write failed and the reply is held unsaved")
+        try await host.settle()
+        try await host.settle()
+
+        #expect(Self.isAtBottom(transcript), "the transcript scrolled to the unsaved reply")
+    }
+
+    /// Review finding 7 (status half; Codex 20). While the reply is shown
+    /// unsaved, the last turn's state is still `.pending`, and the
+    /// transcript draws "Sending…" for it under a reply that already
+    /// arrived. The observation is the pane's accessibility text, so the fix
+    /// may change the turn or the view. The premises prove the probe sees
+    /// "Sending…" while the request is held and sees the updated pane (the
+    /// unsaved block) afterwards; the reply is short so every row stays
+    /// visible either way. Production edit that makes this fail: draw
+    /// "Sending…" for every `.pending` turn regardless of the session state
+    /// (current code).
+    @Test func unsavedReplyAfterACompletionWriteFailureNoLongerShowsSending() async throws {
+        let f = Self.heldPaneFixture()
+        let host = Host(APIChatPaneView(session: f.session, providers: f.providers), width: 520, height: 600)
+        defer { host.window.close() }
+        try await host.settle()
+
+        try #require(await f.session.requestSend(text: "question") == .started, "premise: the official send starts")
+        try #require(await Self.waitForCalls(f.transport, count: 1, host: host), "premise: the request is held at the transport")
+        try await host.settle()
+        try #require(Self.accessibleStrings(in: host.view).contains { $0.contains(Self.sendingLabel) },
+            "premise: the accessibility probe sees Sending… while the request is held")
+
+        f.store.completeError = HostedFixtureError.storeWrite
+        await f.transport.resumeNext(with: Self.okResponse("short reply"))
+        let unsaved = await host.waitUntil {
+            if case .unsavedResponse(_, _, .persistenceFailure) = f.session.state { return true }
+            return false
+        }
+        try #require(unsaved, "premise: the completion write failed and the reply is held unsaved")
+        try await host.settle()
+        try await host.settle()
+        let strings = Self.accessibleStrings(in: host.view)
+        try #require(strings.contains { $0.contains("Assistant response (not saved)") }, "premise: the probe sees the updated pane")
+
+        #expect(!strings.contains { $0.contains(Self.sendingLabel) }, "no Sending… label while the reply is shown unsaved")
     }
 
     /// Row C10. Production edit that makes this fail: measure only in
@@ -562,6 +837,57 @@ struct APIChatComposerHostedTests {
         #expect(!composerRect.intersects(transcriptRect.insetBy(dx: 0, dy: 1)), "the composer and transcript do not overlap")
         let document = try #require(transcript.documentView, "premise: the transcript scroll view has a document view")
         #expect(document.frame.height > 2 * hostBounds.height, "the unsaved reply is laid out inside the transcript scroll content")
+    }
+
+    /// Review finding 12 (Codex 22, 33; plan row C8 asks for the buttons).
+    /// The pane at the same 460 x 360 minimum as C8, with an eight-line
+    /// composer and the custom-destination consent block (three buttons,
+    /// wrapped prompt) visible together. Every action button must have a
+    /// positive, finite frame inside the pane. The roomy 520 x 900 host is
+    /// the harness premise and paired positive: there the probe finds all
+    /// five buttons, so a missing button at minimum size is the layout's
+    /// doing. Buttons are found as `NSButton` titles or, failing that, as
+    /// accessibility buttons by label. Production edit that makes this fail:
+    /// stack the consent block and action row outside anything that can
+    /// shrink while the composer has a fixed eight-line height (current
+    /// layout, by Codex's arithmetic), give the composer `fixedSize`, or move
+    /// the consent buttons out of the pane.
+    @Test func minimumPaneWithATallComposerAndTheConsentBlockKeepsEveryActionButtonInside() async throws {
+        let tall = (1...10).map { "line \($0)" }.joined(separator: "\n")
+
+        let roomy = Self.paneFixture(baseURL: Self.customBaseURL)
+        roomy.session.composer.text = tall
+        try #require(Self.isConsentRequest(await roomy.session.submitComposer()), "premise: the custom send asks for consent")
+        let big = Host(APIChatPaneView(session: roomy.session, providers: roomy.providers), width: 520, height: 900)
+        defer { big.window.close() }
+        try await big.settle()
+        try await big.settle()
+        for title in Self.actionTitles {
+            try #require(Self.controlFrame(titled: title, in: big) != nil, "premise: the harness finds \(title) in a roomy pane")
+        }
+
+        let f = Self.paneFixture(baseURL: Self.customBaseURL)
+        f.session.composer.text = tall
+        try #require(Self.isConsentRequest(await f.session.submitComposer()), "premise: the custom send asks for consent")
+        try #require(f.session.canRememberDestinationApproval, "premise: Always Allow is offered, so the consent block has three buttons")
+        let host = Host(APIChatPaneView(session: f.session, providers: f.providers), width: 460, height: 360)
+        defer { host.window.close() }
+        try await host.settle()
+        try await host.settle()
+        let textView = try Self.composer(in: host)
+        let composerScroll = try #require(textView.enclosingScrollView, "premise: the composer sits in its scroll view")
+        let bounds = try Self.expectedBounds(textView)
+        try #require(Self.approximately(composerScroll.frame.height, bounds.max), "premise: the ten-line draft holds the composer at eight lines")
+        let hostBounds = host.view.bounds.insetBy(dx: -1, dy: -1)
+
+        for title in Self.actionTitles {
+            let frame = Self.controlFrame(titled: title, in: host)
+            #expect(frame != nil, "\(title) is still in the pane")
+            guard let frame else { continue }
+            let finite = [frame.minX, frame.minY, frame.width, frame.height].allSatisfy(\.isFinite)
+            #expect(finite && frame.width > 0 && frame.height > 0, "\(title) has a positive, finite frame")
+            #expect(hostBounds.contains(frame), "\(title) stays inside the pane")
+        }
     }
 
     // MARK: - B10, B11: drafts across view swaps
@@ -824,18 +1150,24 @@ struct APIChatComposerHostedTests {
         return ((lowerMiddle + upperMiddle) / 2, maximum)
     }
 
-    /// A delegate-less `NSTextView` in a scroll view inside a window set up
-    /// like `Host` (titled, offscreen, 600 x 400).
+    /// A delegate-less `NSTextView` configured like `composer` (font,
+    /// container inset, undo, rich text, substitutions) in a scroll view of
+    /// `size`, inside a window set up like `Host` (titled, offscreen,
+    /// 600 x 400).
     private static func plainControl(
-        font: NSFont,
-        width: CGFloat,
-        height: CGFloat
+        like composer: NSTextView,
+        size: NSSize
     ) throws -> (window: NSWindow, textView: NSTextView) {
         let scroll = NSTextView.scrollableTextView()
         let textView = try #require(scroll.documentView as? NSTextView, "premise: the control has a text view")
-        textView.font = font
+        textView.font = composer.font
+        textView.textContainerInset = composer.textContainerInset
+        textView.allowsUndo = composer.allowsUndo
+        textView.isRichText = composer.isRichText
+        textView.isAutomaticQuoteSubstitutionEnabled = composer.isAutomaticQuoteSubstitutionEnabled
+        textView.isAutomaticDashSubstitutionEnabled = composer.isAutomaticDashSubstitutionEnabled
         scroll.hasVerticalScroller = true
-        scroll.frame = NSRect(x: 0, y: 0, width: width, height: height)
+        scroll.frame = NSRect(x: 0, y: 0, width: size.width, height: size.height)
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 600, height: 400),
             styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
@@ -906,6 +1238,146 @@ struct APIChatComposerHostedTests {
         return HostedPaneFixture(session: session, providers: providers, store: store, transport: transport)
     }
 
+    private static let sendingLabel = "Sending\u{2026}"
+    private static let actionTitles = ["Send", "Retry", "Allow Once", "Always Allow for This Provider", "Decline"]
+
+    private static func isConsentRequest(_ result: APIChatActionResult?) -> Bool {
+        if case .consentRequired? = result { return true }
+        return false
+    }
+
+    /// The official provider of `paneFixture`, a fake chat store holding
+    /// `turns`, and a transport that holds every request until the test
+    /// resumes it.
+    private static func heldPaneFixture(
+        turns makeTurns: (PaneID) -> [APIChatTurnRecord] = { _ in [] }
+    ) -> HeldPaneFixture {
+        let provider = AIProviderRecord(
+            name: "Official OpenAI",
+            kind: .openAICompatible,
+            baseURL: AIProviderPreset.openAIBaseURL,
+            defaultModel: "model"
+        )
+        let account = AIProviderRegistry.account(for: provider.id)
+        let providers = AIProviderRegistry(
+            store: HostedProviderStore(rows: [provider]),
+            secureStore: RecordingSecureValueStore(items: [account: "key"])
+        )
+        providers.load()
+        let pane = PaneRecord(
+            workstreamId: WorkstreamID(),
+            projectId: nil,
+            folderPath: "/private/composer-hosted",
+            displayName: "Chat",
+            cli: .claude,
+            kind: .apiChat,
+            ordinal: 0
+        )
+        let turns = makeTurns(pane.id)
+        let record = APIChatPaneRecord(paneId: pane.id, providerId: provider.id, model: "model")
+        let store = FakeAPIChatStore(pane: record, turns: turns)
+        let transport = SuspendingAPIChatTransport()
+        let session = APIChatSession(
+            pane: pane,
+            record: record,
+            turns: turns,
+            providers: providers,
+            store: store,
+            client: APIChatClient(transport: transport)
+        )
+        return HeldPaneFixture(session: session, providers: providers, store: store, transport: transport)
+    }
+
+    private static func okResponse(_ reply: String) -> APIChatHTTPResponse {
+        let object: [String: Any] = ["choices": [["message": ["content": reply]]]]
+        return APIChatHTTPResponse(statusCode: 200, data: (try? JSONSerialization.data(withJSONObject: object)) ?? Data())
+    }
+
+    /// Bounded: 300 rounds of 10 ms with a layout pass each.
+    private static func waitForCalls(_ transport: SuspendingAPIChatTransport, count: Int, host: Host) async -> Bool {
+        for _ in 0..<300 {
+            if await transport.recordedCalls().count >= count { return true }
+            host.view.layoutSubtreeIfNeeded()
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        return await transport.recordedCalls().count >= count
+    }
+
+    /// The transcript's `NSScrollView`: the one outermost scroll view that
+    /// is not the composer's (the C8 premise).
+    private static func transcriptScroll(in host: Host) throws -> NSScrollView {
+        let textView = try composer(in: host)
+        let composerScroll = try #require(textView.enclosingScrollView, "premise: the composer sits in its scroll view")
+        let scrolls = host.views.compactMap { $0 as? NSScrollView }.filter {
+            $0 !== composerScroll && !$0.isDescendant(of: composerScroll)
+        }
+        let outermost = scrolls.filter { candidate in !scrolls.contains { $0 !== candidate && candidate.isDescendant(of: $0) } }
+        try #require(outermost.count == 1, "premise: SwiftUI's transcript ScrollView is backed by exactly one NSScrollView in this SDK")
+        return try #require(outermost.first)
+    }
+
+    private static func scrollToTop(_ scroll: NSScrollView) {
+        guard let document = scroll.documentView else { return }
+        let clip = scroll.contentView
+        let y = document.isFlipped ? 0 : Swift.max(0, document.frame.height - clip.bounds.height)
+        clip.scroll(to: NSPoint(x: clip.bounds.minX, y: y))
+        scroll.reflectScrolledClipView(clip)
+    }
+
+    /// True when the visible part of the document reaches its bottom edge
+    /// (within 2 pt), in either document orientation.
+    private static func isAtBottom(_ scroll: NSScrollView) -> Bool {
+        guard let document = scroll.documentView else { return false }
+        let visible = scroll.contentView.bounds
+        if document.isFlipped { return visible.maxY >= document.frame.height - 2 }
+        return visible.minY <= 2
+    }
+
+    /// Every non-empty accessibility label and title under `root`, depth
+    /// first. Bounded: depth 60, 20,000 elements.
+    private static func accessibleStrings(in root: NSView) -> [String] {
+        var strings: [String] = []
+        visitAccessibility(root) { object in
+            if let label = object.accessibilityLabel?() ?? nil, !label.isEmpty { strings.append(label) }
+            if let title = object.accessibilityTitle?() ?? nil, !title.isEmpty { strings.append(title) }
+        }
+        return strings
+    }
+
+    private static func visitAccessibility(_ root: NSView, _ body: (AnyObject) -> Void) {
+        var budget = 20_000
+        func visit(_ element: Any, depth: Int) {
+            guard depth < 60, budget > 0 else { return }
+            budget -= 1
+            let object = element as AnyObject
+            body(object)
+            for child in (object.accessibilityChildren?() ?? nil) ?? [] { visit(child, depth: depth + 1) }
+        }
+        visit(root, depth: 0)
+    }
+
+    /// The frame, in `host.view` coordinates, of the button titled `title`:
+    /// an `NSButton` if SwiftUI backs it with one, otherwise an
+    /// accessibility button with that label or title. `nil` if neither is
+    /// found.
+    private static func controlFrame(titled title: String, in host: Host) -> NSRect? {
+        if let button = host.views.compactMap({ $0 as? NSButton }).first(where: { $0.title == title }) {
+            return button.convert(button.bounds, to: host.view)
+        }
+        var found: NSRect?
+        visitAccessibility(host.view) { object in
+            guard found == nil else { return }
+            let role: NSAccessibility.Role? = object.accessibilityRole?() ?? nil
+            guard role == .button else { return }
+            let label = object.accessibilityLabel?() ?? nil
+            let name = object.accessibilityTitle?() ?? nil
+            guard label == title || name == title, let screenFrame = object.accessibilityFrame?() else { return }
+            let windowFrame = host.window.convertFromScreen(screenFrame)
+            found = host.view.convert(windowFrame, from: nil)
+        }
+        return found
+    }
+
     private static func productionSource(_ relativePath: String) throws -> String {
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
         return try String(contentsOf: root.appendingPathComponent("KlassTerm/\(relativePath)"), encoding: .utf8)
@@ -926,6 +1398,50 @@ private struct HostedPaneFixture {
     let providers: AIProviderRegistry
     let store: FakeAPIChatStore
     let transport: HostedChatTransport
+}
+
+private struct HeldPaneFixture {
+    let session: APIChatSession
+    let providers: AIProviderRegistry
+    let store: FakeAPIChatStore
+    let transport: SuspendingAPIChatTransport
+}
+
+/// Counts body evaluations of `DraftReadingProbe`. Not observable, so
+/// counting never schedules another update.
+@MainActor
+private final class BodyProbe {
+    private(set) var evaluations = 0
+
+    func record() { evaluations += 1 }
+}
+
+/// A one-point view whose body reads `session.composer`, so it is
+/// re-evaluated in the same SwiftUI update as the pane's body after a draft
+/// write.
+private struct DraftReadingProbe: View {
+    let session: APIChatSession
+    let probe: BodyProbe
+
+    var body: some View {
+        let _ = probe.record()
+        Color.clear.frame(width: 1, height: session.composer.text.isEmpty ? 1 : 2)
+    }
+}
+
+/// The real pane under the draft-reading probe (finding 1's pane-level
+/// timing arm).
+private struct PaneTimingHarness: View {
+    let session: APIChatSession
+    let providers: AIProviderRegistry
+    let probe: BodyProbe
+
+    var body: some View {
+        VStack(spacing: 0) {
+            DraftReadingProbe(session: session, probe: probe)
+            APIChatPaneView(session: session, providers: providers)
+        }
+    }
 }
 
 @MainActor
