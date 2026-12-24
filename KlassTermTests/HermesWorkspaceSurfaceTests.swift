@@ -95,10 +95,11 @@ struct HermesWorkspaceSurfaceTests {
     /// parameter (K8 needs one that finds nothing).
     private static func makeWorkspace(
         seed: FakeWorkstreamStore,
-        messages: any PeerMessageStore = InMemoryPeerMessageStore(),
+        messages: (any PeerMessageStore)? = nil,
         locator: CLIExecutableLocator? = nil
     ) throws -> PaneWorkspace {
-        try PaneWorkspace(
+        let messages = messages ?? InMemoryPeerMessageStore()
+        return try PaneWorkspace(
             registryStore: StubProjectRegistryStore(),
             workstreamStore: seed,
             portFactory: { FakeChildProcessPort() },
