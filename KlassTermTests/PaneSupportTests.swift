@@ -290,6 +290,8 @@ struct PaneSupportTests {
                 // Pane Actions slice 3: the terminal kind gets its own
                 // distinct list, so the per-CLI discrimination holds for it too.
                 case .shell: return ["/nope/shell-only-path"]
+                // Hermes Agent Support: its own distinct list too.
+                case .hermes: return ["/nope/hermes-only-path"]
                 }
             },
             isExecutable: { _ in false }

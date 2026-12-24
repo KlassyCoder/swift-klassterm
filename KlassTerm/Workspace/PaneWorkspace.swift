@@ -2280,6 +2280,10 @@ final class PaneWorkspace {
             guard let title = pane.sessionTitle else { return .settled }
             return persistSessionTitle(paneID: paneID, title: title) ? .settled : .retryableFailure
 
+        case .hermes:
+            // STUB (ship batch 1): as `.shell`.
+            return .settled
+
         case .shell:
             return .settled
         }

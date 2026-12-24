@@ -51,6 +51,8 @@ struct DormantPaneView: View {
     /// is the belt to that suspenders - `.shell` never shows a session id
     /// regardless of what `sessionID` carries).
     static func sessionLineText(cli: CLIKind, sessionID: UUID?) -> String {
+        // STUB (ship batch 1): sentinel for Hermes until implementation.
+        guard cli != .hermes else { return "STUB" }
         guard cli != .shell, let sessionID else {
             return noSessionText(cli: cli)
         }
@@ -77,6 +79,9 @@ struct DormantPaneView: View {
             return "No session yet"
         case .codex:
             return "No session ID until Codex starts"
+        case .hermes:
+            // STUB (ship batch 1): sentinel until implementation.
+            return "STUB"
         case .shell:
             return "Terminal panes start a new shell"
         }
@@ -90,8 +95,21 @@ struct DormantPaneView: View {
         switch cli {
         case .claude, .codex:
             return "Resume"
+        case .hermes:
+            // STUB (ship batch 1): sentinel until implementation.
+            return "STUB"
         case .shell:
             return "Start Shell"
+        }
+    }
+
+    /// Hermes Agent Support: the `.resumeFailed` detail line. STUB (ship
+    /// batch 1): every arm returns a sentinel and `stateContent` does not
+    /// call it yet.
+    static func resumeFailedDetailText(cli: CLIKind, sessionID: UUID, exitReason: String) -> String {
+        switch cli {
+        case .claude, .codex, .hermes, .shell:
+            return "STUB"
         }
     }
 

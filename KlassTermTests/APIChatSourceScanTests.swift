@@ -34,10 +34,14 @@ struct APIChatSourceScanTests {
     }
 
     /// SP1. Production edit that makes this fail: add API chat, under any
-    /// spelling, to the PTY-only CLI kind.
-    @Test func cliKindRemainsExactlyTheThreeTerminalBackedCases() {
-        #expect(CLIKind.allCases == [.claude, .codex, .shell])
-        #expect(CLIKind.allCases.map(\.rawValue) == ["claude", "codex", "shell"])
+    /// spelling, to the PTY-only CLI kind. Hermes Agent Support (row K3)
+    /// added `.hermes`, a fourth terminal-backed CLI; the pin still holds
+    /// that API chat is not one of them. **Predicted GREEN before the
+    /// Hermes implementation**: the `.hermes` case declaration is the stub.
+    @Test func cliKindRemainsExactlyTheFourTerminalBackedCases() {
+        #expect(CLIKind.allCases == [.claude, .codex, .hermes, .shell])
+        #expect(CLIKind.allCases.map(\.rawValue) == ["claude", "codex", "hermes", "shell"])
+        #expect(!CLIKind.allCases.map(\.rawValue).contains { $0.lowercased().contains("chat") }, "an API chat spelling joined the PTY-only CLI kind")
     }
 
     /// R22 / SP20 and the known-value permits. Production edit that makes

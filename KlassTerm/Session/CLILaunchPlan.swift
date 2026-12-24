@@ -115,6 +115,9 @@ nonisolated struct CLILaunchPlan: Equatable {
             // `hookArguments + plan.arguments` and F12 measured that every
             // global option must precede `resume`.
             return ["resume", sessionID.uuidString]
+        case (.hermes, _):
+            // STUB (ship batch 1): sentinel until implementation.
+            return ["STUB"]
         case (.shell, _):
             // Row T2: a terminal pane always execs its login shell with
             // `-l`, regardless of `mode` (which `plan` always makes
@@ -170,6 +173,9 @@ nonisolated struct CLILaunchPlan: Equatable {
             // LP3's defect: an id that names no conversation, written into
             // `claudeSessionId` where the partial unique index then
             // permanently shadows the real one once `SessionStart` arrives.
+            return CLILaunchPlan(kind: kind, mode: .fresh(sessionID: nil, mintToken: MintToken()))
+        case .hermes:
+            // STUB (ship batch 1): mints nothing until implementation.
             return CLILaunchPlan(kind: kind, mode: .fresh(sessionID: nil, mintToken: MintToken()))
         case .shell:
             // Unreachable: handled by the guard above.

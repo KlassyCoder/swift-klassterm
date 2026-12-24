@@ -165,4 +165,59 @@ struct CLIChooserReachabilityScanTests {
             "\(Self.chooserPath) offers the Codex choice and does not read the hook-trust disclosure, so a user picking Codex is told nothing about the flag their pane will launch with"
         )
     }
+
+    // MARK: - Hermes row U-2: the capability disclosure renders in the chooser's body
+
+    /// True when `body` holds `if let <name> = selection.<property> {`
+    /// followed directly by `Text(<name>)`, or a direct
+    /// `Text(selection.<property>`. The combined spelling is pinned (profile
+    /// section 13): the identifier merely appearing somewhere in the file,
+    /// for example in `NewPaneType`'s own declaration below `body`, must not
+    /// satisfy it.
+    static func bodyRendersInText(_ property: String, in body: String) throws -> Bool {
+        let escaped = NSRegularExpression.escapedPattern(for: property)
+        let bound = try NSRegularExpression(pattern: #"if let (\w+) = selection\."# + escaped + #"\s*\{\s*Text\(\1\)"#)
+        let direct = try NSRegularExpression(pattern: #"Text\(\s*selection\."# + escaped)
+        let range = NSRange(body.startIndex..., in: body)
+        return bound.firstMatch(in: body, range: range) != nil || direct.firstMatch(in: body, range: range) != nil
+    }
+
+    /// **Hermes row U-2.** The one view that offers the CLI choice renders
+    /// `selection.capabilityLimitsDisclosure` in a `Text` inside its own
+    /// `body`, alongside the hook-trust disclosure, so the Hermes choice is
+    /// never offered without saying what Hermes panes lack.
+    ///
+    /// The body is sliced from `var body: some View` to the
+    /// `NewPaneType` declaration, so `NewPaneType`'s own
+    /// `capabilityLimitsDisclosure` property cannot satisfy the scan.
+    /// Vacuity guard and paired positive: the same matcher must find the
+    /// existing `hookTrustDisclosure` rendering in the same slice.
+    ///
+    /// What this cannot prove: that the `Text` is visible (same limit as
+    /// the scan above; manual).
+    ///
+    /// Production edit that makes this fail: add the property to
+    /// `NewPaneType` and `CLIKind` but never render it in `CLIChooser.body`.
+    /// **Predicted RED**: the stub adds the property and no `Text`.
+    @Test func theChooserBodyRendersTheCapabilityLimitsDisclosure() throws {
+        let files = try scanKlassTermDirectory()
+        let chooser = try #require(
+            files.first { $0.relativePath == Self.chooserPath },
+            "\(Self.chooserPath) was not scanned, so this scan would be vacuous"
+        )
+        let bodyStart = try #require(chooser.stripped.range(of: "var body: some View"), "vacuity guard: CLIChooser has no body to scan")
+        let afterBody = chooser.stripped[bodyStart.upperBound...]
+        let bodyEnd = try #require(afterBody.range(of: "enum NewPaneType"), "vacuity guard: the NewPaneType declaration that bounds the body slice is gone")
+        let body = String(afterBody[..<bodyEnd.lowerBound])
+        try #require(!body.isEmpty, "vacuity guard: the body slice is empty")
+
+        try #require(
+            try Self.bodyRendersInText("hookTrustDisclosure", in: body),
+            "paired positive: the matcher does not find the existing hook-trust disclosure Text, so it cannot be trusted to find the new one"
+        )
+        #expect(
+            try Self.bodyRendersInText("capabilityLimitsDisclosure", in: body),
+            "CLIChooser.body does not render selection.capabilityLimitsDisclosure in a Text, so a user picking Hermes Agent is not told what its panes lack"
+        )
+    }
 }

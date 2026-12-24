@@ -319,6 +319,9 @@ struct NewWorktreeSheet: View {
             return "A brand-new worktree folder will prompt Claude Code for workspace trust the first time it opens; attention stays unavailable until that trust is accepted."
         case .codex:
             return "A brand-new worktree folder is not yet trusted by Codex, so the pane may open on a workspace-trust prompt; until it is accepted the session has not started and the pane has no session id."
+        case .hermes:
+            // STUB (ship batch 1): sentinel until implementation.
+            return "STUB"
         case .shell:
             return "A terminal pane opens the login shell directly; there is no workspace-trust prompt and no session id to wait on."
         }

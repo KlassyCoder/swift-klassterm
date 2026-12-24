@@ -222,6 +222,9 @@ final class PaneSession: ChildProcessPortDelegate, Identifiable {
                     break
                 case .codex:
                     Log.session.error("PaneSession: a discovered session id (\(sessionID, privacy: .public)) disagrees with the stored one (\(existing, privacy: .public)) for \(self.identity.folderPath, privacy: .public); ignoring it")
+                case .hermes:
+                    // STUB (ship batch 1): no Hermes-specific handling yet.
+                    break
                 case .shell:
                     // Unreachable: the guard above returns before a
                     // terminal pane ever reaches here.
@@ -445,6 +448,9 @@ final class PaneSession: ChildProcessPortDelegate, Identifiable {
             return .available
         case .codex:
             return .unavailable("Codex does not report when it is blocked")
+        case .hermes:
+            // STUB (ship batch 1): wrong value until implementation.
+            return .available
         case .shell:
             // A terminal pane has no hooks at all, so "blocked" is not a
             // concept that applies to it.
@@ -1996,6 +2002,10 @@ final class PaneSession: ChildProcessPortDelegate, Identifiable {
                         }
                     case .codex:
                         mcpServerArguments = MCPLaunchConfig.codexArguments(inputs.servers)
+                    case .hermes:
+                        // STUB (ship batch 1): unreachable while the gate
+                        // above is `carriesConversation`.
+                        break
                     case .shell:
                         // Unreachable: `cli.carriesConversation` is `false`
                         // for `.shell`.
@@ -2124,6 +2134,10 @@ final class PaneSession: ChildProcessPortDelegate, Identifiable {
                         // counterpart above - every conversation-carrying
                         // pane registers the synchronous `/deliver` hooks.
                         writtenArguments = try HookConfigWriter.codexArguments(paneID: id, attempt: thisSpawnAttempt, token: mintedToken, port: port, deliverHooks: true)
+                    case .hermes:
+                        // STUB (ship batch 1): unreachable while the gate
+                        // above is `carriesConversation`.
+                        writtenArguments = []
                     case .shell:
                         // Unreachable: `cli.carriesConversation` is `false`
                         // for `.shell`.
@@ -2144,6 +2158,10 @@ final class PaneSession: ChildProcessPortDelegate, Identifiable {
                                 messagingArguments = try MessagingConfigWriter.claudeArguments(paneID: id, attempt: thisSpawnAttempt, token: mintedToken, port: port)
                             case .codex:
                                 messagingArguments = try MessagingConfigWriter.codexArguments(paneID: id, attempt: thisSpawnAttempt, token: mintedToken, port: port)
+                            case .hermes:
+                                // STUB (ship batch 1): unreachable while the
+                                // gate above is `carriesConversation`.
+                                messagingArguments = []
                             case .shell:
                                 // Unreachable: `cli.carriesConversation` is
                                 // `false` for `.shell`.

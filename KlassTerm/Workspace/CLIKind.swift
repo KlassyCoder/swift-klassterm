@@ -13,6 +13,9 @@ import os
 nonisolated enum CLIKind: String, CaseIterable, Codable, Equatable, Sendable {
     case claude = "claude"
     case codex = "codex"
+    /// Hermes Agent Support: a pane running `hermes chat`. STUB (ship
+    /// batch 1): every arm below returns a sentinel until implementation.
+    case hermes = "hermes"
     /// Pane Actions slice 3: a terminal pane running the user's login
     /// shell.
     case shell = "shell"
@@ -24,6 +27,8 @@ nonisolated enum CLIKind: String, CaseIterable, Codable, Equatable, Sendable {
             return "Claude Code"
         case .codex:
             return "Codex"
+        case .hermes:
+            return "STUB"
         case .shell:
             return "Terminal"
         }
@@ -43,6 +48,8 @@ nonisolated enum CLIKind: String, CaseIterable, Codable, Equatable, Sendable {
             return "asterisk"
         case .codex:
             return "hexagon"
+        case .hermes:
+            return "STUB"
         case .shell:
             return "terminal"
         }
@@ -55,6 +62,8 @@ nonisolated enum CLIKind: String, CaseIterable, Codable, Equatable, Sendable {
             return .claude
         case .codex:
             return .codex
+        case .hermes:
+            return .claude
         case .shell:
             return .neutral
         }
@@ -67,8 +76,33 @@ nonisolated enum CLIKind: String, CaseIterable, Codable, Equatable, Sendable {
         switch self {
         case .claude, .codex:
             return true
+        case .hermes:
+            return false
         case .shell:
             return false
+        }
+    }
+
+    /// Hermes Agent Support: whether KlassTerm can hand this CLI per-pane
+    /// hooks and MCP servers at launch. STUB (ship batch 1): every arm is
+    /// inverted so no assertion on it can pass before implementation. No
+    /// production code reads it yet.
+    var supportsPerSpawnChannels: Bool {
+        switch self {
+        case .claude, .codex:
+            return false
+        case .hermes, .shell:
+            return true
+        }
+    }
+
+    /// Hermes Agent Support: what this CLI's panes lack, rendered by
+    /// `CLIChooser`. STUB (ship batch 1): every arm returns a sentinel. No
+    /// production code reads it yet.
+    var capabilityLimitsDisclosure: String? {
+        switch self {
+        case .claude, .codex, .hermes, .shell:
+            return "STUB"
         }
     }
 
@@ -80,6 +114,8 @@ nonisolated enum CLIKind: String, CaseIterable, Codable, Equatable, Sendable {
         switch self {
         case .claude, .codex:
             return SIGTERM
+        case .hermes:
+            return SIGKILL
         case .shell:
             return SIGHUP
         }
@@ -106,6 +142,8 @@ nonisolated enum CLIKind: String, CaseIterable, Codable, Equatable, Sendable {
             return nil
         case .codex:
             return "Codex panes launch with --dangerously-bypass-hook-trust. KlassTerm's attention and resume depend on it, and it also lets any other hook Codex loads for that session run without asking you to trust it first."
+        case .hermes:
+            return "STUB"
         case .shell:
             return nil
         }

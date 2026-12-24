@@ -205,6 +205,12 @@ struct ClaudeAutoCompactionSpawnTests {
             #expect(claudeReads == 0)
             #expect(codexReads == 0)
             #expect(request.arguments == ["-l"])
+        case .hermes:
+            // Compile arm only (Hermes batch 1). `.hermes` is not in this
+            // test's arguments yet; row S8 adds it and this arm's
+            // assertions in batch 3. Recorded so the arm cannot pass
+            // silently if it is reached before then.
+            Issue.record("row S8: the .hermes arm has no assertions until batch 3")
         }
         #expect(cli == .claude || !request.arguments.contains("--autocompact"))
     }

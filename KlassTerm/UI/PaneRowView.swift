@@ -240,6 +240,9 @@ struct PaneRowView: View {
             return "Attention unavailable"
         case .codex:
             return "Attention unavailable - session will not resume"
+        case .hermes:
+            // STUB (ship batch 1): sentinel until implementation.
+            return "STUB"
         case .shell:
             // Unreachable: the guard above returns first.
             return nil

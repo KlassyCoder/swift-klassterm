@@ -292,6 +292,9 @@ nonisolated struct PaneAttentionSignal: Equatable, Sendable {
                 // and the user, so the event alone never means a human is
                 // blocked.
                 return nil
+            case .hermes:
+                // STUB (ship batch 1): sentinel until implementation.
+                return "STUB"
             case .shell:
                 // Pane Actions slice 3: a terminal pane registers no hook
                 // token, so no event can reach it (row T17).

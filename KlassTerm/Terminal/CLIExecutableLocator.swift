@@ -70,6 +70,9 @@ struct CLIExecutableLocator {
             return "KlassTermClaudePath"
         case .codex:
             return "KlassTermCodexPath"
+        case .hermes:
+            // STUB (ship batch 1): sentinel until implementation.
+            return "STUB"
         case .shell:
             return "KlassTermShellPath"
         }
@@ -98,6 +101,9 @@ struct CLIExecutableLocator {
                 "/opt/homebrew/bin/codex",
                 "/usr/local/bin/codex",
             ]
+        case .hermes:
+            // STUB (ship batch 1): no candidates until implementation.
+            return []
         case .shell:
             return shellCandidatePaths(loginShell: LoginShell.passwdShell())
         }

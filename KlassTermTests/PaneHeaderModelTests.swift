@@ -247,4 +247,34 @@ struct PaneHeaderModelTests {
 
         #expect(PaneHeaderModel.make(session: nil, title: nil).kindSymbol == "questionmark.square")
     }
+
+    /// **Hermes row U-5.** A Hermes pane's header glyph is `"paperplane"`
+    /// (Q3) and is spoken as "Hermes Agent". The Codex pane built the same
+    /// way is the paired control: its glyph and label are different.
+    ///
+    /// Production edit that makes this fail: give `.hermes` another glyph
+    /// in `CLIKind.kindSymbol`, or have `PaneHeaderModel.make` map an
+    /// unknown CLI to a fixed glyph. **Predicted RED**: `"STUB"` for both.
+    @Test func aHermesPaneShowsThePaperplaneGlyph() throws {
+        let hermes = try PaneSession(
+            identity: PaneIdentity(folderPath: PerWindowWorkspaceFixture.makeTempDirectory()),
+            port: FakeChildProcessPort(),
+            spawnPermitted: true,
+            cli: .hermes,
+            locator: Self.succeedingLocator()
+        )
+        try #require(hermes.cli == .hermes, "fixture premise: a Hermes pane")
+        let model = PaneHeaderModel.make(session: hermes, title: nil)
+        #expect(model.kindSymbol == "paperplane")
+        #expect(model.kindAccessibilityLabel == "Hermes Agent")
+
+        let codex = try PaneSession(
+            identity: PaneIdentity(folderPath: PerWindowWorkspaceFixture.makeTempDirectory()),
+            port: FakeChildProcessPort(),
+            spawnPermitted: true,
+            cli: .codex,
+            locator: Self.succeedingLocator()
+        )
+        #expect(PaneHeaderModel.make(session: codex, title: nil).kindSymbol == "hexagon", "paired control: a Codex pane keeps its own glyph")
+    }
 }

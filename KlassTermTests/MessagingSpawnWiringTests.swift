@@ -257,6 +257,9 @@ struct MessagingSpawnWiringTests {
             case .codex:
                 #expect(try F.mode(of: directory.appendingPathComponent("mcp-headers.sh")) == 0o700)
                 #expect(try F.mode(of: directory.appendingPathComponent("mcp-headers.json")) == 0o600)
+            case .hermes:
+                // Not iterated: the loop above runs Claude and Codex only.
+                break
             case .shell:
                 break
             }

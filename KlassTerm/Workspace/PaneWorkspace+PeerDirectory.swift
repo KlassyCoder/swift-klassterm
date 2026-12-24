@@ -100,6 +100,9 @@ extension PaneWorkspace: PeerDirectory {
         switch cli {
         case .claude, .codex:
             return true
+        case .hermes:
+            // STUB (ship batch 1): wrong value until implementation.
+            return true
         case .shell:
             return false
         }

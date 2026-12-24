@@ -45,6 +45,9 @@ nonisolated enum ComposerKeystroke {
             return classify(slice) == .draft
         case .codex, .shell:
             return true
+        case .hermes:
+            // STUB (ship batch 1): wrong value until implementation.
+            return false
         }
     }
 }

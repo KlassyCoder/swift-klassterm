@@ -114,6 +114,23 @@ nonisolated enum NewPaneType: Hashable, Sendable {
     /// without it; nil for every other type.
     var hookTrustDisclosure: String? { cli?.hookTrustDisclosure }
 
+    /// Hermes Agent Support: what the selected CLI's panes lack. STUB (ship
+    /// batch 1): sentinel for every type; `body` does not render it yet.
+    var capabilityLimitsDisclosure: String? { "STUB" }
+
+    /// Hermes Agent Support: whether this pane type reads a session MCP
+    /// selection. STUB (ship batch 1): every arm inverted; no caller yet.
+    var usesSessionMCPServers: Bool {
+        switch self {
+        case .cli(.claude), .cli(.codex):
+            return false
+        case .cli(.hermes), .cli(.shell):
+            return true
+        case .apiChat:
+            return true
+        }
+    }
+
     /// Every CLI in `CLIKind.allCases` order, then API Chat when asked.
     static func options(includingAPIChat: Bool) -> [NewPaneType] {
         let clis = CLIKind.allCases.map { NewPaneType.cli($0) }
