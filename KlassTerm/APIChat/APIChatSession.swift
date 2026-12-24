@@ -32,6 +32,14 @@ nonisolated enum APIChatSessionState: Equatable, Sendable {
 @MainActor
 @Observable
 final class APIChatSession: Identifiable {
+    /// The approval a send or retry runs under without a prompt, rechecked
+    /// after preparation.
+    private struct StandingApproval {
+        let providerID: UUID
+        let kind: AIProviderKind
+        let origin: APIChatOrigin
+    }
+
     private enum PendingDestinationAction {
         case send(text: String, providerID: UUID, kind: AIProviderKind, origin: APIChatOrigin)
         case retry(turnID: UUID, providerID: UUID, kind: AIProviderKind, origin: APIChatOrigin)
@@ -65,7 +73,7 @@ final class APIChatSession: Identifiable {
     private(set) var hasUnseenReply = false
     var composer = APIChatComposerState()
     /// Set when an "Always Allow" send started but its approval could not be
-    /// saved. STUB (test-first): never set.
+    /// saved.
     private(set) var destinationApprovalNotice: String?
 
     @ObservationIgnored private let providers: AIProviderRegistry
@@ -106,6 +114,7 @@ final class APIChatSession: Identifiable {
 
     @discardableResult
     func requestSend(text: String) async -> APIChatActionResult {
+        destinationApprovalNotice = nil
         guard textIsSendable(text), newSendIsPermitted, !store.isReadOnly,
               pendingDestinationConsent == nil, pendingSystemPromptChangeID == nil,
               let configuration = destinationConfiguration()
@@ -114,6 +123,11 @@ final class APIChatSession: Identifiable {
         case .officialOpenAI, .officialAnthropic:
             return await send(text: text, authorizedDestination: configuration.destination) ? .started : .refused
         case .custom(let origin, _):
+            let provider = configuration.provider
+            if providers.hasConversationApproval(providerID: provider.id, kind: provider.kind, origin: origin) {
+                let standing = StandingApproval(providerID: provider.id, kind: provider.kind, origin: origin)
+                return await send(text: text, authorizedDestination: configuration.destination, standing: standing) ? .started : .refused
+            }
             return offerConsent(
                 .send(text: text, providerID: configuration.provider.id, kind: configuration.provider.kind, origin: origin)
             )
@@ -122,6 +136,7 @@ final class APIChatSession: Identifiable {
 
     @discardableResult
     func requestRetry(turnID: UUID) async -> APIChatActionResult {
+        destinationApprovalNotice = nil
         guard retryIsPermitted(turnID: turnID), !store.isReadOnly,
               pendingDestinationConsent == nil, pendingSystemPromptChangeID == nil,
               let configuration = destinationConfiguration()
@@ -130,15 +145,21 @@ final class APIChatSession: Identifiable {
         case .officialOpenAI, .officialAnthropic:
             return await retry(turnID: turnID, authorizedDestination: configuration.destination) ? .started : .refused
         case .custom(let origin, _):
+            let provider = configuration.provider
+            if providers.hasConversationApproval(providerID: provider.id, kind: provider.kind, origin: origin) {
+                let standing = StandingApproval(providerID: provider.id, kind: provider.kind, origin: origin)
+                return await retry(turnID: turnID, authorizedDestination: configuration.destination, standing: standing) ? .started : .refused
+            }
             return offerConsent(
                 .retry(turnID: turnID, providerID: configuration.provider.id, kind: configuration.provider.kind, origin: origin)
             )
         }
     }
 
-    /// STUB (test-first): `rememberForProvider` is ignored, so "Always
-    /// Allow for This Provider" never writes an approval and never sets
-    /// `destinationApprovalNotice`. The body is unchanged.
+    /// With `rememberForProvider`, the approval is written only after the send
+    /// or retry has started, at the live origin; a refusal writes nothing. A
+    /// failed write leaves the send in place and sets
+    /// `destinationApprovalNotice`.
     @discardableResult
     func confirmDestinationConsent(id: UUID, rememberForProvider: Bool = false) async -> APIChatActionResult {
         guard let consent = pendingDestinationConsent, consent.id == id,
@@ -147,6 +168,7 @@ final class APIChatSession: Identifiable {
         else { return .refused }
         setPendingDestinationConsent(nil)
         pendingDestinationAction = nil
+        destinationApprovalNotice = nil
         guard let configuration = destinationConfiguration(),
               configuration.provider.id == action.providerID,
               configuration.provider.kind == action.kind,
@@ -154,15 +176,23 @@ final class APIChatSession: Identifiable {
               origin == action.origin,
               origin == consent.origin
         else { return .refused }
+        let started: Bool
         switch action {
-        case .send(let text, _, _, _): return await send(text: text, authorizedDestination: configuration.destination) ? .started : .refused
-        case .retry(let turnID, _, _, _): return await retry(turnID: turnID, authorizedDestination: configuration.destination) ? .started : .refused
+        case .send(let text, _, _, _): started = await send(text: text, authorizedDestination: configuration.destination)
+        case .retry(let turnID, _, _, _): started = await retry(turnID: turnID, authorizedDestination: configuration.destination)
         }
+        guard started else { return .refused }
+        if rememberForProvider,
+           !providers.approveConversationDestination(providerID: action.providerID, kind: action.kind, origin: origin) {
+            destinationApprovalNotice = "Sent. KlassTerm could not save Always Allow for this provider, so it will ask again next time."
+        }
+        return .started
     }
 
-    /// Whether "Always Allow for This Provider" can be offered. STUB
-    /// (test-first): sentinel `false`.
-    var canRememberDestinationApproval: Bool { false }
+    /// Whether "Always Allow for This Provider" can be offered.
+    var canRememberDestinationApproval: Bool {
+        providers.canStoreConversationApprovals && !store.isReadOnly
+    }
 
     /// Sends the composer draft. Returns `nil` when the draft is blank, and
     /// `.refused` without a request when it is over the message limit.
@@ -210,7 +240,7 @@ final class APIChatSession: Identifiable {
         }
     }
 
-    private func send(text: String, authorizedDestination: APIChatDestinationClass) async -> Bool {
+    private func send(text: String, authorizedDestination: APIChatDestinationClass, standing: StandingApproval? = nil) async -> Bool {
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               newSendIsPermitted,
               !store.isReadOnly,
@@ -230,6 +260,12 @@ final class APIChatSession: Identifiable {
               state == .preparing(preparationID) else { return false }
         guard let live = destinationConfiguration(), live.provider.id == snapshot.providerID,
               live.provider.kind == snapshot.kind, live.destination == authorizedDestination else {
+            state = priorState
+            return false
+        }
+        if let standing, !providers.hasConversationApproval(
+            providerID: standing.providerID, kind: standing.kind, origin: standing.origin
+        ) {
             state = priorState
             return false
         }
@@ -257,7 +293,7 @@ final class APIChatSession: Identifiable {
         }
     }
 
-    private func retry(turnID: UUID, authorizedDestination: APIChatDestinationClass) async -> Bool {
+    private func retry(turnID: UUID, authorizedDestination: APIChatDestinationClass, standing: StandingApproval? = nil) async -> Bool {
         guard retryIsPermitted(turnID: turnID),
               !store.isReadOnly,
               let index = turns.firstIndex(where: { $0.id == turnID }),
@@ -276,6 +312,12 @@ final class APIChatSession: Identifiable {
               state == .preparing(preparationID) else { return false }
         guard let live = destinationConfiguration(), live.provider.id == snapshot.providerID,
               live.provider.kind == snapshot.kind, live.destination == authorizedDestination else {
+            state = priorState
+            return false
+        }
+        if let standing, !providers.hasConversationApproval(
+            providerID: standing.providerID, kind: standing.kind, origin: standing.origin
+        ) {
             state = priorState
             return false
         }

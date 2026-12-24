@@ -269,6 +269,9 @@ struct APIChatPaneView: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
             }
+            if let notice = session.destinationApprovalNotice {
+                Text(notice).font(.caption).foregroundStyle(.orange)
+            }
             if case .unavailable(let reason) = session.state { Text(reason).foregroundStyle(.red) }
             if case .sending = session.state { Text("Sending…").foregroundStyle(.secondary) }
             if let selectionMessage { Text(selectionMessage).font(.caption).foregroundStyle(.red) }
