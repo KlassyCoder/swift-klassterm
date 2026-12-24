@@ -337,6 +337,131 @@ struct CLIExecutableLocatorTests {
         ])
     }
 
+    // MARK: - Hermes Agent Support (batch 2, row L5)
+
+    /// The four Hermes candidates for home `/H`, written out by hand from the
+    /// plan's Q9: the installer's `~/.local/bin` symlink, Homebrew on Apple
+    /// Silicon and on Intel, and the installer's symlink target inside the
+    /// public `Hermes Agent.app` bundle.
+    private static let hermesCandidatesForH = [
+        "/H/.local/bin/hermes",
+        "/opt/homebrew/bin/hermes",
+        "/usr/local/bin/hermes",
+        "/Applications/Hermes Agent.app/Contents/Resources/agent-payload/bin/hermes",
+    ]
+
+    /// **Row L5, override key.** `overrideDefaultsKey(for: .hermes)` is the
+    /// literal `"KlassTermHermesPath"` and differs from every other kind's
+    /// key. Asserted against a hard literal for the same reason as
+    /// `theOverrideKeysAreTheLiteralStringsOperatorsAlreadyType`: the
+    /// preflight reason reads the key back from the same function, so only
+    /// a literal catches a wrong value.
+    ///
+    /// Production edit that makes this fail: return any other string for
+    /// `.hermes`, including Claude's or Codex's key.
+    ///
+    /// **Predicted RED before implementation**: the key is `"STUB"`.
+    @Test func theHermesOverrideKeyIsKlassTermHermesPath() {
+        #expect(CLIExecutableLocator.overrideDefaultsKey(for: .hermes) == "KlassTermHermesPath")
+        let others = [CLIKind.claude, .codex, .shell].map { CLIExecutableLocator.overrideDefaultsKey(for: $0) }
+        // Premise: the other keys are the known literals, so the
+        // distinctness check below is against real values.
+        #expect(others == ["KlassTermClaudePath", "KlassTermCodexPath", "KlassTermShellPath"], "premise: the other kinds' keys")
+        #expect(!others.contains(CLIExecutableLocator.overrideDefaultsKey(for: .hermes)), "Hermes shares another kind's override key")
+    }
+
+    /// **Row L5, override honoured through `resolve`.** An override written
+    /// under the LITERAL key `KlassTermHermesPath` (not under whatever the
+    /// function returns) wins over a working candidate for `.hermes`, and
+    /// an override under Claude's literal key does not reach a Hermes
+    /// resolve. This is the operator-facing half: `defaults write ...
+    /// KlassTermHermesPath /path` must actually take effect.
+    ///
+    /// Production edit that makes this fail: read the override for
+    /// `.hermes` from any key other than `KlassTermHermesPath`.
+    ///
+    /// **Predicted RED before implementation**: the stub reads key
+    /// `"STUB"`, so the override is ignored and the candidate
+    /// `/yes/hermes-candidate` resolves instead of `/override/hermes`.
+    @MainActor @Test func aKlassTermHermesPathOverrideIsWhatAHermesResolveHonours() {
+        // F9 (see `PaneSupportTests.resolveNamesTheOverridePathWhenItIsSetButNotExecutable`):
+        // a suite read can fall through to the test host's own domain, so a
+        // real Hermes override left on the host would decide the first
+        // assertion below. Clear it explicitly.
+        // Row 20 (review round 2): the save, clear and restore of the host's
+        // own value run inside `StandardDomainCLIOverrides.withCleared`, one
+        // synchronous main-actor job, so no other test in any suite can
+        // interleave and restore a cleared value over an operator's override.
+        StandardDomainCLIOverrides.withCleared([.hermes]) {
+            let (defaults, suiteName) = makeDefaults()
+            defer { defaults.removePersistentDomain(forName: suiteName) }
+
+            // Paired negative first: Claude's key set, Hermes's not.
+            defaults.set("/override/claude", forKey: "KlassTermClaudePath")
+            let locator = CLIExecutableLocator(
+                defaults: defaults,
+                candidatePaths: { _ in ["/yes/hermes-candidate"] },
+                isExecutable: { _ in true }
+            )
+            #expect(locator.resolve(kind: .hermes) == "/yes/hermes-candidate", "Claude's override reached a Hermes resolve")
+            // Premise: the Claude override is live for Claude, so the line above
+            // is about key scoping and not an unread suite.
+            #expect(locator.resolve(kind: .claude) == "/override/claude", "premise: the suite's override is readable")
+
+            defaults.set("/override/hermes", forKey: "KlassTermHermesPath")
+            #expect(locator.resolve(kind: .hermes) == "/override/hermes")
+            #expect(locator.overrideValue(kind: .hermes) == "/override/hermes")
+        }
+    }
+
+    /// **Row L5, candidate list.** `defaultCandidatePaths(kind: .hermes,
+    /// homeDirectory: "/H")` is exactly the four Q9 paths in order. `/H`
+    /// proves the home-directory interpolation (a hard-coded real-looking
+    /// path cannot satisfy it), and the list is disjoint from the Claude and
+    /// Codex lists.
+    ///
+    /// Production edit that makes this fail: drop, add or reorder any
+    /// entry; hard-code a home directory; return the Codex list.
+    ///
+    /// **Predicted RED before implementation**: the list is `[]`.
+    @Test func defaultCandidatePathsForHermesAreTheFourInstallerPathsInOrder() {
+        let hermes = CLIExecutableLocator.defaultCandidatePaths(kind: .hermes, homeDirectory: "/H")
+        #expect(hermes == Self.hermesCandidatesForH)
+
+        let claude = CLIExecutableLocator.defaultCandidatePaths(kind: .claude, homeDirectory: "/H")
+        let codex = CLIExecutableLocator.defaultCandidatePaths(kind: .codex, homeDirectory: "/H")
+        // Premise: the other lists are non-empty, so disjointness is not
+        // vacuous.
+        #expect(!claude.isEmpty && !codex.isEmpty, "premise: the Claude and Codex lists are populated")
+        #expect(Set(hermes).isDisjoint(with: Set(claude + codex)), "a Claude or Codex path is in the Hermes list: \(hermes)")
+    }
+
+    /// **Row L5, composition.** `allCandidatePaths(kind: .hermes, ...)` is
+    /// the four static entries only, even when the nvm lister returns a
+    /// version (nvm expansion is Codex-only). The lister here is non-empty
+    /// on purpose, for the reason
+    /// `allCandidatePathsForClaudeNeverExpandsNvmEvenWhenVersionsExist`
+    /// gives. This is the function both production locators call.
+    ///
+    /// Production edit that makes this fail: expand nvm for every kind;
+    /// return a Hermes list other than the four Q9 paths.
+    ///
+    /// **Predicted RED before implementation**: the list is `[]`.
+    @Test func allCandidatePathsForHermesNeverExpandsNvmEvenWhenVersionsExist() {
+        let paths = CLIExecutableLocator.allCandidatePaths(
+            kind: .hermes,
+            homeDirectory: "/H",
+            listVersions: { _ in ["v26.5.0"] }
+        )
+        #expect(paths == Self.hermesCandidatesForH)
+        #expect(!paths.contains { $0.contains("/.nvm/") }, "nvm entries in the Hermes list: \(paths)")
+
+        // Paired positive: the same lister does expand for Codex, so the
+        // absence above is the kind rule and not an inert lister.
+        let codex = CLIExecutableLocator.allCandidatePaths(kind: .codex, homeDirectory: "/H", listVersions: { _ in ["v26.5.0"] })
+        #expect(codex.contains("/H/.nvm/versions/node/v26.5.0/bin/codex"), "premise: the lister expands for Codex")
+    }
+
     @Test func emptyOverrideFallsBackToCandidateList() {
         let (defaults, suiteName) = makeDefaults()
         defer { defaults.removePersistentDomain(forName: suiteName) }

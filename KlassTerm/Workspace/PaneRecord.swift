@@ -26,7 +26,10 @@ nonisolated struct PaneRecord: Identifiable, Codable, Equatable, Sendable, Fetch
     var folderPath: String
     var displayName: String
     /// Holds whichever CLI's session id `cli` names - a Claude Code v4 uuid
-    /// for a `.claude` pane, a Codex UUIDv7 for a `.codex` pane. The column
+    /// for a `.claude` pane, a Codex UUIDv7 for a `.codex` pane, and for a
+    /// `.hermes` pane a UUID that KlassTerm mints itself and that is not a
+    /// Hermes session id: `HermesSessionHandle.title(for:)` turns it into
+    /// the title of the Hermes session the pane resumes. The column
     /// name stays `claudeSessionId` deliberately (Codex plan section 4.2): a
     /// mildly misleading name that everything already points at is cheaper
     /// than a mechanical rename buried inside the slice that introduces

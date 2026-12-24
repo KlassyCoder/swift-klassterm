@@ -42,10 +42,15 @@ struct EnvironmentSettingsView: View {
 
     @Environment(\.openWindow) private var openWindow
 
+    /// Hermes Agent Support Amendment 2 (D11, step 13): the settings intro,
+    /// which must not claim the variables reach every pane (Hermes Agent
+    /// panes never receive them).
+    static let introText = "These variables apply to Claude Code, Codex and Terminal panes; Hermes Agent panes do not receive them. A project's own variables are set in its Project Settings, in the Projects window."
+
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Text("These variables apply to every pane. A project's own variables are set in its Project Settings, in the Projects window.")
+                Text(Self.introText)
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)

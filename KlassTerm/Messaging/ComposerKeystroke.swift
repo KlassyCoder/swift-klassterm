@@ -43,7 +43,7 @@ nonisolated enum ComposerKeystroke {
         switch cli {
         case .claude:
             return classify(slice) == .draft
-        case .codex, .shell:
+        case .codex, .hermes, .shell:
             return true
         }
     }

@@ -180,7 +180,7 @@ nonisolated enum PeerAutoDeliverEligibility {
             return true
         case .codex:
             return true
-        case .shell:
+        case .hermes, .shell:
             return false
         }
     }

@@ -100,7 +100,9 @@ extension PaneWorkspace: PeerDirectory {
         switch cli {
         case .claude, .codex:
             return true
-        case .shell:
+        case .hermes, .shell:
+            // Hermes has no hook or messaging channel, so a message queued
+            // for it could never be delivered.
             return false
         }
     }

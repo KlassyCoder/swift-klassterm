@@ -106,7 +106,7 @@ struct CLILaunchPlanTests {
     /// and no longer over every case: a terminal pane never resumes
     /// (property SP-T1), which `TerminalPaneModelTests
     /// .aShellPlanIsAlwaysFreshAndNeverCarriesAnID` pins. The premise below
-    /// keeps its value of two, now stated as the exact filtered list.
+    /// states the exact filtered list, three since Hermes Agent Support.
     ///
     /// Production edit that makes this fail: move the `existingSessionID`
     /// check inside `plan`'s `.claude` case; or mark `.codex` as not
@@ -132,7 +132,12 @@ struct CLILaunchPlanTests {
         // run over both conversation CLIs and both ids, so a `contains`
         // that reads false because the loop body never executed is ruled
         // out.
-        #expect(conversationKinds == [.claude, .codex], "premise: exactly the two conversation CLIs were exercised above")
+        // Hermes Agent Support: a Hermes pane carries a resumable handle,
+        // so it is a conversation CLI too and resumes with an existing id.
+        // **Predicted RED before the Hermes implementation** on this
+        // premise: the stub's `carriesConversation` is `false` for
+        // `.hermes`, so the filtered list is `[.claude, .codex]`.
+        #expect(conversationKinds == [.claude, .codex, .hermes], "premise: exactly the three conversation CLIs were exercised above")
     }
 
     /// The `.claude` half of the split that replaced

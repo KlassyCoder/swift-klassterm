@@ -215,7 +215,7 @@ nonisolated struct UsageReport: Equatable, Sendable, Encodable {
         switch caller.cli {
         case .claude: break
         case .codex: if caller.codexSessionsRoot == nil { unknownReason = "secureCodexHome" }
-        case .shell: unknownReason = "noAccount"
+        case .hermes, .shell: unknownReason = "noAccount"
         }
 
         return UsageReport(

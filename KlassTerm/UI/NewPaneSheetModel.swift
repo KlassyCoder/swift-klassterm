@@ -287,7 +287,7 @@ nonisolated struct NewPaneSheetModel: Equatable, Sendable {
     /// Precedence: a pane type without a conversation, then no workstream,
     /// then no current project.
     func mcpSectionState(projects: [ProjectRecord], workstreamID: WorkstreamID?) -> NewPaneMCPSectionState {
-        guard paneType.carriesConversation else {
+        guard paneType.usesSessionMCPServers else {
             return .disabled(Self.noConversationMessage(for: paneType))
         }
         guard workstreamID != nil else { return .disabled(Self.noWorkstreamMessage) }
@@ -354,7 +354,7 @@ nonisolated struct NewPaneSheetModel: Equatable, Sendable {
         let section = mcpSectionState(projects: projects, workstreamID: workstreamID)
         // The catalog outranks the workstream and the project, but not the
         // pane type, which `mcpSectionState` alone decides.
-        if paneType.carriesConversation {
+        if paneType.usesSessionMCPServers {
             switch catalog {
             case .unavailable:
                 return .failed(reason: PaneMCPSelectionError.catalogUnavailable.message)
@@ -504,7 +504,7 @@ nonisolated struct NewPaneSheetModel: Equatable, Sendable {
     func carryDecision(projects: [ProjectRecord], workstreamID: WorkstreamID?, prompting: Bool) -> NewPaneMCPCarryDecision {
         guard let chosenServers else { return .nothingChosen }
         guard let required = requiredDraftContext(projects: projects, workstreamID: workstreamID) else { return .hold }
-        if !prompting || !paneType.carriesConversation || required.projectID == chosenServers.context.projectID {
+        if !prompting || !paneType.usesSessionMCPServers || required.projectID == chosenServers.context.projectID {
             return .carry(required)
         }
         return .ask(required)
@@ -563,7 +563,7 @@ nonisolated struct NewPaneSheetModel: Equatable, Sendable {
     /// reads it, so neither is held to the context.
     func openRequest(projects: [ProjectRecord], workstreamID: WorkstreamID?) -> NewPaneOpenRequest? {
         guard let workstreamID, let project = currentProject(in: projects) else { return nil }
-        if paneType.carriesConversation {
+        if paneType.usesSessionMCPServers {
             guard draftContext == requiredDraftContext(projects: projects, workstreamID: workstreamID) else {
                 return nil
             }

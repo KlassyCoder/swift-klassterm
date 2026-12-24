@@ -1484,7 +1484,7 @@ struct WorkstreamCloseTests {
         guard let groupClose = matchingBrace(in: source, open: groupOpen) else { return .other("unbalanced Group") }
         guard isBlank(source[source.index(after: elseClose)..<groupClose]) else { return .other("the Group wraps more than the rename if/else") }
 
-        guard let confirmRange = source.range(of: "onCloseWorkstream(true)") else { return .other("no confirmed close") }
+        guard let confirmRange = source.range(of: "onCloseWorkstream(true") else { return .other("no confirmed close") }
         guard let dialogRange = source[source.startIndex..<confirmRange.lowerBound].range(of: ".confirmationDialog(", options: .backwards) else { return .other("no dialog before the confirmed close") }
         guard dialogRange.lowerBound > groupClose else { return .other("the close dialog is inside the Group (a branch), not on it") }
         let between = source[source.index(after: groupClose)..<dialogRange.lowerBound]
@@ -1518,8 +1518,12 @@ struct WorkstreamCloseTests {
         let header = try Self.strippedSource("UI/WorkstreamHeaderRowView.swift")
         try #require(header.contains("struct WorkstreamHeaderRowView"), "scan premise: this is the header's source")
 
-        #expect(NewWorktreeTargetTests.occurrences(of: "onCloseWorkstream(false)", in: header) == 1, "the Close item does not ask first")
-        #expect(NewWorktreeTargetTests.occurrences(of: "onCloseWorkstream(true)", in: header) == 1, "the confirmed close is not called exactly once")
+        // Hermes Agent Support Amendment 2 (batch B6): prefixes, so both
+        // today's `onCloseWorkstream(false)` and I5's two-argument
+        // `onCloseWorkstream(false, false)` match; the second argument is
+        // pinned by `HermesTeardownAndStopTests` (row T7).
+        #expect(NewWorktreeTargetTests.occurrences(of: "onCloseWorkstream(false", in: header) == 1, "the Close item does not ask first")
+        #expect(NewWorktreeTargetTests.occurrences(of: "onCloseWorkstream(true", in: header) == 1, "the confirmed close is not called exactly once")
         #expect(NewWorktreeTargetTests.occurrences(of: ".confirmationDialog(", in: header) == 2, "the header does not carry both the delete and the close dialog")
         #expect(header.contains("\"Close \u{201C}\\(workstream.name)\u{201D}?\""), "the close dialog's title is not the pinned literal")
         #expect(header.contains("closeConfirmationMessage(activePaneNames:"), "the close dialog's message is not the pinned builder")
@@ -1630,7 +1634,11 @@ struct WorkstreamCloseTests {
     /// removed, so the removal cannot silently scan nothing.
     ///
     /// **Green before its implementation** (the chain already ships at
-    /// `fa94fb0`); mutation M-R4-6 proves it.
+    /// `fa94fb0`); mutation M-R4-6 proves it. Hermes Agent Support
+    /// (batch 5) widened the store-reading spelling to also accept a
+    /// trailing `, includesHermesPane:` argument, which row T4
+    /// (`HermesTeardownAndStopTests`) requires; the old exact spelling
+    /// would have made T4 and this row unsatisfiable together.
     ///
     /// Production edit that makes this fail: assign `[]` in the arm
     /// (M-R4-6); pass a literal array to `closeConfirmationMessage`; count
@@ -1652,7 +1660,11 @@ struct WorkstreamCloseTests {
         let callSites = lines.filter { line in !line.contains("func closeConfirmationMessage(") && !line.contains("func closeConfirmationButtonTitle(") }.joined(separator: "\n")
 
         let messageCalls = NewWorktreeTargetTests.occurrences(of: "closeConfirmationMessage(activePaneNames:", in: callSites)
+        // Hermes Agent Support Amendment 1, step 9: the call may also pass
+        // `includesHermesPane:` (row T4 requires it), so a store-reading
+        // call is the store followed by `)` or by `, includesHermesPane:`.
         let messageCallsReadingTheStore = NewWorktreeTargetTests.occurrences(of: "closeConfirmationMessage(activePaneNames: pendingCloseActivePaneNames)", in: callSites)
+            + NewWorktreeTargetTests.occurrences(of: "closeConfirmationMessage(activePaneNames: pendingCloseActivePaneNames, includesHermesPane:", in: callSites)
         let buttonCalls = NewWorktreeTargetTests.occurrences(of: "closeConfirmationButtonTitle(count:", in: callSites)
         let buttonCallsCountingTheStore = NewWorktreeTargetTests.occurrences(of: "closeConfirmationButtonTitle(count: pendingCloseActivePaneNames.count)", in: callSites)
         #expect(messageCallsReadingTheStore >= 1, "the message does not read the stored names")

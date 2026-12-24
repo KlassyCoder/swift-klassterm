@@ -207,7 +207,7 @@ final class PaneSession: ChildProcessPortDelegate, Identifiable {
     func noteDiscoveredSessionID(_ sessionID: UUID) -> Bool {
         // Pane Actions slice 3, property SP-T1: a terminal pane never
         // mints, persists or adopts a session id, however one might arrive.
-        guard cli.carriesConversation else { return false }
+        guard cli.supportsPerSpawnChannels else { return false }
         if let existing = claudeSessionID {
             if existing == sessionID, cli == .codex {
                 codexStoredIDConfirmedThisGeneration = true
@@ -222,9 +222,10 @@ final class PaneSession: ChildProcessPortDelegate, Identifiable {
                     break
                 case .codex:
                     Log.session.error("PaneSession: a discovered session id (\(sessionID, privacy: .public)) disagrees with the stored one (\(existing, privacy: .public)) for \(self.identity.folderPath, privacy: .public); ignoring it")
-                case .shell:
-                    // Unreachable: the guard above returns before a
-                    // terminal pane ever reaches here.
+                case .hermes, .shell:
+                    // Unreachable: the guard above returns before a Hermes
+                    // or terminal pane ever reaches here
+                    // (`supportsPerSpawnChannels` is `false` for both).
                     break
                 }
             }
@@ -445,6 +446,10 @@ final class PaneSession: ChildProcessPortDelegate, Identifiable {
             return .available
         case .codex:
             return .unavailable("Codex does not report when it is blocked")
+        case .hermes:
+            // Hermes sessions run in a shared gateway; no hook reaches this
+            // pane, so KlassTerm never learns its state.
+            return .unavailable("Hermes Agent does not report its state to KlassTerm")
         case .shell:
             // A terminal pane has no hooks at all, so "blocked" is not a
             // concept that applies to it.
@@ -1113,8 +1118,8 @@ final class PaneSession: ChildProcessPortDelegate, Identifiable {
     /// with `.preflightFailed` naming the variable (rows V13 to V15,
     /// property SP-V5); a `.success` becomes `ChildEnvironment.make`'s
     /// `userVariables`. `nil` (never wired) means no user variables.
-    ///
-    /// STUB (test-first): declared, never consulted.
+    /// Not consulted for a CLI whose `receivesKlassTermEnvironment` is
+    /// `false` (Hermes, SP-H9).
     var onNeedsUserEnvironment: (() -> Result<[EnvironmentEntry], UserEnvironmentFailure>)?
 
     /// MCP Server Definitions (plan section 5.4). `PaneWorkspace.wire(_:)`
@@ -1919,8 +1924,18 @@ final class PaneSession: ChildProcessPortDelegate, Identifiable {
         // after preflight and BEFORE anything is minted, written or
         // started - a refused read must leave this pane exactly as it was
         // before this attempt. `nil` (never wired) means no user variables.
+        //
+        // Hermes Agent Support (SP-H9): a Hermes child gets the base
+        // environment only. A Hermes client that has to start the shared
+        // gateway hands it a copy of its own environment, so a user variable
+        // (or a Keychain-sourced one) would become a daemon's launch
+        // environment. The callback is not called for such a CLI, so a
+        // Keychain failure never blocks a Hermes spawn and no Keychain item
+        // is read.
         let userVariables: [EnvironmentEntry]
-        switch onNeedsUserEnvironment?() ?? .success([]) {
+        let userEnvironmentResult: Result<[EnvironmentEntry], UserEnvironmentFailure> =
+            cli.receivesKlassTermEnvironment ? (onNeedsUserEnvironment?() ?? .success([])) : .success([])
+        switch userEnvironmentResult {
         case .success(let entries):
             userVariables = entries
             // Amendment 7 finding 1: recorded regardless of `cli`, so the
@@ -1959,7 +1974,7 @@ final class PaneSession: ChildProcessPortDelegate, Identifiable {
         // above already has. `nil` (never wired) means no MCP servers.
         var mcpServerArguments: [String] = []
         var mcpSecretEntries: [EnvironmentEntry] = []
-        if cli.carriesConversation, let onNeedsMCPServers {
+        if cli.supportsPerSpawnChannels, let onNeedsMCPServers {
             // Row R33's session half: an empty resolved `CODEX_HOME` counts
             // as unset, same as `CLAUDE_CONFIG_DIR` above.
             let resolvedCodexHome = userVariables.first(where: { $0.name == "CODEX_HOME" })?.value
@@ -1996,9 +2011,9 @@ final class PaneSession: ChildProcessPortDelegate, Identifiable {
                         }
                     case .codex:
                         mcpServerArguments = MCPLaunchConfig.codexArguments(inputs.servers)
-                    case .shell:
-                        // Unreachable: `cli.carriesConversation` is `false`
-                        // for `.shell`.
+                    case .hermes, .shell:
+                        // Unreachable: `cli.supportsPerSpawnChannels` is
+                        // `false` for `.hermes` and `.shell`.
                         break
                     }
                     mcpSecretEntries = inputs.secretEntries
@@ -2087,7 +2102,7 @@ final class PaneSession: ChildProcessPortDelegate, Identifiable {
         // default rather than ever becoming `.unavailable("attention
         // listener not ready")`, which is what would badge a shell pane
         // "Attention unavailable".
-        if cli.carriesConversation {
+        if cli.supportsPerSpawnChannels {
             let mintedToken = SpawnToken.mint()
             if let port = onNeedsHookListenerPort?() {
                 do {
@@ -2124,9 +2139,9 @@ final class PaneSession: ChildProcessPortDelegate, Identifiable {
                         // counterpart above - every conversation-carrying
                         // pane registers the synchronous `/deliver` hooks.
                         writtenArguments = try HookConfigWriter.codexArguments(paneID: id, attempt: thisSpawnAttempt, token: mintedToken, port: port, deliverHooks: true)
-                    case .shell:
-                        // Unreachable: `cli.carriesConversation` is `false`
-                        // for `.shell`.
+                    case .hermes, .shell:
+                        // Unreachable: `cli.supportsPerSpawnChannels` is
+                        // `false` for `.hermes` and `.shell`.
                         writtenArguments = []
                     }
                     justWrittenHookConfigAttempt = thisSpawnAttempt
@@ -2144,9 +2159,9 @@ final class PaneSession: ChildProcessPortDelegate, Identifiable {
                                 messagingArguments = try MessagingConfigWriter.claudeArguments(paneID: id, attempt: thisSpawnAttempt, token: mintedToken, port: port)
                             case .codex:
                                 messagingArguments = try MessagingConfigWriter.codexArguments(paneID: id, attempt: thisSpawnAttempt, token: mintedToken, port: port)
-                            case .shell:
-                                // Unreachable: `cli.carriesConversation` is
-                                // `false` for `.shell`.
+                            case .hermes, .shell:
+                                // Unreachable: `cli.supportsPerSpawnChannels`
+                                // is `false` for `.hermes` and `.shell`.
                                 messagingArguments = []
                             }
                             messagingState = .available
@@ -2196,7 +2211,9 @@ final class PaneSession: ChildProcessPortDelegate, Identifiable {
         // inherited from `ProcessInfo`.
         let environment = ChildEnvironment.make(
             homeDirectory: homeDirectory,
-            paneID: id,
+            // No `KLASSTERM_PANE_ID` for a CLI that does not receive
+            // KlassTerm's environment (Hermes, SP-H9).
+            paneID: cli.receivesKlassTermEnvironment ? id : nil,
             executableDirectory: executableDirectory,
             shellPath: cli == .shell ? executablePath : nil,
             userVariables: ClaudeAutoCompactionPolicy.childUserVariables(userVariables, windowTokens: claudeWindowTokens),

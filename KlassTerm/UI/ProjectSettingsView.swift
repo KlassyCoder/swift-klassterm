@@ -194,7 +194,7 @@ struct ProjectSettingsView: View {
 
     private var environmentTab: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text(globalVariablesNote)
+            Text(Self.globalVariablesNote(count: model.globalVariableCount))
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .padding([.horizontal, .top])
@@ -211,9 +211,13 @@ struct ProjectSettingsView: View {
         }
     }
 
-    private var globalVariablesNote: String {
-        let count = model.globalVariableCount
-        return "\(count) global \(count == 1 ? "variable also applies" : "variables also apply") to this project's panes."
+    /// Hermes Agent Support review round 2, row 21: the global-variables
+    /// note for `count` global variables, which must not claim they reach
+    /// every pane of the project (Hermes Agent panes receive none).
+    static func globalVariablesNote(count: Int) -> String {
+        count == 1
+            ? "1 global variable also applies to this project's Claude Code, Codex and Terminal panes; Hermes Agent panes do not receive it."
+            : "\(count) global variables also apply to this project's Claude Code, Codex and Terminal panes; Hermes Agent panes do not receive them."
     }
 
     // MARK: - Display

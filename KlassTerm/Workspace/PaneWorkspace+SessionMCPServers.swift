@@ -69,8 +69,8 @@ extension PaneWorkspace {
         do {
             let project = try workstreamChooserProject(projectID, expectedFolderPath: expectedFolderPath,
                                                        workstreamID: workstreamID, inWindow: inWindow)
-            let selection = cli.carriesConversation ? draft.selection : .inherited
-            if cli.carriesConversation {
+            let selection = cli.supportsPerSpawnChannels ? draft.selection : .inherited
+            if cli.supportsPerSpawnChannels {
                 try validateMCPSelectionDraft(draft, original: .explicit([]), projectID: projectID, workstreamID: workstreamID)
             }
             let pane = openPane(record: project, workstreamID: workstreamID, cli: cli, mcpSelection: selection)
@@ -251,7 +251,7 @@ extension PaneWorkspace {
     private func sessionMCPEditPane(paneID: PaneID, inWindow windowID: WindowID) throws -> (pane: PaneSession, record: PaneRecord) {
         guard !database.isReadOnly, !workstreams.isReadOnly else { throw PaneMCPSelectionError.readOnly }
         guard let runtime = runtime(id: paneID) else { throw PaneMCPSelectionError.unavailablePane }
-        guard case .terminal(let pane) = runtime, pane.cli.carriesConversation else {
+        guard case .terminal(let pane) = runtime, pane.cli.supportsPerSpawnChannels else {
             throw PaneMCPSelectionError.unsupportedPane
         }
         guard let record = workstreams.panesByWorkstream[pane.workstreamID]?.first(where: { $0.id == paneID }) else {

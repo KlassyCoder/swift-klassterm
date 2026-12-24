@@ -919,7 +919,8 @@ extension PaneWorkspace {
                 await self.runCodexPeerQueue(paneID: paneID, flightID: flightID, request: request)
             }
             codexPeerQueueFlights[paneID] = CodexPeerQueueFlight(id: flightID, request: request, task: task)
-        case .shell:
+        case .hermes, .shell:
+            // Neither is an auto-deliver target (`isOffered(cli:)`).
             return
         }
     }

@@ -161,7 +161,15 @@ struct ClaudeAutoCompactionSpawnTests {
     /// shell launch, or its value would reach their argv), or if the Claude
     /// block reads the Codex callback. Every arm includes a Claude permit
     /// that must read once and carry the pair.
-    @Test(arguments: [CLIKind.codex, CLIKind.shell, CLIKind.claude])
+    ///
+    /// Hermes Agent Support, row S8: the `.hermes` arm fails if
+    /// PaneSession.attemptSpawn reads either auto-compaction callback for a
+    /// Hermes launch (the throwing callbacks would refuse it), or if the
+    /// Hermes resume argv is not exactly `["chat", "-c", <title>]` with the
+    /// title written out by hand below for the fixture UUID. **Predicted RED
+    /// at the stub** on the argv only (`["STUB"]`); both zero-read
+    /// assertions pass at the stub (the reads are `cli ==` gated in base).
+    @Test(arguments: [CLIKind.codex, CLIKind.shell, CLIKind.claude, CLIKind.hermes])
     func otherCLICallbacksAreNeverRead(cli: CLIKind) throws {
         let id = try S.sessionID()
         let claudePermit = try S.make(cli: .claude, sessionID: id)
@@ -205,6 +213,18 @@ struct ClaudeAutoCompactionSpawnTests {
             #expect(claudeReads == 0)
             #expect(codexReads == 0)
             #expect(request.arguments == ["-l"])
+        case .hermes:
+            // Row S8. The title is the fixture UUID
+            // 12345678-1234-4234-8234-123456789ABC lowercased between the
+            // literal prefix and suffix (Amendment 2 section 5.1), written
+            // out by hand: 10 + 36 + 16 = 62 characters. Predicted RED at
+            // the B6 stub (this arm only): the argv line, because the stub
+            // still builds Amendment 1's 100-character title.
+            let title = "KlassTerm 12345678-1234-4234-8234-123456789abc - do not rename"
+            #expect(title.count == 62, "premise: the hand-written Hermes title is 62 characters")
+            #expect(claudeReads == 0)
+            #expect(codexReads == 0)
+            #expect(request.arguments == ["chat", "-c", title])
         }
         #expect(cli == .claude || !request.arguments.contains("--autocompact"))
     }

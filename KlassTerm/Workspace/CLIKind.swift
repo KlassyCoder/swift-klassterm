@@ -13,6 +13,10 @@ import os
 nonisolated enum CLIKind: String, CaseIterable, Codable, Equatable, Sendable {
     case claude = "claude"
     case codex = "codex"
+    /// Hermes Agent Support: a pane running `hermes chat`. Its sessions run
+    /// in a shared gateway, so it takes none of the per-spawn channels (see
+    /// `supportsPerSpawnChannels`).
+    case hermes = "hermes"
     /// Pane Actions slice 3: a terminal pane running the user's login
     /// shell.
     case shell = "shell"
@@ -24,6 +28,8 @@ nonisolated enum CLIKind: String, CaseIterable, Codable, Equatable, Sendable {
             return "Claude Code"
         case .codex:
             return "Codex"
+        case .hermes:
+            return "Hermes Agent"
         case .shell:
             return "Terminal"
         }
@@ -43,6 +49,8 @@ nonisolated enum CLIKind: String, CaseIterable, Codable, Equatable, Sendable {
             return "asterisk"
         case .codex:
             return "hexagon"
+        case .hermes:
+            return "paperplane"
         case .shell:
             return "terminal"
         }
@@ -55,20 +63,62 @@ nonisolated enum CLIKind: String, CaseIterable, Codable, Equatable, Sendable {
             return .claude
         case .codex:
             return .codex
+        case .hermes:
+            return .neutral
         case .shell:
             return .neutral
         }
     }
 
     /// Pane Actions slice 3: whether this CLI's panes carry a conversation
-    /// (a session id, a resume, hooks). Only the terminal kind does not: a
-    /// shell pane never mints or resumes an id and never wires hooks.
+    /// (a session id, a resume). Only the terminal kind does not: a shell
+    /// pane never mints or resumes an id. A Hermes pane carries one, but
+    /// not the hook or MCP channels; those gate on
+    /// `supportsPerSpawnChannels`.
     var carriesConversation: Bool {
         switch self {
-        case .claude, .codex:
+        case .claude, .codex, .hermes:
             return true
         case .shell:
             return false
+        }
+    }
+
+    /// Hermes Agent Support: whether KlassTerm can hand this CLI per-pane
+    /// hooks and MCP servers at launch. It gates the hook, messaging, MCP
+    /// and discovered-session-id paths. Hermes cannot take them: its
+    /// sessions run in a shared gateway that KlassTerm cannot configure per
+    /// pane.
+    var supportsPerSpawnChannels: Bool {
+        switch self {
+        case .claude, .codex:
+            return true
+        case .hermes, .shell:
+            return false
+        }
+    }
+
+    /// Hermes Agent Support: whether a pane of this CLI receives KlassTerm's
+    /// environment (user variables and `KLASSTERM_PANE_ID`). A Hermes client
+    /// can start a shared gateway that freezes its environment, so a Hermes
+    /// child gets the base environment only. Exhaustive, no `default:`.
+    var receivesKlassTermEnvironment: Bool {
+        switch self {
+        case .claude, .codex, .shell:
+            return true
+        case .hermes:
+            return false
+        }
+    }
+
+    /// Hermes Agent Support: what this CLI's panes lack, rendered by
+    /// `CLIChooser`. `nil` for every CLI that takes the full channel set.
+    var capabilityLimitsDisclosure: String? {
+        switch self {
+        case .claude, .codex, .shell:
+            return nil
+        case .hermes:
+            return "Hermes Agent runs its sessions in a shared background gateway that KlassTerm cannot configure per pane, so Hermes panes have no attention status, no peer messaging, and no KlassTerm MCP servers; they use your Hermes configuration and do not receive KlassTerm's environment variables. Closing a pane disconnects it from the session and may leave a running turn going."
         }
     }
 
@@ -79,6 +129,8 @@ nonisolated enum CLIKind: String, CaseIterable, Codable, Equatable, Sendable {
     var closeSignal: Int32 {
         switch self {
         case .claude, .codex:
+            return SIGTERM
+        case .hermes:
             return SIGTERM
         case .shell:
             return SIGHUP
@@ -97,7 +149,7 @@ nonisolated enum CLIKind: String, CaseIterable, Codable, Equatable, Sendable {
     /// source (V-CX2) is narrowed, not closed, so "any other hook Codex
     /// loads for that session" is the claim this text can actually make.
     ///
-    /// Exhaustive switch, no `default:` (row DS7): a third CLI must fail to
+    /// Exhaustive switch, no `default:` (row DS7): a new CLI case must fail to
     /// compile here until someone decides what it discloses, rather than
     /// silently defaulting to "nothing".
     var hookTrustDisclosure: String? {
@@ -106,6 +158,9 @@ nonisolated enum CLIKind: String, CaseIterable, Codable, Equatable, Sendable {
             return nil
         case .codex:
             return "Codex panes launch with --dangerously-bypass-hook-trust. KlassTerm's attention and resume depend on it, and it also lets any other hook Codex loads for that session run without asking you to trust it first."
+        case .hermes:
+            // KlassTerm passes Hermes no trust-widening flag.
+            return nil
         case .shell:
             return nil
         }
@@ -130,7 +185,7 @@ nonisolated enum CLIKind: String, CaseIterable, Codable, Equatable, Sendable {
     /// must degrade ONE FIELD to `.claude`, never throw and take the whole
     /// `loadAll()` snapshot with it. `GRDBWorkstreamStore.loadAll` fetches
     /// every pane in one `fetchAll`, so a single hand-edited row, a
-    /// downgrade from a build with a third CLI, or any future value would
+    /// downgrade from a build with a newer CLI case, or any future value would
     /// otherwise lose every pane the user has.
     ///
     /// Modelled on `HookEvent`'s "never throw the whole thing away for one

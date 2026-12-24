@@ -95,4 +95,32 @@ struct NewWorktreeSheetCaptionTests {
         #expect(caption.contains("may"), "row WT3 is unverified, so the caption must not promise a prompt: \(caption)")
         #expect(caption.contains("session id"), "the caption drops the one consequence F4 and F11 do support: \(caption)")
     }
+
+    // MARK: - Hermes row U-3
+
+    /// **Hermes row U-3.** The `.hermes` caption is the plan's step 7
+    /// literal, which claims only what KlassTerm does (it names the Hermes
+    /// session for the pane and does not wait on a trust prompt), and does
+    /// not name another product.
+    ///
+    /// Production edit that makes this fail: return the Claude or Codex
+    /// caption for `.hermes`, or reword it. **Predicted RED**: `"STUB"`.
+    @Test func theHermesCaptionIsThePlansLiteral() {
+        let caption = NewWorktreeSheet.workspaceTrustCaption(for: .hermes)
+        #expect(caption == "A Hermes Agent pane opens a new Hermes session named for this pane in the new worktree; KlassTerm does not wait on a workspace-trust prompt for it.")
+        #expect(!caption.contains("Claude Code") && !caption.contains("Codex"), "the Hermes caption names another product: \(caption)")
+    }
+
+    /// **Hermes row U-3, the other kinds byte-identical.** The Codex and
+    /// shell captions are pinned to their literals at the base commit (the
+    /// Claude one already is, above), so adding the `.hermes` arm cannot
+    /// reword a neighbour.
+    ///
+    /// Production edit that makes this fail: any change to the `.codex` or
+    /// `.shell` arm. **Declared characterisation row: predicted GREEN
+    /// before and after the Hermes implementation.**
+    @Test func theCodexAndShellCaptionsAreUnchangedByHermes() {
+        #expect(NewWorktreeSheet.workspaceTrustCaption(for: .codex) == "A brand-new worktree folder is not yet trusted by Codex, so the pane may open on a workspace-trust prompt; until it is accepted the session has not started and the pane has no session id.")
+        #expect(NewWorktreeSheet.workspaceTrustCaption(for: .shell) == "A terminal pane opens the login shell directly; there is no workspace-trust prompt and no session id to wait on.")
+    }
 }

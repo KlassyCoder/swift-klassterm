@@ -292,9 +292,10 @@ nonisolated struct PaneAttentionSignal: Equatable, Sendable {
                 // and the user, so the event alone never means a human is
                 // blocked.
                 return nil
-            case .shell:
+            case .hermes, .shell:
                 // Pane Actions slice 3: a terminal pane registers no hook
-                // token, so no event can reach it (row T17).
+                // token, so no event can reach it (row T17). Hermes
+                // registers none either (Hermes Agent Support, D11).
                 return nil
             }
         case "Notification":

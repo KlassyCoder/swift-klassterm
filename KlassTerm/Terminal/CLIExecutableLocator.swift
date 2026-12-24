@@ -70,6 +70,8 @@ struct CLIExecutableLocator {
             return "KlassTermClaudePath"
         case .codex:
             return "KlassTermCodexPath"
+        case .hermes:
+            return "KlassTermHermesPath"
         case .shell:
             return "KlassTermShellPath"
         }
@@ -97,6 +99,13 @@ struct CLIExecutableLocator {
                 "\(homeDirectory)/.local/bin/codex",
                 "/opt/homebrew/bin/codex",
                 "/usr/local/bin/codex",
+            ]
+        case .hermes:
+            return [
+                "\(homeDirectory)/.local/bin/hermes",
+                "/opt/homebrew/bin/hermes",
+                "/usr/local/bin/hermes",
+                "/Applications/Hermes Agent.app/Contents/Resources/agent-payload/bin/hermes",
             ]
         case .shell:
             return shellCandidatePaths(loginShell: LoginShell.passwdShell())

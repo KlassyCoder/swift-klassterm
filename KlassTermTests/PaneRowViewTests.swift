@@ -215,4 +215,24 @@ struct PaneRowViewTests {
         // satisfied by returning "" for Codex.
         #expect(!codex.isEmpty)
     }
+
+    /// **Hermes row S11 (Q5).** A Hermes pane registers no hook token, so
+    /// its row shows no hook-channel badge in ANY channel state; it would
+    /// otherwise sit on every Hermes pane forever. The Claude and Codex
+    /// strings for the same unavailable states are the paired positives
+    /// and stay byte-identical.
+    ///
+    /// Production edit that makes this fail: give `.hermes` Claude's
+    /// "Attention unavailable" arm, or drop it from the early guard.
+    /// **Predicted RED**: `"STUB"` for `.unavailable` and `.silent`.
+    @Test func aHermesPaneShowsNoHookChannelBadgeInAnyState() {
+        let all: [HookChannelState] = [.unknown, .awaitingHandshake, .live, .unavailable("token registration refused"), .silent]
+        for state in all {
+            #expect(PaneRowView.hookChannelBadge(for: state, cli: .hermes) == nil, "a Hermes pane was badged in \(state)")
+        }
+        for state in [HookChannelState.unavailable("token registration refused"), .silent] {
+            #expect(PaneRowView.hookChannelBadge(for: state, cli: .claude) == "Attention unavailable")
+            #expect(PaneRowView.hookChannelBadge(for: state, cli: .codex) == "Attention unavailable - session will not resume")
+        }
+    }
 }

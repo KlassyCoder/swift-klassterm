@@ -328,7 +328,16 @@ struct CodexNetworkAccessSpawnTests {
     /// callback would refuse a legitimate Claude or shell launch, or a value
     /// would reach their argv. The Codex permit must read once and carry the
     /// pair, so the zero-read assertion cannot pass on a path that never reads.
-    @Test(arguments: [CLIKind.claude, CLIKind.shell])
+    ///
+    /// Hermes Agent Support, row S8b: the `.hermes` arm resumes a Hermes
+    /// pane with the same stored id and expects argv exactly
+    /// `["chat", "-c", <title>]` (title written out by hand below), no
+    /// network element and no `--no-daemon`. **Predicted RED at the stub**
+    /// on the argv (`["STUB"]`). The zero-read half is **declared green
+    /// before implementation** (Amendment 1 section 7: the read is
+    /// `cli == .codex` gated in base); the mutation that must turn it red is
+    /// gating the read on `cli != .claude`.
+    @Test(arguments: [CLIKind.claude, CLIKind.shell, CLIKind.hermes])
     func otherCLIsNeverReadTheNetworkSetting(cli: CLIKind) throws {
         let id = try S.sessionID()
         let codex = try S.make(sessionID: id)
@@ -353,7 +362,24 @@ struct CodexNetworkAccessSpawnTests {
 
         let request = try S.requireRunningRequest(f)
         #expect(otherReads == 0)
-        #expect(request.arguments == (cli == .shell ? ["-l"] : ["--resume", id.uuidString]))
+        let expected: [String]
+        switch cli {
+        case .shell:
+            expected = ["-l"]
+        case .hermes:
+            // The fixture UUID 12345678-1234-4234-8234-123456789ABC
+            // lowercased between Amendment 2's literal prefix and suffix
+            // (section 5.1): 10 + 36 + 16 = 62 characters. Predicted RED at
+            // the B6 stub (this arm only): `request.arguments == expected`,
+            // because the stub still builds Amendment 1's 100-character
+            // title.
+            let title = "KlassTerm 12345678-1234-4234-8234-123456789abc - do not rename"
+            #expect(title.count == 62, "premise: the hand-written Hermes title is 62 characters")
+            expected = ["chat", "-c", title]
+        case .claude, .codex:
+            expected = ["--resume", id.uuidString]
+        }
+        #expect(request.arguments == expected)
         #expect(Self.networkElements(request.arguments).isEmpty)
         #expect(!request.arguments.contains("--no-daemon"))
         #expect(f.session.launchedCodexNetworkAccess == nil)

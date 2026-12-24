@@ -56,6 +56,12 @@ import Foundation
 /// append to the same transcript exactly as Claude Code's does (F10), so
 /// the persisted-id-never-goes-stale half carries over unchanged.
 ///
+/// **Hermes mints like Claude, but the id names a title.** `hermes chat -c
+/// <title> --create-if-missing` creates (or attaches to) the session with
+/// that title; `hermes chat -c <title>` resumes it. The minted UUID is
+/// persisted before spawn and `HermesSessionHandle.title(for:)` turns it
+/// into the title, so a Hermes session id is never captured.
+///
 /// `nonisolated struct`: pure data, constructed and compared without any
 /// actor hop.
 nonisolated struct CLILaunchPlan: Equatable {
@@ -115,6 +121,14 @@ nonisolated struct CLILaunchPlan: Equatable {
             // `hookArguments + plan.arguments` and F12 measured that every
             // global option must precede `resume`.
             return ["resume", sessionID.uuidString]
+        case (.hermes, .fresh(let sessionID, _)):
+            // Unreachable with `nil`: `plan` always mints one for `.hermes`.
+            guard let sessionID else { return [] }
+            return ["chat", "-c", HermesSessionHandle.title(for: sessionID), "--create-if-missing"]
+        case (.hermes, .resume(let sessionID)):
+            // Never `--create-if-missing` on a resume: a renamed or deleted
+            // session must miss, not silently open an empty conversation.
+            return ["chat", "-c", HermesSessionHandle.title(for: sessionID)]
         case (.shell, _):
             // Row T2: a terminal pane always execs its login shell with
             // `-l`, regardless of `mode` (which `plan` always makes
@@ -161,7 +175,9 @@ nonisolated struct CLILaunchPlan: Equatable {
             return CLILaunchPlan(kind: kind, mode: .resume(sessionID: existingSessionID))
         }
         switch kind {
-        case .claude:
+        case .claude, .hermes:
+            // Hermes mints like Claude, but the id names a Hermes session
+            // title (`HermesSessionHandle`), not a Hermes session id.
             return CLILaunchPlan(kind: kind, mode: .fresh(sessionID: UUID(), mintToken: MintToken()))
         case .codex:
             // `nil`, not a minted id: Codex mints its own and only reports
