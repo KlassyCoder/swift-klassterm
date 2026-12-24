@@ -540,15 +540,11 @@ nonisolated struct AIProviderRowSummary: Identifiable, Equatable, Sendable {
     let canEdit: Bool
     let canDelete: Bool
     /// The standing conversation approval line, or `nil` when the provider
-    /// has none (or approvals could not be read). STUB (test-first): never
-    /// set by `make`.
+    /// has none (or approvals could not be read).
     var conversationApprovalText: String? = nil
-    /// Whether the row's Revoke button is enabled. STUB (test-first): never
-    /// set by `make`.
+    /// Whether the row's Revoke button is enabled.
     var canRevokeConversationApproval: Bool = false
 
-    /// STUB (test-first): `conversationApproval` is ignored; the body is
-    /// unchanged.
     static func make(record: AIProviderRecord, isReadOnly: Bool, conversationApproval: AIProviderConversationApproval? = nil) -> AIProviderRowSummary {
         let kindTag: String
         switch record.kind {
@@ -577,7 +573,11 @@ nonisolated struct AIProviderRowSummary: Identifiable, Equatable, Sendable {
             isEnabled: record.isEnabled,
             canToggleEnabled: !isReadOnly && isSupported,
             canEdit: !isReadOnly && isSupported,
-            canDelete: !isReadOnly
+            canDelete: !isReadOnly,
+            conversationApprovalText: conversationApproval.map {
+                "Conversations allowed without asking: \($0.origin.displayName)"
+            },
+            canRevokeConversationApproval: conversationApproval != nil && !isReadOnly
         )
     }
 }
@@ -612,13 +612,20 @@ final class AIProviderSettingsModel {
     }
 
     var rows: [AIProviderRowSummary] {
-        registry.providers.map { AIProviderRowSummary.make(record: $0, isReadOnly: registry.isReadOnly) }
+        registry.providers.map {
+            AIProviderRowSummary.make(
+                record: $0,
+                isReadOnly: registry.isReadOnly,
+                conversationApproval: registry.conversationApproval(for: $0.id)
+            )
+        }
     }
 
     var statusMessages: [String] {
         var lines: [String] = []
         if let loadFailure = registry.loadFailure { lines.append(loadFailure) }
         if registry.isReadOnly { lines.append("Provider settings are read-only.") }
+        if let approvalFailure = registry.conversationApprovalLoadFailure { lines.append(approvalFailure) }
         return lines
     }
 
@@ -740,11 +747,18 @@ final class AIProviderSettingsModel {
         pendingDeletionID = nil
     }
 
-    /// STUB (test-first): no-op; revokes nothing and sets no message.
-    func revokeConversationApproval(id: UUID) {}
+    /// Revokes the provider's conversation approval; the next send asks again.
+    func revokeConversationApproval(id: UUID) {
+        message = registry.revokeConversationApproval(providerID: id)
+            ? nil
+            : "Could not revoke the conversation approval."
+    }
 
-    /// STUB (test-first): no-op.
-    func reloadConversationApprovals() {}
+    /// Re-reads the approvals, so a failed earlier read can recover when
+    /// Settings reopens.
+    func reloadConversationApprovals() {
+        registry.reloadConversationApprovals()
+    }
 }
 
 private extension AIProviderKind {
@@ -811,6 +825,7 @@ struct AIProviderSettingsView: View {
             }
         }
         .padding()
+        .onAppear { settings.reloadConversationApprovals() }
         .sheet(item: Binding(
             get: { settings.editor },
             // Deliberately unscoped (Amendment 1, finding 2 - rejected the
@@ -878,6 +893,14 @@ private struct AIProviderRowView: View {
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
                 .truncationMode(.middle)
+            if let approvalText = row.conversationApprovalText {
+                HStack {
+                    Text(approvalText).font(.caption).foregroundStyle(.secondary)
+                    Button("Revoke") { settings.revokeConversationApproval(id: row.id) }
+                        .disabled(!row.canRevokeConversationApproval)
+                        .accessibilityLabel("Revoke conversation approval for \(row.name)")
+                }
+            }
         }
     }
 
