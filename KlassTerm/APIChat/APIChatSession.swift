@@ -186,8 +186,8 @@ final class APIChatSession: Identifiable {
         return .started
     }
 
-    /// True when the pending consent is for resending a failed turn rather
-    /// than sending the composer draft, so the prompt can say what is sent.
+    /// True when the pending consent is for resending a failed or interrupted
+    /// turn rather than sending the composer draft, so the prompt can say what is sent.
     var pendingConsentIsForRetry: Bool {
         if case .retry? = pendingDestinationAction { return true }
         return false
@@ -418,10 +418,7 @@ final class APIChatSession: Identifiable {
             if record.providerId != update.providerID {
                 destinationApprovalNotice = nil
                 // A pending prompt names the previous provider's destination.
-                if pendingDestinationConsent != nil {
-                    setPendingDestinationConsent(nil)
-                    pendingDestinationAction = nil
-                }
+                withdrawPendingDestinationConsent()
             }
             record.providerId = update.providerID
             record.model = update.model

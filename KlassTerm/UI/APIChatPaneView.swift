@@ -117,7 +117,7 @@ struct APIChatPaneView: View {
     @Bindable var session: APIChatSession
     let providers: AIProviderRegistry
     @State private var composerHandle = APIChatComposerHandle()
-    @State private var composerHeight = APIChatComposerMetrics.height(contentHeight: 0, lineHeight: 0, verticalInset: 0)
+    @State private var composerHeight = APIChatComposerMetrics.height(contentHeight: 0, lineHeight: 0, verticalInset: APIChatComposerMetrics.verticalInset)
     @State private var modelDraft = ""
     @State private var providerDraft: UUID?
     @State private var systemPromptDraft = ""
