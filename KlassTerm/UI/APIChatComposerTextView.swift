@@ -11,10 +11,17 @@ nonisolated enum APIChatComposerKeyPolicy {
     static let returnKeyCode: UInt16 = 36
     static let keypadEnterKeyCode: UInt16 = 76
 
-    /// STUB (test-first): sentinel `.passThrough` for every input.
+    /// Only exactly Command plus Return or keypad Enter submits. Caps Lock,
+    /// numeric-pad, function, and device-dependent bits are ignored. Marked
+    /// text (IME composition) passes through so the composition continues,
+    /// and a held chord is consumed after its first event.
     static func action(keyCode: UInt16, modifierFlags: NSEvent.ModifierFlags,
                        hasMarkedText: Bool, isARepeat: Bool = false) -> APIChatComposerKeyAction {
-        .passThrough
+        guard keyCode == returnKeyCode || keyCode == keypadEnterKeyCode else { return .passThrough }
+        let compared: NSEvent.ModifierFlags = [.shift, .control, .option, .command]
+        guard modifierFlags.intersection(compared) == [.command] else { return .passThrough }
+        if hasMarkedText { return .passThrough }
+        return isARepeat ? .consume : .submit
     }
 }
 
@@ -23,19 +30,40 @@ nonisolated enum APIChatComposerMetrics {
     static let maximumLines = 8
     static let fallbackLineHeight: CGFloat = 17
 
-    /// STUB (test-first): sentinel `-1`, which no clamp to a positive range produces.
+    /// The composer's height: content plus the inset on both sides, clamped
+    /// to three through eight lines. A line height outside (0, 200] falls
+    /// back to 17 and an inset outside [0, 100] to 0, so the result is always
+    /// finite. NaN and positive-infinite content give the maximum; negative
+    /// content, including negative infinity, gives the minimum.
     static func height(contentHeight: CGFloat, lineHeight: CGFloat,
                        verticalInset: CGFloat) -> CGFloat {
-        -1
+        let line = (lineHeight > 0 && lineHeight <= 200) ? lineHeight : fallbackLineHeight
+        let inset = (verticalInset >= 0 && verticalInset <= 100) ? verticalInset : 0
+        let floor = CGFloat(minimumLines) * line + 2 * inset
+        let ceiling = CGFloat(maximumLines) * line + 2 * inset
+        if contentHeight.isNaN { return ceiling }
+        return Swift.min(Swift.max(contentHeight + 2 * inset, floor), ceiling)
     }
 }
 
+/// Changes whenever the transcript should scroll to its latest turn: a turn
+/// is appended, or the last turn's state, failure, or assistant text changes.
 nonisolated struct APIChatTranscriptRevision: Equatable, Sendable {
-    private let stubToken: Int
+    private let count: Int
+    private let lastID: UUID?
+    private let lastState: APIChatTurnState?
+    private let lastFailureCode: APIChatFailureCode?
+    private let lastAssistantBytes: Int?
 
-    /// STUB (test-first): sentinel constant value for every transcript.
     static func make(turns: [APIChatTurnRecord]) -> APIChatTranscriptRevision {
-        APIChatTranscriptRevision(stubToken: 0)
+        let last = turns.last
+        return APIChatTranscriptRevision(
+            count: turns.count,
+            lastID: last?.id,
+            lastState: last?.state,
+            lastFailureCode: last?.failureCode,
+            lastAssistantBytes: last?.assistantBytes
+        )
     }
 }
 

@@ -14,20 +14,26 @@ struct APIChatComposerState {
 
     var text: String
     private var pendingAction: PendingAction?
+    /// The consent whose confirmation is in flight. A confirming marker
+    /// survives `synchronize`, because the session clears the consent when
+    /// the confirmation starts, before its result arrives.
+    private var confirmingConsentID: UUID?
     var pendingConsentID: UUID? { pendingAction?.consentID }
 
     init(text: String = "") {
         self.text = text
         self.pendingAction = nil
+        self.confirmingConsentID = nil
     }
 
     mutating func applySendRequest(capturedText: String, result: APIChatActionResult) {
         switch result {
         case .started:
-            pendingAction = nil
+            clearPendingAction()
             if text == capturedText { text = "" }
         case .consentRequired(let consent):
             pendingAction = .send(consentID: consent.id, capturedText: capturedText)
+            confirmingConsentID = nil
         case .refused:
             break
         }
@@ -35,15 +41,17 @@ struct APIChatComposerState {
 
     mutating func applyRetryRequest(result: APIChatActionResult) {
         switch result {
-        case .consentRequired(let consent): pendingAction = .retry(consentID: consent.id)
-        case .started: pendingAction = nil
+        case .consentRequired(let consent):
+            pendingAction = .retry(consentID: consent.id)
+            confirmingConsentID = nil
+        case .started: clearPendingAction()
         case .refused: break
         }
     }
 
     mutating func applyConsentConfirmation(id: UUID, result: APIChatActionResult) {
         guard let pendingAction, pendingAction.consentID == id else { return }
-        self.pendingAction = nil
+        clearPendingAction()
         guard case .started = result else { return }
         if case .send(_, let capturedText) = pendingAction, text == capturedText {
             text = ""
@@ -52,36 +60,52 @@ struct APIChatComposerState {
 
     mutating func applyConsentDecline(id: UUID) {
         guard let pendingAction, pendingAction.consentID == id else { return }
-        self.pendingAction = nil
+        clearPendingAction()
     }
 
     mutating func synchronize(activeConsentID: UUID?) {
-        guard let pendingAction else { return }
+        guard let pendingAction, confirmingConsentID != pendingAction.consentID else { return }
         if pendingAction.consentID != activeConsentID {
-            self.pendingAction = nil
+            clearPendingAction()
         }
+    }
+
+    private mutating func clearPendingAction() {
+        pendingAction = nil
+        confirmingConsentID = nil
     }
 }
 
 extension APIChatComposerState {
     enum ConsentConfirmationStart: Equatable { case begin, alreadyInFlight }
 
-    /// STUB (test-first): sentinel `.alreadyInFlight`, no state change.
+    /// Moves a matching pending marker into the confirming state. A marker
+    /// already confirming refuses a second begin; with no matching marker the
+    /// session is authoritative, so the caller may proceed and nothing clears.
     mutating func beginConsentConfirmation(id: UUID) -> ConsentConfirmationStart {
-        .alreadyInFlight
+        guard pendingConsentID == id else { return .begin }
+        if confirmingConsentID == id { return .alreadyInFlight }
+        confirmingConsentID = id
+        return .begin
     }
 
-    /// STUB (test-first): sentinel `true`.
-    var isConfirmingConsent: Bool { true }
+    var isConfirmingConsent: Bool { confirmingConsentID != nil }
 
-    /// STUB (test-first): sentinel `false`.
-    static func isSubmittable(_ text: String) -> Bool { false }
+    static func isSubmittable(_ text: String) -> Bool {
+        !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
 
-    /// STUB (test-first): sentinel `true`.
-    var locksDraftForPendingSend: Bool { true }
+    /// True while a Send consent is pending or confirming, so the visible
+    /// draft stays equal to the text that will be sent. A Retry consent does
+    /// not lock the unrelated draft.
+    var locksDraftForPendingSend: Bool {
+        if case .send = pendingAction { return true }
+        return false
+    }
 
-    /// STUB (test-first): sentinel `true`.
-    static func exceedsMessageLimit(_ text: String) -> Bool { true }
+    static func exceedsMessageLimit(_ text: String) -> Bool {
+        text.utf8.count > APIChatLimits.userMessageBytes
+    }
 }
 
 struct APIChatPaneView: View {
