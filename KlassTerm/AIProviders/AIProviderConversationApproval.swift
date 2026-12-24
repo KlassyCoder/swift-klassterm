@@ -23,14 +23,13 @@ nonisolated struct AIProviderConversationApproval: Codable, Equatable, Sendable,
         self.approvedAt = approvedAt
     }
 
-    /// STUB (test-first): sentinel origin (empty scheme and host, port
-    /// `Int.min`), which no stored row produces.
     var origin: APIChatOrigin {
-        APIChatOrigin(scheme: "", host: "", effectivePort: Int.min)
+        APIChatOrigin(scheme: scheme, host: host, effectivePort: effectivePort)
     }
 
-    // STUB (test-first, declarative): `databaseUUIDEncodingStrategy(for:)`
-    // returning `.lowercaseString` is deliberately absent.
+    static func databaseUUIDEncodingStrategy(for column: String) -> DatabaseUUIDEncodingStrategy {
+        .lowercaseString
+    }
 }
 
 /// The part of a provider an approval is bound to: its kind and the origin
@@ -39,9 +38,17 @@ nonisolated struct AIProviderConversationBinding: Equatable, Sendable {
     let kind: AIProviderKind
     let origin: APIChatOrigin
 
-    /// STUB (test-first): sentinel binding (unsupported empty kind, empty
-    /// scheme and host, port `Int.min`) for every input, never `nil`.
+    /// `nil` when the URL does not parse for the kind or the kind is
+    /// unsupported, so the caller treats the provider as unbound.
     static func make(kind: AIProviderKind, baseURL: String) -> AIProviderConversationBinding? {
-        AIProviderConversationBinding(kind: .unsupported(""), origin: APIChatOrigin(scheme: "", host: "", effectivePort: Int.min))
+        guard case .success(let endpoint) = AIProviderEndpoint.parse(kind: kind, baseURL: baseURL),
+              let destination = APIChatDestinationPolicy.classify(kind: kind, endpoint: endpoint)
+        else { return nil }
+        let origin: APIChatOrigin
+        switch destination {
+        case .officialOpenAI(let value), .officialAnthropic(let value): origin = value
+        case .custom(let value, _): origin = value
+        }
+        return AIProviderConversationBinding(kind: kind, origin: origin)
     }
 }
