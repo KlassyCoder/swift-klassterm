@@ -207,7 +207,7 @@ final class PaneSession: ChildProcessPortDelegate, Identifiable {
     func noteDiscoveredSessionID(_ sessionID: UUID) -> Bool {
         // Pane Actions slice 3, property SP-T1: a terminal pane never
         // mints, persists or adopts a session id, however one might arrive.
-        guard cli.carriesConversation else { return false }
+        guard cli.supportsPerSpawnChannels else { return false }
         if let existing = claudeSessionID {
             if existing == sessionID, cli == .codex {
                 codexStoredIDConfirmedThisGeneration = true
@@ -223,7 +223,10 @@ final class PaneSession: ChildProcessPortDelegate, Identifiable {
                 case .codex:
                     Log.session.error("PaneSession: a discovered session id (\(sessionID, privacy: .public)) disagrees with the stored one (\(existing, privacy: .public)) for \(self.identity.folderPath, privacy: .public); ignoring it")
                 case .hermes:
-                    // STUB (ship batch 1): no Hermes-specific handling yet.
+                    // STUB (ship batch 1): reachable at the stub, because
+                    // the guard above reads the stubbed
+                    // `supportsPerSpawnChannels`; no Hermes-specific
+                    // handling.
                     break
                 case .shell:
                     // Unreachable: the guard above returns before a
@@ -1965,7 +1968,7 @@ final class PaneSession: ChildProcessPortDelegate, Identifiable {
         // above already has. `nil` (never wired) means no MCP servers.
         var mcpServerArguments: [String] = []
         var mcpSecretEntries: [EnvironmentEntry] = []
-        if cli.carriesConversation, let onNeedsMCPServers {
+        if cli.supportsPerSpawnChannels, let onNeedsMCPServers {
             // Row R33's session half: an empty resolved `CODEX_HOME` counts
             // as unset, same as `CLAUDE_CONFIG_DIR` above.
             let resolvedCodexHome = userVariables.first(where: { $0.name == "CODEX_HOME" })?.value
@@ -2003,8 +2006,9 @@ final class PaneSession: ChildProcessPortDelegate, Identifiable {
                     case .codex:
                         mcpServerArguments = MCPLaunchConfig.codexArguments(inputs.servers)
                     case .hermes:
-                        // STUB (ship batch 1): unreachable while the gate
-                        // above is `carriesConversation`.
+                        // STUB (ship batch 1a): reachable at the stub (the
+                        // gate above reads the stubbed
+                        // `supportsPerSpawnChannels`); adds no argv.
                         break
                     case .shell:
                         // Unreachable: `cli.carriesConversation` is `false`
@@ -2097,7 +2101,7 @@ final class PaneSession: ChildProcessPortDelegate, Identifiable {
         // default rather than ever becoming `.unavailable("attention
         // listener not ready")`, which is what would badge a shell pane
         // "Attention unavailable".
-        if cli.carriesConversation {
+        if cli.supportsPerSpawnChannels {
             let mintedToken = SpawnToken.mint()
             if let port = onNeedsHookListenerPort?() {
                 do {
@@ -2135,8 +2139,9 @@ final class PaneSession: ChildProcessPortDelegate, Identifiable {
                         // pane registers the synchronous `/deliver` hooks.
                         writtenArguments = try HookConfigWriter.codexArguments(paneID: id, attempt: thisSpawnAttempt, token: mintedToken, port: port, deliverHooks: true)
                     case .hermes:
-                        // STUB (ship batch 1): unreachable while the gate
-                        // above is `carriesConversation`.
+                        // STUB (ship batch 1a): reachable at the stub (the
+                        // gate above reads the stubbed
+                        // `supportsPerSpawnChannels`); writes no hooks.
                         writtenArguments = []
                     case .shell:
                         // Unreachable: `cli.carriesConversation` is `false`
@@ -2159,8 +2164,9 @@ final class PaneSession: ChildProcessPortDelegate, Identifiable {
                             case .codex:
                                 messagingArguments = try MessagingConfigWriter.codexArguments(paneID: id, attempt: thisSpawnAttempt, token: mintedToken, port: port)
                             case .hermes:
-                                // STUB (ship batch 1): unreachable while the
-                                // gate above is `carriesConversation`.
+                                // STUB (ship batch 1a): reachable at the stub
+                                // (the gate above reads the stubbed
+                                // `supportsPerSpawnChannels`).
                                 messagingArguments = []
                             case .shell:
                                 // Unreachable: `cli.carriesConversation` is

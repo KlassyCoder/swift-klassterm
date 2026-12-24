@@ -16,8 +16,8 @@ struct NewPaneTypeTests {
     /// Agent Support added `.cli(.hermes)` between Codex and Terminal).
     private static let allTypes: [NewPaneType] = [.cli(.claude), .cli(.codex), .cli(.hermes), .cli(.shell), .apiChat]
 
-    /// "Hermes Agent Support - Plan", step 1, verbatim.
-    private static let hermesCapabilityLimits = "Hermes Agent runs its sessions in a shared background gateway that KlassTerm cannot configure per pane, so Hermes panes have no attention status, no peer messaging, and no KlassTerm MCP servers; they use your Hermes configuration. Closing a pane disconnects it from the session and may leave a running turn going."
+    /// "Hermes Agent Support - Amendment 1", step 1, verbatim.
+    private static let hermesCapabilityLimits = "Hermes Agent runs its sessions in a shared background gateway that KlassTerm cannot configure per pane, so Hermes panes have no attention status, no peer messaging, and no KlassTerm MCP servers; they use your Hermes configuration and do not receive KlassTerm's environment variables. Closing a pane disconnects it from the session and may leave a running turn going."
 
     /// Row A1. Production mutation: `options` ignores `includingAPIChat`
     /// (always or never appends `.apiChat`), puts `.apiChat` first, or

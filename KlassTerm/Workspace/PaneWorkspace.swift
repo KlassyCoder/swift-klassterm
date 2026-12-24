@@ -1569,7 +1569,7 @@ final class PaneWorkspace {
                     // downgraded build's Claude resume could have left on a
                     // `.shell` row (the same residue class as the stale id
                     // just above) is never restored either.
-                    initialSessionTitle: record.cli.carriesConversation ? record.sessionTitle : nil,
+                    initialSessionTitle: record.cli.supportsPerSpawnChannels ? record.sessionTitle : nil,
                     cli: record.cli,
                     initialState: .dormant,
                     font: displayFont(workstreamID: record.workstreamId, projectID: record.projectId),
@@ -2487,7 +2487,7 @@ final class PaneWorkspace {
             displayName: displayName,
             cli: cli,
             ordinal: 0 // recomputed by the store - see `WorkstreamStore.insertPane`'s own doc comment
-        ), mcpSelection: mcpSelection ?? (cli.carriesConversation ? .explicit([]) : .inherited))
+        ), mcpSelection: mcpSelection ?? (cli.supportsPerSpawnChannels ? .explicit([]) : .inherited))
 
         // `didPersistPane` is the registry's primary, explicit result. The
         // membership assertion remains a defensive check over its applied

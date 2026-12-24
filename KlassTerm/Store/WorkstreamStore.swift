@@ -208,7 +208,7 @@ struct GRDBWorkstreamStore: WorkstreamStore {
             pane.ordinal = count
             try pane.insert(db)
             if case .explicit(let ids) = mcpSelection {
-                guard pane.kind == .terminal, pane.cli.carriesConversation else {
+                guard pane.kind == .terminal, pane.cli.supportsPerSpawnChannels else {
                     throw PaneMCPSelectionStoreError.unsupportedPane
                 }
                 try Self.insertExplicitMCPSelection(db, paneID: pane.id, serverIDs: ids)

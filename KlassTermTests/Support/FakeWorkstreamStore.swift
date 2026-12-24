@@ -181,7 +181,7 @@ final class FakeWorkstreamStore: WorkstreamStore {
 
     func replaceMCPSelection(paneID: PaneID, expected: PaneMCPSelection, selection: PaneMCPSelection) throws {
         guard let pane = panes.first(where: { $0.id == paneID }),
-              pane.kind == .terminal, pane.cli.carriesConversation else {
+              pane.kind == .terminal, pane.cli.supportsPerSpawnChannels else {
             throw PaneMCPSelectionStoreError.unsupportedPane
         }
         guard try readMCPSelection(paneID: paneID) == expected else { throw PaneMCPSelectionStoreError.stale }
@@ -198,7 +198,7 @@ final class FakeWorkstreamStore: WorkstreamStore {
         case .inherited:
             explicitMCPSelections.removeValue(forKey: pane.id)
         case .explicit(let ids):
-            guard pane.kind == .terminal, pane.cli.carriesConversation else { throw PaneMCPSelectionStoreError.unsupportedPane }
+            guard pane.kind == .terminal, pane.cli.supportsPerSpawnChannels else { throw PaneMCPSelectionStoreError.unsupportedPane }
             guard ids.count <= 64 else { throw PaneMCPSelectionStoreError.selectionTooLarge }
             // The independent in-memory catalog does not share SQL foreign keys.
             explicitMCPSelections[pane.id] = ids

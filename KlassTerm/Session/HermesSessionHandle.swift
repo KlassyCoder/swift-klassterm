@@ -4,10 +4,12 @@ import Foundation
 /// pane's resumable handle, built from the KlassTerm-minted UUID stored in
 /// `pane.claudeSessionId`.
 ///
-/// STUB (ship batch 1): both members return a sentinel until
+/// STUB (ship batches 1 and 1a): every member returns a sentinel until
 /// implementation.
 nonisolated enum HermesSessionHandle {
     static let titlePrefix = "STUB"
+
+    static let titleSuffix = "STUB"
 
     static func title(for handle: UUID) -> String {
         "STUB"

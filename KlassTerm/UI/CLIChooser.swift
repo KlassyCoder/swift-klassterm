@@ -119,15 +119,16 @@ nonisolated enum NewPaneType: Hashable, Sendable {
     var capabilityLimitsDisclosure: String? { "STUB" }
 
     /// Hermes Agent Support: whether this pane type reads a session MCP
-    /// selection. STUB (ship batch 1): every arm inverted; no caller yet.
+    /// selection. STUB (ship batch 1a): `.cli(.hermes)` is `true` (wrong)
+    /// until implementation; every other arm is final.
     var usesSessionMCPServers: Bool {
         switch self {
         case .cli(.claude), .cli(.codex):
+            return true
+        case .cli(.hermes):
+            return true
+        case .cli(.shell), .apiChat:
             return false
-        case .cli(.hermes), .cli(.shell):
-            return true
-        case .apiChat:
-            return true
         }
     }
 

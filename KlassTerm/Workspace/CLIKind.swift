@@ -84,15 +84,17 @@ nonisolated enum CLIKind: String, CaseIterable, Codable, Equatable, Sendable {
     }
 
     /// Hermes Agent Support: whether KlassTerm can hand this CLI per-pane
-    /// hooks and MCP servers at launch. STUB (ship batch 1): every arm is
-    /// inverted so no assertion on it can pass before implementation. No
-    /// production code reads it yet.
+    /// hooks and MCP servers at launch. It gates the hook, messaging, MCP
+    /// and discovered-session-id paths. STUB (ship batch 1a): `.hermes` is
+    /// `true` (wrong) until implementation; every other arm is final.
     var supportsPerSpawnChannels: Bool {
         switch self {
         case .claude, .codex:
-            return false
-        case .hermes, .shell:
             return true
+        case .hermes:
+            return true
+        case .shell:
+            return false
         }
     }
 
