@@ -1864,8 +1864,13 @@ struct APIChatPaneIntegrationTests {
         )
         let literals = Self.stringLiterals(in: block)
         try #require(!literals.isEmpty, "anti-vacuity: the consent block has string literals")
+        let compactBlock = block.filter { !$0.isWhitespace }
+        try #require(compactBlock.components(separatedBy: "pendingConsentIsForRetry").count - 1 == 1,
+            "the consent block reads pendingConsentIsForRetry exactly once")
+        try #require(compactBlock.contains("ifsession.pendingConsentIsForRetry{"),
+            "the branch condition is exactly `if session.pendingConsentIsForRetry {` (no negation, no comparison)")
         let retryBranch = try #require(
-            Self.bracedClosure(after: "if session.pendingConsentIsForRetry", in: block),
+            Self.bracedClosure(after: "if session.pendingConsentIsForRetry {", in: block),
             "anti-vacuity: the consent block branches on pendingConsentIsForRetry"
         )
         let retryLiterals = Self.stringLiterals(in: retryBranch)

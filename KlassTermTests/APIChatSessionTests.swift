@@ -753,6 +753,18 @@ struct APIChatSessionTests {
         #expect(await sending.session.confirmDestinationConsent(id: secondSend.id) == .started)
         #expect(!sending.session.pendingConsentIsForRetry, "permit: the flag stays false after a send confirms")
         await Self.yieldForWork()
+
+        // Finding 54: a send consent in a conversation that already has
+        // history is still a send, so the flag must not be derived from the
+        // turn count.
+        let earlier = Self.turn(state: .complete, failure: nil)
+        let withHistory = try Self.fixture(provider: provider, secrets: [account: "custom-key"], turns: [earlier])
+        try #require(withHistory.session.turns.count == 1, "premise: the conversation already has a turn")
+        guard case .consentRequired = await withHistory.session.requestSend(text: "follow-up") else {
+            Issue.record("expected custom Send consent in a conversation with history")
+            return
+        }
+        #expect(!withHistory.session.pendingConsentIsForRetry, "a send consent after history is not a retry consent")
     }
 
     /// Review finding 39 (Codex 11). A pending custom-destination consent
